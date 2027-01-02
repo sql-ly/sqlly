@@ -582,11 +582,19 @@ fn errors_and_results_of_masked_columns_stay_out_of_the_context() {
 fn the_error_of_a_kusto_cell_quotes_no_value_in_the_context() {
     use sqlly_core::DatabaseType;
     use sqlly_services::notebook_security::ConnectionFacts;
-    let error_with = |engine: Option<DatabaseType>| {
+    let error_with = |engine: Option<DatabaseType>, source: &str| {
         let mut doc = ai_doc();
         for cell in &mut doc.cells {
-            cell.source = "users".into();
+            cell.source = source.into();
         }
+        doc.connection_refs
+            .push(sqlly_services::notebook::ConnectionRef {
+                id: "main".into(),
+                profile_id: None,
+                label: "Main".into(),
+                database: None,
+                extra: Default::default(),
+            });
         let id = doc.cells[0].id.clone();
         let failed = sqlly_services::notebook_agent::context::CellRuntime {
             error: Some("Could not convert 'ann@x.org'".into()),
@@ -611,10 +619,10 @@ fn the_error_of_a_kusto_cell_quotes_no_value_in_the_context() {
         context.runtime[&id].error.clone().unwrap()
     };
     for engine in [Some(DatabaseType::Kusto), None] {
-        let error = error_with(engine);
+        let error = error_with(engine, "users");
         assert!(!error.contains("ann@"), "{engine:?}: {error}");
     }
-    let error = error_with(Some(DatabaseType::Postgres));
+    let error = error_with(Some(DatabaseType::Postgres), "SELECT city FROM users");
     assert!(error.contains("ann@"), "{error}");
 }
 

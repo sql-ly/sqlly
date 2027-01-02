@@ -16,6 +16,7 @@ use sqlly_intel::query::safety::duckdb_file_reads;
 
 mod code;
 mod dax;
+mod documents;
 mod plan;
 mod trace;
 #[cfg(test)]
@@ -27,12 +28,15 @@ mod trace_scope_tests;
 #[cfg(test)]
 pub(crate) mod trace_tests;
 pub use code::CodeMasks;
+pub use documents::{
+    FieldNames, has_parameters, hides_saved_result, hides_whole_result, table_is_unsure,
+};
 pub use plan::{plan_names_masked_column, plan_without_values};
 pub use sqlly_core::{MaskRule, MaskingOverrides, RuleScope};
 pub(crate) use trace::is_followed_function;
 pub use trace::{
     KqlNames, Reads, Traced, columns_for_ai, columns_for_ai_by_name, columns_for_ai_from,
-    columns_for_ai_on, columns_for_people_from, names_in_kql, settings_columns,
+    columns_for_ai_of, columns_for_ai_on, columns_for_people_from, names_in_kql, settings_columns,
     table_column_is_masked, what_it_reads,
 };
 
@@ -230,6 +234,17 @@ fn regex_matches(inner: &str, candidate: &str) -> bool {
     })
 }
 
+/// [`pattern_matches`] letter by letter.
+fn pattern_matches_exactly(pattern: &str, candidate: &str) -> bool {
+    if let Some(inner) = regex_inner(pattern) {
+        return with_regex(inner.to_string(), false, |regex| {
+            regex.is_some_and(|regex| regex.is_match(candidate))
+        });
+    }
+    let letters = |text: &str| -> Vec<char> { text.chars().collect() };
+    glob_match_chars(&letters(pattern), &letters(candidate))
+}
+
 /// [`pattern_matches`] with only `A` to `Z` in any case, outside a regular
 /// expression, and accents as they are written.
 fn pattern_matches_ascii_case(pattern: &str, candidate: &str) -> bool {
@@ -393,12 +408,16 @@ pub enum Names {
     /// One name, as Databricks calls an entry of the map `a`. Also when the
     /// engine is not known.
     Other,
+    /// A field of a document store, letter by letter: `SSN` and `ssn` are two.
+    Field,
 }
 
 impl Names {
     pub fn of(engine: sqlly_core::DatabaseType) -> Self {
         if engine.is_dax() {
             Self::Model
+        } else if engine.is_document_store() {
+            Self::Field
         } else {
             Self::Other
         }
@@ -419,10 +438,16 @@ impl Names {
 /// [`rule_matches`]: `user*` shows `user_id`, not `users.password`.
 fn exemption_matches(rule: &MaskRule, column: &str, table: Option<&str>, names: Names) -> bool {
     // Only a rule that hides a column takes letters like `Ñ` and `ñ` for one.
-    let pattern_matches = pattern_matches_ascii_case;
+    let (pattern_matches, whole): (fn(&str, &str) -> bool, bool) = match names {
+        Names::Field => (pattern_matches_exactly, rule.pattern == column),
+        Names::Model | Names::Other => (
+            pattern_matches_ascii_case,
+            rule.pattern.eq_ignore_ascii_case(column),
+        ),
+    };
     let dax = match names {
         Names::Model => dax_column_parts(column),
-        Names::Other => None,
+        Names::Field | Names::Other => None,
     };
     let (table, bare) = match &dax {
         Some((own, name)) if own.is_empty() => (table, name.as_str()),
@@ -430,9 +455,7 @@ fn exemption_matches(rule: &MaskRule, column: &str, table: Option<&str>, names: 
         None => (table, bare_column_name(column)),
     };
     let matches = match rule.scope {
-        RuleScope::ColumnName => {
-            pattern_matches(&rule.pattern, bare) || rule.pattern.eq_ignore_ascii_case(column)
-        }
+        RuleScope::ColumnName => pattern_matches(&rule.pattern, bare) || whole,
         RuleScope::TableDotColumn => {
             table.is_some_and(|table| pattern_matches(&rule.pattern, &format!("{table}.{bare}")))
         }
@@ -597,6 +620,98 @@ pub fn should_mask_result_in(
                 None => could_apply(rule, column, words),
             }
     })
+}
+
+/// [`should_mask_result`] for a column of a document store, whose name is a
+/// path (`ssn.number`, `logins[].ssn`): a rule for a field hides all in it.
+/// Only an exemption for that field, or for this very path, shows it, and it
+/// has to be written as the field is: `SSN` and `ssn` are two fields.
+pub fn should_mask_field(
+    global: &MaskingRules,
+    overrides: &MaskingOverrides,
+    path: &str,
+    table: Option<&str>,
+    words: Option<&[String]>,
+) -> bool {
+    let hides =
+        |name: &str| should_mask_result_in(Names::Field, global, overrides, name, table, words);
+    hides(path) || inside_masked_field(overrides, path, hides)
+}
+
+/// [`should_mask_field`] or [`should_mask_result`], as `engine` names its
+/// columns. When the engine is not known, the one that hides more.
+pub fn should_mask_column_of(
+    engine: Option<DatabaseType>,
+    global: &MaskingRules,
+    overrides: &MaskingOverrides,
+    column: &str,
+    table: Option<&str>,
+    words: Option<&[String]>,
+) -> bool {
+    should_mask_column_in(
+        engine,
+        Names::Other,
+        global,
+        overrides,
+        column,
+        table,
+        words,
+    )
+}
+
+/// [`should_mask_column_of`] where [`Names::in_result`] says what the names
+/// are. What is certain to be DAX did not come from a document store.
+pub fn should_mask_column_in(
+    engine: Option<DatabaseType>,
+    names: Names,
+    global: &MaskingRules,
+    overrides: &MaskingOverrides,
+    column: &str,
+    table: Option<&str>,
+    words: Option<&[String]>,
+) -> bool {
+    if names != Names::Model && engine.is_none_or(DatabaseType::is_document_store) {
+        should_mask_field(global, overrides, column, table, words)
+    } else {
+        should_mask_result_in(names, global, overrides, column, table, words)
+    }
+}
+
+/// [`should_mask_field`] by the names in `path` alone, without what a rule for
+/// a table might cover.
+pub fn is_masked_field(global: &MaskingRules, overrides: &MaskingOverrides, path: &str) -> bool {
+    let hides = |name: &str| {
+        masks(Names::Field, global, overrides, name, None, |rule| {
+            rule_matches(rule, name, None)
+        })
+    };
+    hides(path) || inside_masked_field(overrides, path, hides)
+}
+
+/// Whether `hides` holds for a field that `path` is in. Each of them is asked
+/// about as a name of its own, so that an exemption for `number` does not show
+/// the `number` of a masked `ssn`.
+fn inside_masked_field(
+    overrides: &MaskingOverrides,
+    path: &str,
+    hides: impl Fn(&str) -> bool,
+) -> bool {
+    // "Never mask" in a grid names the whole path.
+    let shown = overrides
+        .exclude
+        .iter()
+        .any(|rule| rule.scope == RuleScope::ColumnName && rule.pattern == path);
+    !shown && enclosing_fields(path).any(hides)
+}
+
+/// The fields that `path` is in, from the outside: `a` and `a[].b` for
+/// `a[].b.c`.
+pub fn enclosing_fields(path: &str) -> impl Iterator<Item = &str> {
+    path.match_indices('.')
+        .map(|(at, _)| &path[..at])
+        .chain([path])
+        .map(|field| field.trim_end_matches("[]"))
+        .filter(move |field| !field.is_empty() && *field != path)
 }
 
 fn masks(
@@ -892,6 +1007,22 @@ pub fn catalog_error(sql: &str, message: &str) -> String {
         return ERROR_TOO_LONG.to_string();
     }
     without_quoted_values(sql, message)
+}
+
+/// [`mask_error_values_on`], but every value goes when the engine is not known:
+/// it may be a document store, which reads whole documents without naming a
+/// field.
+pub fn mask_error_values_of(
+    engine: Option<DatabaseType>,
+    rules: &MaskingRules,
+    overrides: &MaskingOverrides,
+    sql: &str,
+    message: &str,
+) -> String {
+    match engine {
+        Some(engine) => mask_error_values_on(engine, rules, overrides, sql, message),
+        None => mask_error_values_from(None, rules, overrides, "*", sql, message),
+    }
 }
 
 /// The longest error that is searched for values to mask, because some of
@@ -2913,6 +3044,123 @@ mod tests {
         );
     }
 
+    /// A document store names its columns by path: `ssn.number` is in `ssn`.
+    #[test]
+    fn the_engine_says_what_a_dot_in_a_name_means() {
+        let rules = MaskingRules {
+            enabled: true,
+            patterns: Vec::new(),
+        };
+        let own = MaskingOverrides {
+            include: vec![col("ssn")],
+            exclude: vec![],
+        };
+        let masked = |engine, names| {
+            should_mask_column_in(engine, names, &rules, &own, "ssn.number", None, None)
+        };
+        assert!(masked(Some(DatabaseType::MongoDb), Names::Other));
+        assert!(masked(None, Names::Other), "it may be a document store");
+        assert!(!masked(Some(DatabaseType::Postgres), Names::Other));
+        assert!(!masked(None, Names::Model), "certain to be DAX");
+    }
+
+    #[test]
+    fn a_rule_for_a_field_of_a_document_masks_all_in_it() {
+        let rules = MaskingRules {
+            enabled: true,
+            patterns: Vec::new(),
+        };
+        let with = |include: MaskRule, exclude: Vec<MaskRule>| MaskingOverrides {
+            include: vec![include],
+            exclude,
+        };
+        let own = with(col("ssn"), vec![]);
+        let field =
+            |own: &MaskingOverrides, path: &str| should_mask_field(&rules, own, path, None, None);
+        for path in [
+            "ssn",
+            "ssn.number",
+            "SSN.number",
+            "a.ssn.b",
+            "logins[].ssn.x",
+            "ssn[]",
+            "ssn[][]",
+            "ssn[].x",
+        ] {
+            assert!(field(&own, path), "{path}");
+        }
+        for path in [
+            "ssnumber",
+            "number",
+            "a.number",
+            "ssnumber.x",
+            "[]",
+            ".",
+            "",
+        ] {
+            assert!(!field(&own, path), "{path}");
+        }
+        // What shows `number` does not show the one in `ssn`.
+        assert!(field(&with(col("ssn"), vec![col("number")]), "ssn.number"));
+        assert!(!field(&with(col("ssn"), vec![col("ssn")]), "ssn.number"));
+        // "Never mask" on the column itself, and on no other one.
+        let shown = with(col("ssn"), vec![col("ssn.number")]);
+        assert!(!field(&shown, "ssn.number"));
+        assert!(field(&shown, "ssn.issued"));
+        // `SSN` and `ssn` are two fields, so one's exemption is not the other's.
+        for other in ["SSN", "Ssn.number", "/^SSN$/", "S*"] {
+            let shown = with(col("ssn"), vec![col(other)]);
+            assert!(field(&shown, "ssn"), "{other}");
+            assert!(field(&shown, "ssn.number"), "{other}");
+            assert!(is_masked_field(&rules, &shown, "ssn"), "{other}");
+            let column =
+                |engine| should_mask_column_of(Some(engine), &rules, &shown, "ssn", None, None);
+            assert!(column(DatabaseType::MongoDb), "{other}");
+            // SQL goes on without regard to the case.
+            let sql = other == "Ssn.number";
+            assert_eq!(column(DatabaseType::Postgres), sql, "{other}");
+        }
+        let of_table = with(table_rule("customers.ssn"), vec![]);
+        let table = Some("customers");
+        assert!(should_mask_field(
+            &rules,
+            &of_table,
+            "ssn.number",
+            table,
+            None
+        ));
+        let off = MaskingRules {
+            enabled: false,
+            ..rules.clone()
+        };
+        assert!(!should_mask_field(&off, &own, "ssn.number", None, None));
+    }
+
+    /// What comes before a dot is a table there, not a column.
+    #[test]
+    fn a_name_before_the_dot_masks_nothing_on_an_engine_that_speaks_sql() {
+        let rules = MaskingRules {
+            enabled: true,
+            patterns: Vec::new(),
+        };
+        for (pattern, column) in [
+            ("customers", "customers.id"),
+            ("customers", "dbo.customers.id"),
+            ("dbo", "dbo.customers.id"),
+        ] {
+            let own = MaskingOverrides {
+                include: vec![col(pattern)],
+                exclude: vec![],
+            };
+            let on = |engine| should_mask_column_of(engine, &rules, &own, column, None, None);
+            assert!(!should_mask_result(&rules, &own, column, None, None));
+            assert!(!on(Some(DatabaseType::Postgres)), "{pattern} {column}");
+            assert!(!on(Some(DatabaseType::SqlServer)), "{pattern} {column}");
+            assert!(on(Some(DatabaseType::MongoDb)), "{pattern} {column}");
+            assert!(on(None), "not known: {pattern} {column}");
+        }
+    }
+
     /// The same table with and without its schema and its database.
     const CUSTOMERS_EMAIL: [&str; 8] = [
         "customers.email",
@@ -3000,6 +3248,27 @@ mod tests {
                 assert_eq!(in_table, masked, "{case}");
             }
         }
+    }
+
+    #[test]
+    fn an_error_of_a_document_store_quotes_no_value() {
+        let rules = MaskingRules::default();
+        let own = MaskingOverrides::default();
+        let error = "Cannot compare to '078-05-1120'";
+        let on = |engine, sql: &str| mask_error_values_of(engine, &rules, &own, sql, error);
+        let find = "db.people.find({})";
+        for engine in [Some(DatabaseType::MongoDb), None] {
+            assert!(!on(engine, find).contains("078"), "{engine:?}");
+        }
+        let sql = "SELECT city FROM people";
+        let postgres = Some(DatabaseType::Postgres);
+        assert_eq!(on(postgres, sql), error);
+        assert_eq!(
+            on(postgres, sql),
+            mask_error_values(&rules, &own, sql, error)
+        );
+        let found = mask_error_values_on(DatabaseType::MongoDb, &rules, &own, find, error);
+        assert!(!found.contains("078"), "{found}");
     }
 
     #[test]

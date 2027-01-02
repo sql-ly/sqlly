@@ -100,6 +100,12 @@ impl Origin {
         }
     }
 
+    /// See [`Provenance::naming_engine`](super::output::Provenance::naming_engine).
+    pub fn naming_engine(&self) -> Option<DatabaseType> {
+        self.engine
+            .or_else(|| super::output::naming_engine(self.inputs.iter().map(Self::naming_engine)))
+    }
+
     /// The cell that made the output.
     pub fn cell(&self) -> Cell {
         let mut cell = Cell::new(

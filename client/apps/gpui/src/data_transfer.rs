@@ -1247,6 +1247,33 @@ impl DataTransferPane {
             source_profile.database = Some(source_db.clone());
             target_profile.database = Some(target_db.clone());
 
+            let mut tables: Vec<String> = self
+                .selected
+                .iter()
+                .map(|(schema, name)| match schema.as_str() {
+                    "" => name.clone(),
+                    schema => format!("{schema}.{name}"),
+                })
+                .collect();
+            tables.sort();
+            let what = format!("transfer to {}: {}", target_profile.name, tables.join(", "));
+            let admitted = crate::app::production_rules::admit_export(
+                &source_profile,
+                &what,
+                cx,
+                |_, message, cx| {
+                    cx.emit(ToolDialogEvent::Status {
+                        level: StatusLevel::Error,
+                        message,
+                    });
+                },
+            );
+            if let Err(refusal) = admitted {
+                self.error = Some(refusal);
+                cx.notify();
+                return;
+            }
+
             let chosen = self.chosen();
             self.started = Some((self.chosen_plan(), target_db.clone()));
             let source_services = self.router.services_for(&source_profile);

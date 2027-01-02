@@ -188,8 +188,8 @@ pub async fn serve(
             .map_err(|error| error.to_string())?;
         let mut sets: Vec<ResultSet> = Vec::new();
         let mut rows_seen = 0;
-        while let Some(event) = handle.events.recv().await {
-            match event {
+        loop {
+            match handle.events.recv().await.unwrap_or(QueryEvent::Cancelled) {
                 QueryEvent::ResultSet { columns, .. } => sets.push(ResultSet {
                     columns,
                     rows: Vec::new(),
@@ -205,7 +205,8 @@ pub async fn serve(
                     }
                 }
                 QueryEvent::Error { message } => return Err(message),
-                QueryEvent::Completed { .. } | QueryEvent::Cancelled => break,
+                QueryEvent::Completed { .. } => break,
+                QueryEvent::Cancelled => return Err(crate::query::STOPPED_EARLY.to_string()),
                 _ => {}
             }
         }

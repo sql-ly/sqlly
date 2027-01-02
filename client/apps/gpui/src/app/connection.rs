@@ -512,8 +512,24 @@ impl AppView {
     /// Their connections of other engines stay as they are until the next
     /// connect.
     fn tell_other_windows(&self, saved: &ConnectionProfile, cx: &mut Context<Self>) {
-        let me = cx.entity_id();
         let saved = saved.clone();
+        self.in_other_windows(cx, move |app, cx| app.edited_in_another_window(&saved, cx));
+    }
+
+    /// A saved tunnel may be another one now: the list and the connection of
+    /// this window go through it. What is running or not committed stays.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn follow_saved_tunnels(&mut self, cx: &mut Context<Self>) {
+        self.sidebar.update(cx, |s, cx| s.refresh_connections(cx));
+        self.takes_saved_settings(cx);
+    }
+
+    fn in_other_windows(
+        &self,
+        cx: &mut Context<Self>,
+        tell: impl Fn(&mut Self, &mut Context<Self>) + 'static,
+    ) {
+        let me = cx.entity_id();
         // Once this window's own update is over: it cannot be read inside.
         cx.defer(move |cx| {
             for handle in cx.windows() {
@@ -527,7 +543,7 @@ impl AppView {
                     continue;
                 };
                 if app.entity_id() != me {
-                    app.update(cx, |app, cx| app.edited_in_another_window(&saved, cx));
+                    app.update(cx, |app, cx| tell(app, cx));
                 }
             }
         });
@@ -663,6 +679,8 @@ impl AppView {
     ) {
         if matches!(event, crate::tool_dialog::ToolDialogEvent::Close) {
             self.overlays.tunnel_profiles_dialog = None;
+            self.follow_saved_tunnels(cx);
+            self.in_other_windows(cx, |app, cx| app.follow_saved_tunnels(cx));
             if let Some(editor) = &self.overlays.connection_editor {
                 editor.update(cx, |editor, cx| {
                     editor.tunnel_profile_select_stale = true;

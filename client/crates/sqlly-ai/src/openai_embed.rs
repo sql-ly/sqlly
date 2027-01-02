@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::catalog::{EmbeddingError, EmbeddingProvider};
+use crate::outbound::{Client, Feature, SendError, send_to_model};
 
 /// Default OpenAI embeddings API base URL.
 pub const DEFAULT_OPENAI_EMBED_BASE_URL: &str = "https://api.openai.com/v1";
@@ -204,6 +205,8 @@ impl OpenAiEmbedConfig {
 pub enum OpenAiEmbedError {
     #[error("HTTP client error: {0}")]
     Http(#[from] reqwest::Error),
+    #[error(transparent)]
+    Send(#[from] SendError),
     #[error("embedding endpoint returned HTTP {status}: {body}")]
     Status { status: u16, body: String },
     #[error("embedding response was invalid: {0}")]
@@ -234,7 +237,7 @@ struct EmbedDatum {
 /// interactive queries.
 #[derive(Debug)]
 pub struct OpenAiEmbeddingProvider {
-    client: reqwest::Client,
+    client: Client,
     url: String,
     api_key: Option<String>,
     use_azure_api_key_header: bool,
@@ -245,9 +248,10 @@ pub struct OpenAiEmbeddingProvider {
     query_cache: Mutex<HashMap<String, Vec<f32>>>,
 }
 
-fn build_client(timeout: Duration) -> Result<reqwest::Client, OpenAiEmbedError> {
-    let _ = rustls::crypto::ring::default_provider().install_default();
-    Ok(reqwest::Client::builder().timeout(timeout).build()?)
+fn build_client(timeout: Duration) -> Result<Client, OpenAiEmbedError> {
+    Ok(Client::new(Feature::AiEmbeddings, move |builder| {
+        builder.timeout(timeout)
+    })?)
 }
 
 impl OpenAiEmbeddingProvider {
@@ -317,7 +321,7 @@ impl OpenAiEmbeddingProvider {
     }
 
     fn from_parts(
-        client: reqwest::Client,
+        client: Client,
         url: String,
         api_key: Option<String>,
         use_azure_api_key_header: bool,
@@ -361,7 +365,7 @@ impl OpenAiEmbeddingProvider {
 }
 
 async fn post_embeddings(
-    client: &reqwest::Client,
+    client: &Client,
     url: &str,
     api_key: Option<&str>,
     use_azure_api_key_header: bool,
@@ -385,7 +389,7 @@ async fn post_embeddings(
             request = request.bearer_auth(key.trim());
         }
     }
-    let response = request.send().await?;
+    let response = send_to_model(Feature::AiEmbeddings, model, request).await?;
     let status = response.status();
     if !status.is_success() {
         let text = response.text().await.unwrap_or_default();

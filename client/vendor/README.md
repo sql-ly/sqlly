@@ -10,6 +10,8 @@ An unmodified copy of the `gpui-pre-macos` 0.3.14 registry release (Apache-2.0, 
 
 A second `SQLLY patch` (also in `src/window.rs`, where each window picks its frame source) paces frames with the crate's `CVDisplayLink` registry instead of `CAMetalDisplayLink`. With the 0.3.11 Metal display link (still the upstream default in 0.3.14), a window sometimes skipped the repaint after an edit: typed text was in the buffer but stayed invisible until the next resize or activation. That happened on a macOS 26 VM; gpui 0.3.9 and the `CVDisplayLink` path never did it. Setting `SQLLY_METAL_DISPLAY_LINK=1` restores the upstream choice. Re-test it before dropping the patch on a later bump.
 
+A third `SQLLY patch` (`src/repeated_extension.rs`, called from `src/platform.rs`) widens the crate's workaround for save panels that add an extension twice to names with more than one dot, so `.sqlly-style.yml` is not saved as `.sqlly-style.yml.yml`.
+
 When bumping `gpui-pre`, re-copy the matching `gpui-pre-macos` release from the registry, re-apply the `SQLLY patch` hunks and `build.rs`, and run `build-app-store.sh`, whose private-API scan fails the build if any private selector slips back in.
 
 ## gpui-pre-windows 0.3.14

@@ -388,6 +388,10 @@ pub fn effective_database(profile: &ConnectionProfile) -> Result<String, CliErro
     if profile.database_type == DatabaseType::ClickHouse {
         return Ok("default".to_string());
     }
+    // Document stores name the database per request, or have none.
+    if profile.database_type.is_document_store() {
+        return Ok(String::new());
+    }
     // Redis connections open on logical database 0.
     if profile.database_type.is_command_engine() {
         return Ok("0".to_string());
@@ -422,7 +426,7 @@ fn auth_provider_label(auth: &AuthenticationType) -> &'static str {
     }
 }
 
-trait CliErrorHint {
+pub(crate) trait CliErrorHint {
     fn with_hint(self, hint: impl Into<String>) -> Self;
 }
 

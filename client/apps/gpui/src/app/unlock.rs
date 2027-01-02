@@ -176,21 +176,21 @@ impl AppView {
         profile_id: uuid::Uuid,
         cx: &mut Context<Self>,
     ) -> bool {
-        let limit = crate::license::saved_connection_limit_now();
-        let Some(position) = ConnectionStore::global()
-            .list()
-            .iter()
-            .position(|p| p.id.0 == profile_id)
-        else {
+        let Some(limit) = self.saved_connection_locked(profile_id) else {
             return true;
         };
-        if crate::license::saved_connection_usable(limit, position) {
-            return true;
-        }
-        if let Some(limit) = limit {
-            self.open_unlock_dialog(Some(crate::license::connection_limit_reason(limit)), cx);
-        }
+        self.open_unlock_dialog(Some(crate::license::connection_limit_reason(limit)), cx);
         false
+    }
+
+    /// The free allowance, when this saved connection is beyond it.
+    pub(super) fn saved_connection_locked(&self, profile_id: uuid::Uuid) -> Option<usize> {
+        let limit = crate::license::saved_connection_limit_now();
+        let position = ConnectionStore::global()
+            .list()
+            .iter()
+            .position(|p| p.id.0 == profile_id)?;
+        limit.filter(|_| !crate::license::saved_connection_usable(limit, position))
     }
 }
 

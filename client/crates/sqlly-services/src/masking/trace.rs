@@ -37,10 +37,10 @@ use unicode_normalization::char::is_combining_mark;
 use super::dax::Dax;
 use super::{
     Lexeme, MaskingRules, Names, Reading, brackets_differ, could_apply, exemption_matches,
-    has_table_rule, identifiers, in_either_form, is_model_regex, lexemes, lexemes_as,
-    mentions_masked_column, names_in_sql, pattern_matches, regex_inner, rule_matches,
-    runs_comments, same_name, should_mask_in, should_mask_result, should_mask_result_in,
-    with_regex,
+    has_table_rule, identifiers, in_either_form, inside_masked_field, is_masked_field,
+    is_model_regex, lexemes, lexemes_as, mentions_masked_column, names_in_sql, pattern_matches,
+    regex_inner, rule_matches, runs_comments, same_name, should_mask_column_of, should_mask_field,
+    should_mask_in, should_mask_result, should_mask_result_in, with_regex,
 };
 use sqlly_core::{ConnectionKind, DatabaseType, MaskRule, MaskingOverrides, RuleScope};
 use sqlly_intel::query::safety::{FileReads, duckdb_file_reads, duckdb_may_be_file};
@@ -84,11 +84,20 @@ pub fn columns_for_ai(
     sql: &str,
     columns: &[String],
 ) -> Traced {
-    columns_for_ai_from(None, rules, overrides, sql, columns)
+    trace(
+        Engine::UNKNOWN,
+        rules,
+        overrides,
+        sql,
+        columns,
+        For::Ai,
+        &[],
+    )
 }
 
 /// [`columns_for_ai`] where the `engine` that ran `sql` may be known. Without
-/// it, a statement that engines read differently is held back as a whole.
+/// it, a statement that engines read differently is held back as a whole, and
+/// a column counts as a field of a document store as well.
 pub fn columns_for_ai_from(
     engine: Option<DatabaseType>,
     rules: &MaskingRules,
@@ -96,11 +105,7 @@ pub fn columns_for_ai_from(
     sql: &str,
     columns: &[String],
 ) -> Traced {
-    let engine = Engine {
-        ran: engine,
-        keys: None,
-    };
-    trace(engine, rules, overrides, sql, columns, For::Ai, &[])
+    trace_fields(engine, rules, overrides, sql, columns, For::Ai)
 }
 
 /// [`columns_for_ai`] on an `engine`, for a caller that finds out whether the
@@ -129,11 +134,51 @@ pub fn columns_for_people_from(
     sql: &str,
     columns: &[String],
 ) -> Traced {
-    let engine = Engine {
+    trace_fields(engine, rules, overrides, sql, columns, For::People)
+}
+
+/// [`trace`], where a column of an engine that is not known may also be a field
+/// of a document store.
+fn trace_fields(
+    engine: Option<DatabaseType>,
+    rules: &MaskingRules,
+    overrides: &MaskingOverrides,
+    sql: &str,
+    columns: &[String],
+    shown_to: For,
+) -> Traced {
+    let known = Engine {
         ran: engine,
         keys: None,
     };
-    trace(engine, rules, overrides, sql, columns, For::People, &[])
+    let mut traced = trace(known, rules, overrides, sql, columns, shown_to, &[]);
+    if engine.is_none() && traced.hidden.contains(&false) {
+        let words = identifiers(sql);
+        for (at, name) in columns.iter().enumerate() {
+            traced.hidden[at] |= inside_masked_field(overrides, name, |field| {
+                should_mask_field(rules, overrides, field, None, Some(&words))
+            });
+            traced.named[at] |= is_masked_field(rules, overrides, name);
+        }
+    }
+    traced
+}
+
+/// [`columns_for_ai`] of a statement on `engine`: for one that speaks SQL the
+/// same, for a document store every column, because its commands are not
+/// followed, and for a semantic model by what its DAX names. When the engine is not known, see [`columns_for_ai_from`].
+pub fn columns_for_ai_of(
+    engine: Option<DatabaseType>,
+    rules: &MaskingRules,
+    overrides: &MaskingOverrides,
+    sql: &str,
+    columns: &[String],
+) -> Traced {
+    if engine.is_none_or(|engine| engine.is_document_store() || engine.is_dax()) {
+        columns_for_ai_from(engine, rules, overrides, sql, columns)
+    } else {
+        columns_for_ai(rules, overrides, sql, columns)
+    }
 }
 
 /// [`columns_for_ai`] where `columns` are not in the order of the select list
@@ -491,16 +536,21 @@ fn trace(
         Some(dax) if dax.certain => Names::Model,
         _ => Names::Other,
     };
+    let of_documents = engine.ran.is_some_and(DatabaseType::is_document_store);
     let named: Vec<bool> = columns
         .iter()
-        .map(|name| should_mask_in(kind, rules, overrides, name, None))
+        .map(|name| {
+            should_mask_in(kind, rules, overrides, name, None)
+                || of_documents && is_masked_field(rules, overrides, name)
+        })
         .collect();
     let untraced = Traced {
         hidden: vec![true; columns.len()],
         named: named.clone(),
         tables: None,
     };
-    if sql.len() > MAX_BYTES || has_a_disputed_line_end(sql) {
+    // A command of a document store can give a field any name.
+    if of_documents || sql.len() > MAX_BYTES || has_a_disputed_line_end(sql) {
         return untraced;
     }
     // An engine that is not known may be DuckDB.
@@ -760,7 +810,8 @@ pub fn what_it_reads(
     if !rules.enabled || no_rules || engine.is_command_engine() {
         return Reads::Named;
     }
-    if sql.len() > MAX_BYTES || has_a_disputed_line_end(sql) {
+    // `find()` reads whole documents and names no field.
+    if engine.is_document_store() || sql.len() > MAX_BYTES || has_a_disputed_line_end(sql) {
         return Reads::Unknown;
     }
     if engine.is_kql() {
@@ -929,8 +980,9 @@ impl Visitor for Parts {
 
 /// Which columns of a chart or transform to hold back. Its `settings` name
 /// the columns it reads, and may hold statements. `expressions` are computed
-/// over tables called `tables`.
+/// over tables called `tables`. `engine` is the one that named the columns.
 pub fn settings_columns(
+    engine: Option<DatabaseType>,
     rules: &MaskingRules,
     overrides: &MaskingOverrides,
     settings: &[String],
@@ -943,7 +995,7 @@ pub fn settings_columns(
         .map(|name| {
             earlier_names(name)
                 .into_iter()
-                .any(|name| should_mask_result(rules, overrides, name, None, Some(&[])))
+                .any(|name| should_mask_column_of(engine, rules, overrides, name, None, Some(&[])))
         })
         .collect();
     if !rules.enabled {

@@ -62,9 +62,14 @@ pub struct StoredResultsMeta {
     pub rows: usize,
     pub bytes: u64,
     /// The engine the results ran on, so a restore reads their columns as
-    /// that engine does. `None` for versions stored before it was recorded.
+    /// that engine does. `None` for versions stored before it was recorded,
+    /// and for a run on several.
     #[serde(default)]
     pub engine: Option<sqlly_lang::sqlmodel::DatabaseType>,
+    /// Every engine of the run. Empty for versions stored before that was
+    /// recorded.
+    #[serde(default)]
+    pub engines: Vec<sqlly_lang::sqlmodel::DatabaseType>,
     /// The connections the results came from, whose masks hide their columns.
     /// Empty when unknown.
     #[serde(default)]
@@ -271,7 +276,7 @@ impl VersionStore {
         &mut self,
         version_id: &str,
         sets: &[SnapshotSet],
-        engine: Option<sqlly_lang::sqlmodel::DatabaseType>,
+        engines: Vec<sqlly_lang::sqlmodel::DatabaseType>,
         connections: Vec<uuid::Uuid>,
     ) -> std::io::Result<AttachOutcome> {
         let Some(pos) = self.index.versions.iter().position(|v| v.id == version_id) else {
@@ -293,7 +298,8 @@ impl VersionStore {
             result_sets: sets.len(),
             rows: sets.iter().map(|s| s.rows.len()).sum(),
             bytes: gz.len() as u64,
-            engine,
+            engine: engines.first().copied().filter(|_| engines.len() == 1),
+            engines,
             connections,
             masked: sets.iter().map(|set| set.masked.clone()).collect(),
         };
@@ -303,9 +309,17 @@ impl VersionStore {
         Ok(AttachOutcome::Stored(meta))
     }
 
-    /// The engine a version's stored results ran on, when recorded.
-    pub fn results_engine(&self, version_id: &str) -> Option<sqlly_lang::sqlmodel::DatabaseType> {
-        self.get(version_id)?.results.as_ref()?.engine
+    /// The engines a version's stored results ran on, when recorded.
+    pub fn results_engines(&self, version_id: &str) -> Vec<sqlly_lang::sqlmodel::DatabaseType> {
+        let entry = self.get(version_id);
+        let Some(meta) = entry.and_then(|entry| entry.results.as_ref()) else {
+            return Vec::new();
+        };
+        if meta.engines.is_empty() {
+            meta.engine.into_iter().collect()
+        } else {
+            meta.engines.clone()
+        }
     }
 
     /// The connections a version's stored results came from, when recorded.
@@ -779,7 +793,7 @@ mod tests {
             panic!("expected seal");
         };
         let outcome = store
-            .attach_results(&id, &sample_sets(), None, vec![])
+            .attach_results(&id, &sample_sets(), vec![], vec![])
             .unwrap();
         let AttachOutcome::Stored(meta) = outcome else {
             panic!("expected stored");
@@ -805,21 +819,38 @@ mod tests {
             .attach_results(
                 &id,
                 &sample_sets(),
-                Some(sqlly_lang::sqlmodel::DatabaseType::Postgres),
+                vec![sqlly_lang::sqlmodel::DatabaseType::Postgres],
                 vec![],
             )
             .unwrap();
         assert_eq!(
-            store.results_engine(&id),
-            Some(sqlly_lang::sqlmodel::DatabaseType::Postgres)
+            store.results_engines(&id),
+            [sqlly_lang::sqlmodel::DatabaseType::Postgres]
         );
+        let two = [
+            sqlly_lang::sqlmodel::DatabaseType::Postgres,
+            sqlly_lang::sqlmodel::DatabaseType::MongoDb,
+        ];
+        store
+            .attach_results(&id, &sample_sets(), two.to_vec(), vec![])
+            .unwrap();
+        assert_eq!(store.results_engines(&id), two);
+        // A version of the time when only a single engine was recorded.
+        let mut older = store.index.clone();
+        for version in &mut older.versions {
+            let meta = version.results.as_mut().unwrap();
+            meta.engines.clear();
+            meta.engine = Some(two[1]);
+        }
+        store.index = older;
+        assert_eq!(store.results_engines(&id), [two[1]]);
 
         // Where the results came from and what was masked in them comes back.
         let connection = uuid::Uuid::new_v4();
         let mut sets = sample_sets();
         sets[0].masked = vec![1];
         store
-            .attach_results(&id, &sets, None, vec![connection])
+            .attach_results(&id, &sets, vec![], vec![connection])
             .unwrap();
         assert_eq!(store.results_connections(&id), [connection]);
         assert_eq!(store.load_results(&id).unwrap().unwrap()[0].masked, [1]);
@@ -828,6 +859,7 @@ mod tests {
             serde_json::from_str(r#"{"file":"a.bin.gz","resultSets":1,"rows":1,"bytes":10}"#)
                 .unwrap();
         assert_eq!(old.engine, None);
+        assert!(old.engines.is_empty());
         assert!(old.connections.is_empty() && old.masked.is_empty());
     }
 
@@ -845,7 +877,7 @@ mod tests {
         };
         assert_eq!(
             store
-                .attach_results(&id, &sample_sets(), None, vec![])
+                .attach_results(&id, &sample_sets(), vec![], vec![])
                 .unwrap(),
             AttachOutcome::TooLarge
         );
@@ -859,7 +891,7 @@ mod tests {
         let mut store = store_in(tmp.path(), HistoryCaps::default());
         assert_eq!(
             store
-                .attach_results("missing", &sample_sets(), None, vec![])
+                .attach_results("missing", &sample_sets(), vec![], vec![])
                 .unwrap(),
             AttachOutcome::VersionNotFound
         );
@@ -879,7 +911,7 @@ mod tests {
             panic!("expected seal");
         };
         store
-            .attach_results(&id, &sample_sets(), None, vec![])
+            .attach_results(&id, &sample_sets(), vec![], vec![])
             .unwrap();
         // Tab byte cap is 1: the payload must be evicted, the SQL entry kept.
         assert_eq!(store.versions().len(), 1);
@@ -911,7 +943,7 @@ mod tests {
             panic!("expected seal");
         };
         let AttachOutcome::Stored(meta) = store
-            .attach_results(&id, &sample_sets(), None, vec![])
+            .attach_results(&id, &sample_sets(), vec![], vec![])
             .unwrap()
         else {
             panic!("expected stored");
@@ -958,7 +990,7 @@ mod tests {
             panic!("expected seal");
         };
         store
-            .attach_results(&id, &sample_sets(), None, vec![])
+            .attach_results(&id, &sample_sets(), vec![], vec![])
             .unwrap();
         let leftovers: Vec<_> = std::fs::read_dir(tmp.path())
             .unwrap()
@@ -989,7 +1021,7 @@ mod tests {
             panic!("expected seal");
         };
         let AttachOutcome::Stored(meta) = store
-            .attach_results(&id, &sample_sets(), None, vec![])
+            .attach_results(&id, &sample_sets(), vec![], vec![])
             .unwrap()
         else {
             panic!("expected stored");

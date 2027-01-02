@@ -569,6 +569,8 @@ pub(super) async fn endpoint(target: DatabaseRef<'_>) -> Result<Endpoint, Dacpac
             "DACPAC operations need a direct connection; this one is reached through a relay.",
         ));
     }
+    let ready = sqlly_core::external_secret::ready(profile).await?;
+    let profile = ready.as_ref();
     let (user, password, access_token) = match &profile.authentication {
         AuthenticationType::SqlLogin {
             username,

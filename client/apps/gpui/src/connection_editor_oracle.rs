@@ -314,6 +314,10 @@ impl OracleForm {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.folder_prompt = None;
+        }
         self.draft = (engine == DatabaseType::Oracle).then(|| OracleDraft::load(options));
         self.role_stale = true;
         let draft = self.draft.clone().unwrap_or_default();
@@ -744,5 +748,32 @@ mod tests {
         );
         assert_eq!(alias_label(&entries[0]), "RAC — a:2484/s · TCPS · +1");
         assert_eq!(alias_label(&entries[1]), "OLD — h:1521/X");
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[gpui::test]
+    fn a_folder_goes_only_to_the_connection_it_was_chosen_for(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            if cx.try_global::<gpui_component::Theme>().is_none() {
+                gpui_component::init(cx);
+            }
+        });
+        let (form, cx) = cx.add_window_view(OracleForm::new);
+        for (switches, expected) in [(false, "/wallets/a"), (true, "")] {
+            form.update_in(cx, |form, window, cx| {
+                form.fill(DatabaseType::Oracle, None, window, cx);
+                form.browse_folder(Field::WalletDir, window, cx);
+                if switches {
+                    form.fill(DatabaseType::Oracle, None, window, cx);
+                }
+            });
+            cx.run_until_parked();
+            cx.simulate_path_prompt_response(|_| Some(vec!["/wallets/a".into()]));
+            cx.run_until_parked();
+            form.read_with(cx, |form, cx| {
+                let input = &form.inputs[Field::WalletDir as usize];
+                assert_eq!(input.read(cx).value().as_ref(), expected);
+            });
+        }
     }
 }

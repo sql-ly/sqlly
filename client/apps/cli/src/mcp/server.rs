@@ -7,12 +7,13 @@ use chrono::Utc;
 use parking_lot::Mutex;
 use rmcp::{
     ErrorData as McpError, Peer, RoleServer, ServerHandler, ServiceExt,
-    handler::server::{router::tool::ToolRouter, wrapper::Parameters},
+    handler::server::{router::tool::ToolRouter, tool::ToolCallContext, wrapper::Parameters},
     model::{
-        CallToolResult, CancelledNotificationParam, ContentBlock, GetPromptRequestParams,
-        GetPromptResponse, GetPromptResult, InitializeRequestParams, InitializeResult,
-        ListPromptsResult, ListResourceTemplatesResult, ListResourcesResult, MetaObject,
-        PaginatedRequestParams, ProgressNotificationParam, Prompt, PromptArgument, PromptMessage,
+        CallToolRequestParams, CallToolResponse, CallToolResult, CancelledNotificationParam,
+        ContentBlock, GetPromptRequestParams, GetPromptResponse, GetPromptResult,
+        InitializeRequestParams, InitializeResult, ListPromptsResult, ListResourceTemplatesResult,
+        ListResourcesResult, ListToolsResult, MetaObject, PaginatedRequestParams,
+        ProgressNotificationParam, Prompt, PromptArgument, PromptMessage,
         ReadResourceRequestParams, ReadResourceResponse, ReadResourceResult, Resource,
         ResourceContents, ResourceTemplate, ResourceUpdatedNotificationParam, Role,
         ServerCapabilities, ServerConfig, SubscribeRequestParams, Tool, UnsubscribeRequestParams,
@@ -22,6 +23,7 @@ use rmcp::{
     transport::stdio,
 };
 use sqlly_services::Services;
+use sqlly_services::agent_hub::{AgentGate, HubStore, KEY_ENV};
 use sqlly_services::mcp::app_commands::APP_COMMANDS;
 use sqlly_services::mcp::audit::{audit_dir, prune_older_than};
 use sqlly_services::mcp::broker::with_app_fallback;
@@ -296,8 +298,20 @@ Changes are proposals the user confirms inside SQLLY: call blast_radius first, t
         )
     }
 
+    /// The tools this session may use.
     pub(crate) fn list_tool_definitions(&self) -> Vec<Tool> {
-        self.tool_router.list_all()
+        let mut tools = self.tool_router.list_all();
+        tools.retain(|tool| self.host.offers_tool(&tool.name));
+        tools
+    }
+
+    /// Tools that do not run in the host, which checks and logs all others.
+    fn admit_outside(&self, name: &str) -> Result<(), String> {
+        if name.starts_with("fabric_") || name == "list_app_commands" {
+            self.host.admit_outside(name)
+        } else {
+            Ok(())
+        }
     }
 
     pub(crate) fn list_resources_items(&self) -> Result<Vec<Resource>, McpError> {
@@ -628,6 +642,9 @@ Changes are proposals the user confirms inside SQLLY: call blast_radius first, t
             }
         };
         let args = parse(arguments)?;
+        if let Err(message) = self.admit_outside(name) {
+            return Self::tool_error(message);
+        }
         match name {
             "list_connections" => {
                 let req: ListConnectionsRequest = serde_json::from_value(args)
@@ -3836,6 +3853,31 @@ impl ServerHandler for SqllyMcp {
         Ok(self.get_info())
     }
 
+    async fn list_tools(
+        &self,
+        _request: Option<PaginatedRequestParams>,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<ListToolsResult, McpError> {
+        Ok(ListToolsResult::with_all_items(
+            self.list_tool_definitions(),
+        ))
+    }
+
+    async fn call_tool(
+        &self,
+        request: CallToolRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<CallToolResponse, McpError> {
+        if let Err(message) = keyed_enough(self.host.agent().is_some())
+            .and_then(|()| self.admit_outside(&request.name))
+        {
+            return Ok(Self::tool_error(message)?.into());
+        }
+        self.tool_router
+            .call(ToolCallContext::new(self, request, context))
+            .await
+    }
+
     async fn on_initialized(&self, context: NotificationContext<RoleServer>) {
         self.refresh_workspace_roots(&context.peer).await;
     }
@@ -4042,32 +4084,74 @@ fn parse_sqlly_resource_uri(uri: &str) -> Option<ParsedResourceUri> {
     }
 }
 
-pub(crate) fn build_host_and_idle(
-    idle_override: Option<u64>,
-    workspace: Option<PathBuf>,
-) -> (Arc<McpHost>, u64) {
+/// A host for one session, limited to a key when there is one.
+pub(crate) fn build_host(
+    workspace: Option<&PathBuf>,
+    agent: Option<Arc<AgentGate>>,
+) -> Arc<McpHost> {
     let services = with_app_fallback(Services::new());
-    let host = Arc::new(McpHost::new(
-        services,
-        Arc::new(FileStore),
-        Arc::new(FilePolicy),
-    ));
-    if let Some(dir) = workspace {
-        host.set_workspace_roots(&[dir]);
+    let mut host = McpHost::new(services, Arc::new(FileStore), Arc::new(FilePolicy));
+    if let Some(gate) = agent {
+        host = host.with_agent(gate);
     }
+    if let Some(dir) = workspace {
+        host.set_workspace_roots(std::slice::from_ref(dir));
+    }
+    Arc::new(host)
+}
+
+/// Refuses an agent without a key when the user asks for keys.
+pub(crate) fn keyed_enough(has_key: bool) -> Result<(), String> {
+    if has_key {
+        return Ok(());
+    }
+    match HubStore::default().load() {
+        Ok(hub) if !hub.require_key => Ok(()),
+        Ok(_) => Err(format!(
+            "refused: SQLLY only serves agents that have a key; create one in Agent Hub and set {KEY_ENV}"
+        )),
+        Err(error) => Err(format!("refused: {error}")),
+    }
+}
+
+/// The variable is there but blank when a client was set up for a key and the
+/// key is missing, which must not open everything a client without one sees.
+fn presented_key(value: Result<String, std::env::VarError>) -> Result<Option<String>, String> {
+    match value {
+        Ok(secret) if !secret.trim().is_empty() => Ok(Some(secret)),
+        Err(std::env::VarError::NotPresent) => Ok(None),
+        Ok(_) | Err(std::env::VarError::NotUnicode(_)) => Err(format!(
+            "refused: {KEY_ENV} is set but holds no agent key; put the key there, or remove the variable"
+        )),
+    }
+}
+
+/// The key of a client that starts this program itself.
+fn gate_from_env() -> Result<Option<Arc<AgentGate>>, String> {
+    let Some(secret) = presented_key(std::env::var(KEY_ENV))? else {
+        return Ok(None);
+    };
+    let store = HubStore::default();
+    let key = store.authenticate(&secret, Utc::now())?;
+    Ok(Some(Arc::new(AgentGate::new(store, &key))))
+}
+
+pub(crate) fn prune_and_idle(idle_override: Option<u64>) -> u64 {
     let policy = FilePolicy.load();
     if let Some(max_age) = policy.audit_retention.max_age() {
         let _ = prune_older_than(&audit_dir(), max_age);
     }
-    let idle = idle_override
+    idle_override
         .map(|override_secs| policy.idle_timeout_secs.min(override_secs))
         .unwrap_or(policy.idle_timeout_secs)
-        .max(30);
-    (host, idle)
+        .max(30)
 }
 
 pub async fn run(idle_override: Option<u64>, workspace: Option<PathBuf>) -> anyhow::Result<()> {
-    let (host, idle) = build_host_and_idle(idle_override, workspace);
+    let gate = gate_from_env().map_err(anyhow::Error::msg)?;
+    keyed_enough(gate.is_some()).map_err(anyhow::Error::msg)?;
+    let host = build_host(workspace.as_ref(), gate.clone());
+    let idle = prune_and_idle(idle_override);
 
     let last_activity = Arc::new(Mutex::new(Instant::now()));
     let server = SqllyMcp::new(host, last_activity.clone());
@@ -4082,6 +4166,15 @@ pub async fn run(idle_override: Option<u64>, workspace: Option<PathBuf>) -> anyh
             let _ = sweep_expired(Utc::now());
             maintenance_server.announce_client();
             maintenance_server.notify_schema_updates(&peer).await;
+            let ended = match &gate {
+                Some(gate) => gate.current().err(),
+                None => keyed_enough(false).err(),
+            };
+            if let Some(why) = ended {
+                tracing::warn!("{why}");
+                cancel.cancel();
+                break;
+            }
             if last_activity.lock().elapsed() > Duration::from_secs(idle) {
                 tracing::info!("idle timeout; exiting");
                 cancel.cancel();
@@ -4102,6 +4195,27 @@ pub async fn run(idle_override: Option<u64>, workspace: Option<PathBuf>) -> anyh
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_blank_key_is_not_the_same_as_none() {
+        use std::env::VarError;
+        assert_eq!(presented_key(Err(VarError::NotPresent)), Ok(None));
+        assert_eq!(presented_key(Ok("k".into())), Ok(Some("k".into())));
+        assert!(presented_key(Ok(" ".into())).is_err());
+        assert!(presented_key(Err(VarError::NotUnicode("k".into()))).is_err());
+    }
+
+    /// A new tool has to be put in a group, or no key could be given it.
+    #[test]
+    fn every_tool_is_in_one_group_of_the_agent_hub() {
+        use sqlly_services::agent_hub::tools::GROUPS;
+        let mut grouped: Vec<&str> = GROUPS.iter().flat_map(|g| g.tools).copied().collect();
+        grouped.sort_unstable();
+        let tools = SqllyMcp::tool_router().list_all();
+        let mut served: Vec<&str> = tools.iter().map(|tool| tool.name.as_ref()).collect();
+        served.sort_unstable();
+        assert_eq!(grouped, served);
+    }
 
     #[test]
     fn resource_uri_round_trips_and_rejects_unknown_shapes() {

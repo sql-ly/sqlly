@@ -204,9 +204,19 @@ pub mod runtime {
 
     fn tick() {
         use super::location::Availability;
+        use sqlly_ai::outbound::{Feature, permit_program};
         if !super::is_enabled() {
             set_status(SyncStatus {
                 summary: Some(crate::localization::deferred_text("icloud_sync.status.off")),
+                ..SyncStatus::default()
+            });
+            return;
+        }
+        if !permit_program(Feature::ICloudSync, "iCloud Drive") {
+            set_status(SyncStatus {
+                summary: Some(crate::localization::deferred_text(
+                    "workbench.privacy.state_stopped",
+                )),
                 ..SyncStatus::default()
             });
             return;

@@ -10,7 +10,7 @@ use crate::form_controls::labeled_row;
 use crate::segmented::segmented_control;
 
 pub(super) struct Editor {
-    profile: ServerProfile,
+    pub(super) profile: ServerProfile,
     new: bool,
     /// Asked once more before a server is removed.
     removing: bool,
@@ -42,7 +42,27 @@ fn filled(input: &Entity<InputState>, cx: &App) -> Option<String> {
 }
 
 impl ReportServersView {
-    fn edit_server(
+    pub(super) fn choose_ca_file(&mut self, cx: &mut Context<Self>) {
+        let Some(form) = self.editor.as_ref().map(|e| e.name.entity_id()) else {
+            return;
+        };
+        self.choose_path(
+            false,
+            t("report_servers.editor.ca_prompt"),
+            cx,
+            move |this, file, cx| {
+                // Each opened server has fields of its own.
+                if let Some(editor) = &mut this.editor
+                    && editor.name.entity_id() == form
+                {
+                    editor.profile.ca_file = Some(file);
+                    cx.notify();
+                }
+            },
+        );
+    }
+
+    pub(super) fn edit_server(
         &mut self,
         profile: Option<ServerProfile>,
         window: &mut Window,
@@ -443,19 +463,7 @@ impl ReportServersView {
                             .small()
                             .outline()
                             .label(t("report_servers.editor.ca_choose_button"))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.choose_path(
-                                    false,
-                                    t("report_servers.editor.ca_prompt"),
-                                    cx,
-                                    |this, file, cx| {
-                                        if let Some(editor) = &mut this.editor {
-                                            editor.profile.ca_file = Some(file);
-                                        }
-                                        cx.notify();
-                                    },
-                                );
-                            })),
+                            .on_click(cx.listener(|this, _, _, cx| this.choose_ca_file(cx))),
                     )
                     .when(editor.profile.ca_file.is_some(), |d| {
                         d.child(

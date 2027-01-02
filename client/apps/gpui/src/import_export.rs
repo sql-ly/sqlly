@@ -669,12 +669,10 @@ fn is_uuid(value: &str) -> bool {
             })
 }
 
-/// How many non-null values inference examines per column.
-const TYPE_INFERENCE_SAMPLE: usize = 1_000;
-
-/// Infer one type per source column from a sample of the data: the most
-/// specific type every sampled non-null value satisfies, falling back to
-/// text. A column with no non-null samples stays text.
+/// Infer one type per source column: the most specific type every non-null
+/// value satisfies, falling back to text. Every row counts, because one late
+/// value of another type would not fit the new table. A column with no values
+/// stays text.
 pub fn infer_csv_types(
     data_rows: &[Vec<String>],
     column_count: usize,
@@ -702,10 +700,6 @@ pub fn infer_csv_types(
                 }
                 saw_value = true;
                 candidates.retain(|candidate| candidate.accepts(cell));
-                if data_rows.len() > TYPE_INFERENCE_SAMPLE {
-                    // Bounded sample; enough to decide without a full scan.
-                    break;
-                }
             }
             if !saw_value {
                 return CsvType::Text;
@@ -905,6 +899,39 @@ pub fn ddl_type_for(database_type: DatabaseType, ty: CsvType, max_len: usize) ->
             CsvType::Boolean => "INTEGER".to_string(),
             CsvType::Date | CsvType::DateTime | CsvType::Uuid | CsvType::Text => "TEXT".to_string(),
         },
+        DuckDbFile => match ty {
+            CsvType::Integer => "BIGINT",
+            CsvType::Decimal => "DOUBLE",
+            CsvType::Boolean => "BOOLEAN",
+            CsvType::Date => "DATE",
+            CsvType::DateTime => "TIMESTAMP",
+            CsvType::Uuid => "UUID",
+            CsvType::Text => "VARCHAR",
+        }
+        .to_string(),
+        // A date outside the range of its type is moved to the nearest one
+        // without an error, so dates stay text.
+        ClickHouseHttp => match ty {
+            CsvType::Integer => "Int64",
+            CsvType::Decimal => "Float64",
+            CsvType::Boolean => "Bool",
+            CsvType::Uuid => "UUID",
+            CsvType::Date | CsvType::DateTime | CsvType::Text => "String",
+        }
+        .to_string(),
+        // The settings of the session decide how Oracle reads a quoted date,
+        // so dates stay text.
+        OracleNet => match ty {
+            CsvType::Integer => "NUMBER(19)".to_string(),
+            CsvType::Decimal => "NUMBER".to_string(),
+            CsvType::Boolean => "NUMBER(1)".to_string(),
+            CsvType::Date | CsvType::DateTime | CsvType::Uuid | CsvType::Text => {
+                match nvarchar_length(max_len) {
+                    usize::MAX => "CLOB".to_string(),
+                    n => format!("VARCHAR2({n})"),
+                }
+            }
+        },
         _ => "TEXT".to_string(),
     }
 }
@@ -946,7 +973,14 @@ pub fn create_table_script(
         })
         .collect::<Vec<_>>()
         .join(",\n");
-    format!("CREATE TABLE {target} (\n{body}\n);\n\n")
+    // A MergeTree table does not start without a sort key.
+    let engine = match database_type.connection_kind() {
+        sqlly_lang::sqlmodel::ConnectionKind::ClickHouseHttp => {
+            " ENGINE = MergeTree ORDER BY tuple()"
+        }
+        _ => "",
+    };
+    format!("CREATE TABLE {target} (\n{body}\n){engine};\n\n")
 }
 
 fn qualified_target(database_type: DatabaseType, schema: &str, table: &str) -> String {
@@ -1025,7 +1059,11 @@ pub fn typed_insert_script_for(
         }
     }
     let capped: Vec<_> = rows.iter().take(INSERT_SCRIPT_ROW_CAP).collect();
-    let batched = database_type.connection_kind() != sqlly_lang::sqlmodel::ConnectionKind::Tds;
+    // Oracle before 23ai takes one row per VALUES.
+    let batched = !matches!(
+        database_type.connection_kind(),
+        sqlly_lang::sqlmodel::ConnectionKind::Tds | sqlly_lang::sqlmodel::ConnectionKind::OracleNet
+    );
     if batched {
         for chunk in capped.chunks(INSERT_BATCH_ROWS) {
             let values = chunk
@@ -2171,6 +2209,7 @@ impl ImportExportDialog {
                 .as_ref()
                 .and_then(|path| path.file_name())
                 .and_then(|name| crate::import_profile::source_pattern(&name.to_string_lossy())),
+            staged: None,
         };
         store.upsert(profile.clone());
         if let Err(error) = store.save() {
@@ -3263,6 +3302,50 @@ mod tests {
                 CsvType::Text,
             ]
         );
+    }
+
+    #[test]
+    fn type_inference_reads_every_row_of_a_long_file() {
+        let mut rows = vec![vec!["1".to_string(), "2".to_string()]; 1_500];
+        rows.push(vec!["n/a".to_string(), "2.5".to_string()]);
+        assert_eq!(
+            infer_csv_types(&rows, 2, ""),
+            vec![CsvType::Text, CsvType::Decimal]
+        );
+    }
+
+    #[test]
+    fn new_tables_on_oracle_clickhouse_and_duckdb_have_real_types() {
+        let columns = [
+            ("id".to_string(), CsvType::Integer, 3),
+            ("day".to_string(), CsvType::Date, 10),
+            ("note".to_string(), CsvType::Text, 2_000),
+        ];
+        let oracle = create_table_script(DatabaseType::Oracle, "", "t", &columns);
+        assert!(oracle.contains("\"id\" NUMBER(19) NULL"), "{oracle}");
+        assert!(oracle.contains("\"day\" VARCHAR2(50) NULL"), "{oracle}");
+        assert!(oracle.contains("\"note\" CLOB NULL"), "{oracle}");
+        let clickhouse = create_table_script(DatabaseType::ClickHouse, "", "t", &columns);
+        assert!(clickhouse.contains(" Int64 NULL"), "{clickhouse}");
+        assert!(
+            clickhouse.contains(") ENGINE = MergeTree ORDER BY tuple();"),
+            "{clickhouse}"
+        );
+        let duckdb = create_table_script(DatabaseType::DuckDb, "", "t", &columns);
+        assert!(duckdb.contains(" BIGINT NULL"), "{duckdb}");
+        assert!(duckdb.contains(" DATE NULL"), "{duckdb}");
+    }
+
+    #[test]
+    fn oracle_scripts_insert_one_row_at_a_time() {
+        let columns = [ResultColumn {
+            name: "id".into(),
+            data_type: "int".into(),
+            nullable: true,
+        }];
+        let rows = vec![vec![CellValue::I64(1)], vec![CellValue::I64(2)]];
+        let sql = typed_insert_script_for(DatabaseType::Oracle, "", "t", &columns, &rows, "file");
+        assert_eq!(sql.matches("INSERT INTO").count(), 2, "{sql}");
     }
 
     #[test]

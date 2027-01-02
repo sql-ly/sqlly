@@ -9,10 +9,11 @@ mod clickhouse;
 pub mod comments;
 pub mod create;
 mod duckdb;
-mod mysql;
+pub(super) mod mysql;
 mod oracle;
 mod pg;
 mod sqlite;
+pub(super) mod sqlite_table;
 pub(crate) mod tds;
 
 use std::collections::BTreeMap;

@@ -37,15 +37,18 @@ pub async fn run_catalog_query(
     let mut events = handle.events;
     let mut columns: Vec<ResultColumn> = Vec::new();
     let mut rows: Vec<Vec<CellValue>> = Vec::new();
-    while let Some(event) = events.recv().await {
-        match event {
+    loop {
+        match events.recv().await.unwrap_or(QueryEvent::Cancelled) {
             QueryEvent::ResultSet {
                 index: 0,
                 columns: c,
             } => columns = c,
             QueryEvent::Rows { index: 0, rows: r } => rows.extend(r),
             QueryEvent::Error { message } => return Err(StudioError::QueryExecution(message)),
-            QueryEvent::Completed { .. } | QueryEvent::Cancelled => break,
+            QueryEvent::Completed { .. } => break,
+            QueryEvent::Cancelled => {
+                return Err(StudioError::Connection(crate::query::STOPPED_EARLY.into()));
+            }
             _ => {}
         }
     }

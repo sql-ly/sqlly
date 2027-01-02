@@ -17,6 +17,8 @@ impl AppView {
         let sets = std::sync::Arc::clone(&run.sets);
         let engine = run.source.only_engine();
         let engine = engine.map_or("", |db| db.display_name()).to_string();
+        let engines = run.source.engines().into_iter();
+        let engines = engines.map(|db| db.display_name().to_string()).collect();
         let query = run.source.sql().unwrap_or_default().to_string();
         let completed_unix_ms = chrono::Utc::now().timestamp_millis();
         let existing_key = tab.result_cache_key.clone();
@@ -53,6 +55,7 @@ impl AppView {
         let store = crate::result_cache::ResultCache::default_store();
         let input = crate::result_cache::CacheInput {
             engine,
+            engines,
             query,
             completed_unix_ms,
             connections: run.source.connections(),
@@ -154,16 +157,16 @@ impl AppView {
                             )],
                         );
                         if let Some(tab) = this.tabs.get(tab_idx) {
-                            // The engine the cached results ran on, as the
-                            // cache recorded it (the tab may be connected
+                            // The engines the cached results ran on, as the
+                            // cache recorded them (the tab may be connected
                             // elsewhere now); unknown when unrecorded.
-                            let db = crate::result_snapshots::engine_from_name(&meta.engine);
+                            let engines = meta.ran_on();
                             let origin = crate::results::ResultOrigin {
+                                sql: meta.statement(),
                                 connections: meta.connections,
-                                sql: meta.query_known.then_some(meta.query),
                             };
                             tab.results.update(cx, |r, cx| {
-                                r.set_results_engine(db);
+                                r.set_results_engines(engines);
                                 r.set_historical_results(banner, sets, origin, cx);
                             });
                         }

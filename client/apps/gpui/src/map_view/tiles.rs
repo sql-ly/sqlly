@@ -14,6 +14,9 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
+#[cfg(not(target_arch = "wasm32"))]
+use sqlly_ai::outbound::{Client, Feature};
+
 use super::projection::TileKey;
 use crate::preferences::MapTileChoice;
 
@@ -238,17 +241,17 @@ pub fn osm_fetcher() -> TileFetcher {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn http_client() -> Option<reqwest::Client> {
-    static CLIENT: std::sync::OnceLock<Option<reqwest::Client>> = std::sync::OnceLock::new();
+fn http_client() -> Option<Client> {
+    static CLIENT: std::sync::OnceLock<Option<Client>> = std::sync::OnceLock::new();
     CLIENT
         .get_or_init(|| {
-            let _ = rustls::crypto::ring::default_provider().install_default();
-            reqwest::Client::builder()
-                .connect_timeout(Duration::from_secs(10))
-                .timeout(Duration::from_secs(30))
-                .user_agent(user_agent())
-                .build()
-                .ok()
+            Client::new(Feature::MapTiles, |builder| {
+                builder
+                    .connect_timeout(Duration::from_secs(10))
+                    .timeout(Duration::from_secs(30))
+                    .user_agent(user_agent())
+            })
+            .ok()
         })
         .clone()
 }

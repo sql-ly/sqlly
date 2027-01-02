@@ -55,8 +55,7 @@ pub const APP_COMMANDS: &[(&str, &str)] = &[
         "tools.clickhouseStorageStudio",
         "Open the ClickHouse Storage Studio",
     ),
-    ("tools.savedCharts", "Open saved charts"),
-    ("tools.chartDashboard", "Open the chart dashboard"),
+    ("workbench.boards", "Open the boards of pinned results"),
     ("tools.resultSnapshots", "Open result snapshots"),
     ("query.history", "Show query history"),
     (

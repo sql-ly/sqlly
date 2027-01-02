@@ -275,6 +275,9 @@ impl DiagramToolbar {
             .id("diagram-toolbar-actions")
             .flex()
             .flex_row()
+            .flex_1()
+            .min_w_0()
+            .flex_wrap()
             .items_center()
             .gap(px(4.0))
             .child(self.tool_button(
@@ -360,7 +363,7 @@ impl DiagramToolbar {
             ))
             .child(self.tool_button(
                 "toolbar-refresh",
-                "diagram_studio.panels.toolbar.refresh",
+                "workbench.schema_design.toolbar.compare",
                 !session_open,
                 false,
                 cx,
@@ -458,6 +461,10 @@ fn fill_import_menu(
             ImportFormat::SmartQueryJson,
             "diagram_studio.panels.toolbar.import_smart_query",
         ),
+        (
+            ImportFormat::DesignText,
+            "workbench.schema_design.toolbar.import_design_file",
+        ),
     ] {
         let host = host.clone();
         menu = menu.item(
@@ -510,6 +517,10 @@ fn fill_export_menu(
             ExportFormat::Dbml,
             "diagram_studio.panels.toolbar.export_dbml",
         ),
+        (
+            ExportFormat::DesignText,
+            "workbench.schema_design.toolbar.export_design_file",
+        ),
     ] {
         let host = host.clone();
         menu = menu.item(
@@ -532,19 +543,23 @@ impl Render for DiagramToolbar {
             .items_center()
             .gap(px(4.0))
             .px(px(8.0))
-            .h(px(36.0))
+            .py(px(4.0))
+            // The buttons wrap when a panel takes part of the width.
+            .min_h(px(36.0))
             .border_b_1()
             .border_color(cx.theme().border)
             .bg(cx.theme().background)
             .child(
                 div()
                     .id("toolbar-title")
+                    .flex_shrink_0()
                     .text_size(px(13.0))
                     .child(self.title(cx)),
             )
             .child(
                 div()
                     .id("toolbar-save-state")
+                    .flex_shrink_0()
                     .text_size(px(11.0))
                     .child(text(self.save_state_key(cx))),
             )

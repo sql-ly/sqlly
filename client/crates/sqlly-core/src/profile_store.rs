@@ -245,6 +245,9 @@ pub struct ExportedProfile {
     /// The auth *kind* only; for SQL logins the username is retained but the
     /// secret reference is intentionally omitted.
     pub authentication: ExportedAuthentication,
+    /// Where the password is in a secret manager. Holds no secret.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub external_secret: Option<crate::external_secret::ExternalSecret>,
     pub encrypt: bool,
     pub trust_server_certificate: bool,
     pub timeout_seconds: u64,
@@ -531,6 +534,8 @@ pub enum ExportedAuthentication {
 /// Maps a live profile to its secret-free export shape.
 pub fn export_profile(profile: &ConnectionProfile) -> ExportedProfile {
     ExportedProfile {
+        external_secret: crate::external_secret::ExternalSecret::of_profile(profile)
+            .and_then(Result::ok),
         name: profile.name.clone(),
         server: profile.server.clone(),
         port: profile.port,
@@ -687,6 +692,11 @@ impl ExportedProfile {
                 AuthenticationType::Warehouse(auth.without_secrets())
             }
         };
+        let mut authentication = authentication;
+        if let (Some(secret), Some(slot)) = (&self.external_secret, authentication.secret_ref_mut())
+        {
+            *slot = secret.to_secret_ref();
+        }
         ConnectionProfile {
             id: ConnectionId::new(),
             name: self.name.clone(),
@@ -787,6 +797,7 @@ impl ExportedProfile {
             .as_ref()
             .is_some_and(|config| config.credentials.needs_secret());
         (matches!(self.authentication, ExportedAuthentication::SqlLogin { .. })
+            && self.external_secret.is_none()
             && !self.database_type.is_lance())
             || matches!(
                 self.authentication,
@@ -795,6 +806,7 @@ impl ExportedProfile {
                 )
             )
             || (matches!(self.authentication, ExportedAuthentication::AuthToken)
+                && self.external_secret.is_none()
                 && self.database_type.is_cloud_warehouse())
             || lance_remote_needs
             || ssh_needs

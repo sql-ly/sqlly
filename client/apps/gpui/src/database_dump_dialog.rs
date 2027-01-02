@@ -1237,12 +1237,42 @@ impl DatabaseDumpDialog {
         });
     }
 
+    /// Put the dump on record, or refuse it where the Production rules do.
+    fn admit_on_production(&self, cx: &mut gpui::Context<Self>) -> bool {
+        use crate::app::production_rules::{note, table_export_refusal};
+        use sqlly_services::audit_trail::{AuditAction, AuditEntry};
+
+        let profile = &self.context.profile;
+        let refusal = table_export_refusal(profile);
+        let action = if refusal.is_some() {
+            AuditAction::Refusal
+        } else {
+            AuditAction::Export
+        };
+        let mut entry = AuditEntry::new(action)
+            .on(profile)
+            .subject(format!("database dump to {}", self.model.path.trim()));
+        entry.database = Some(self.model.database.clone());
+        let failed = |level, message| ToolDialogEvent::Status { level, message };
+        note(entry, cx, move |_, text, cx| {
+            cx.emit(failed(StatusLevel::Error, text));
+        });
+        let Some(refusal) = refusal else {
+            return true;
+        };
+        cx.emit(failed(StatusLevel::Error, refusal));
+        false
+    }
+
     fn start_export(&mut self, cx: &mut gpui::Context<Self>) {
         if let Err(reason) = self.validation() {
             cx.emit(ToolDialogEvent::Status {
                 level: StatusLevel::Info,
                 message: reason,
             });
+            return;
+        }
+        if !self.admit_on_production(cx) {
             return;
         }
         let cancel = Arc::new(AtomicBool::new(false));

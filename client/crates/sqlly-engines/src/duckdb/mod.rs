@@ -47,6 +47,7 @@ use sqlly_core::{
     CellValue, ConnectionProfile, DatabaseSummary, EventBus, MaterializedResultSet, ResultColumn,
     RowSender, SqlParam, StudioError, StudioResult,
 };
+use sqlly_lang::outbound;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -84,6 +85,9 @@ enum Request {
         sql: String,
         params: Vec<SqlParam>,
         respond: oneshot::Sender<Result<u64, String>>,
+    },
+    HoldOffline {
+        respond: oneshot::Sender<Result<(), String>>,
     },
 }
 
@@ -264,7 +268,7 @@ pub fn set_extension_downloads_allowed(allowed: bool) {
 }
 
 fn extension_downloads_allowed() -> bool {
-    EXTENSION_DOWNLOADS_ALLOWED.load(Ordering::Relaxed)
+    EXTENSION_DOWNLOADS_ALLOWED.load(Ordering::Relaxed) && !outbound::offline()
 }
 
 /// Settings that control extension download/loading; changing them is
@@ -703,17 +707,109 @@ pub fn installs_or_loads_extension(sql: &str) -> bool {
 }
 
 fn refuse_extension_statements(sql: &str) -> StudioResult<()> {
-    if !extension_downloads_allowed() && installs_or_loads_extension(sql) {
-        return Err(StudioError::QueryExecution(
-            EXTENSION_DOWNLOADS_DISABLED.to_string(),
+    if extension_downloads_allowed() || !installs_or_loads_extension(sql) {
+        return Ok(());
+    }
+    Err(StudioError::QueryExecution(extension_refusal().to_string()))
+}
+
+/// Why no extension can be loaded now: offline mode, or this engine's rules.
+fn extension_refusal() -> &'static str {
+    if EXTENSION_DOWNLOADS_ALLOWED.load(Ordering::Relaxed) {
+        outbound::record(
+            outbound::Feature::DuckDbExtensions,
+            "extensions.duckdb.org",
+            false,
+        );
+        OFFLINE_EXTENSIONS
+    } else {
+        EXTENSION_DOWNLOADS_DISABLED
+    }
+}
+
+const OFFLINE_EXTENSIONS: &str = "Offline mode is on, so DuckDB extensions can't be installed or loaded. \
+     Turn it off in Privacy to use them.";
+
+/// Keep an instance that was opened before offline mode was turned on from
+/// contacting a host. Downloads stay off there until the file is opened again.
+async fn hold_offline(client: &DuckDbClient) -> StudioResult<()> {
+    if !outbound::offline() {
+        return Ok(());
+    }
+    let (tx, rx) = oneshot::channel();
+    client
+        .requests
+        .send(Request::HoldOffline { respond: tx })
+        .await
+        .map_err(|_| StudioError::Connection("duckdb connection thread gone".to_string()))?;
+    rx.await
+        .map_err(|_| StudioError::Connection("duckdb connection thread gone".to_string()))?
+        .map_err(StudioError::QueryExecution)
+}
+
+/// Extensions that only work on this computer. Any other loaded one (httpfs,
+/// postgres, motherduck, a community one) can contact a host, and DuckDB
+/// cannot unload it.
+const LOCAL_EXTENSIONS: &str = "'autocomplete', 'core_functions', 'duckpgq', 'excel', 'fts', \
+     'icu', 'inet', 'jemalloc', 'json', 'parquet', 'sqlite_scanner', 'tpcds', 'tpch', 'vss'";
+
+/// Runs on the instance's own connection: the user's may be in a failed
+/// transaction, which refuses everything but `ROLLBACK`. The settings are
+/// changed only when needed, since a locked configuration refuses that.
+fn hold_instance_offline(conn: &::duckdb::Connection) -> Result<(), String> {
+    // Without external access no extension reaches anything, and DuckDB may
+    // refuse to list the installed ones.
+    let external: bool = conn
+        .query_row(
+            "SELECT CAST(current_setting('enable_external_access') AS BOOLEAN)",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(|error| error.to_string())?;
+    let loaded: String = if external {
+        conn.query_row(
+            &format!(
+                "SELECT coalesce(string_agg(extension_name, ', '), '') FROM duckdb_extensions() \
+                 WHERE loaded AND extension_name NOT IN ({LOCAL_EXTENSIONS})"
+            ),
+            [],
+            |row| row.get(0),
+        )
+        .map_err(|error| error.to_string())?
+    } else {
+        String::new()
+    };
+    if !loaded.is_empty() {
+        return Err(format!(
+            "Offline mode is on, and this DuckDB database has extensions loaded that can contact \
+             other computers: {loaded}. Disconnect and connect again to keep working offline; for an in-memory database or the \
+             Lakehouse page, restart SQLly."
         ));
     }
-    Ok(())
+    let already_off: bool = conn
+        .query_row(
+            "SELECT NOT (CAST(current_setting('autoinstall_known_extensions') AS BOOLEAN) \
+             OR CAST(current_setting('autoload_known_extensions') AS BOOLEAN) \
+             OR CAST(current_setting('allow_community_extensions') AS BOOLEAN))",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(|error| error.to_string())?;
+    if already_off {
+        return Ok(());
+    }
+    conn.execute_batch(NO_EXTENSION_DOWNLOADS_SQL)
+        .map_err(|error| error.to_string())
 }
 
 /// Run a raw statement batch with no safety policy and no result decoding.
 pub async fn execute_batch_on_client(client: &DuckDbClient, sql: &str) -> StudioResult<()> {
     refuse_extension_statements(sql)?;
+    hold_offline(client).await?;
+    send_batch(client, sql).await
+}
+
+async fn send_batch(client: &DuckDbClient, sql: &str) -> StudioResult<()> {
     let (items_tx, mut items_rx) = mpsc::channel::<Item>(16);
     client
         .requests
@@ -777,6 +873,7 @@ pub async fn execute_on_client(
     rows_tx: Option<&RowSender>,
 ) -> StudioResult<()> {
     refuse_extension_statements(sql)?;
+    hold_offline(client).await?;
     let sql = sqlly_intel::query::safety::apply_connection_policy_for(profile, sql)?;
     let graph_script = graph::prepare_script(client, &sql).await?;
     let (items_tx, mut items_rx) = mpsc::channel::<Item>(256);
@@ -832,6 +929,7 @@ pub async fn query_rows_on_client(
     sql: &str,
     params: &[SqlParam],
 ) -> StudioResult<Vec<MaterializedResultSet>> {
+    hold_offline(client).await?;
     let (tx, rx) = oneshot::channel();
     client
         .requests
@@ -853,6 +951,7 @@ pub async fn execute_params_on_client(
     sql: &str,
     params: &[SqlParam],
 ) -> StudioResult<u64> {
+    hold_offline(client).await?;
     let (tx, rx) = oneshot::channel();
     client
         .requests
@@ -1176,6 +1275,9 @@ fn connection_thread(
                 respond,
             } => {
                 let _ = respond.send(run_execute_params(&conn, &sql, &params));
+            }
+            Request::HoldOffline { respond } => {
+                let _ = respond.send(hold_instance_offline(&shared.root().lock()));
             }
         }
     }
@@ -2918,6 +3020,39 @@ mod tests {
                 "{sql}"
             );
         }
+    }
+
+    #[test]
+    fn holding_offline_survives_a_locked_configuration_and_repeats() {
+        let conn = ::duckdb::Connection::open_in_memory().unwrap();
+        hold_instance_offline(&conn).unwrap();
+        let autoload: String = conn
+            .query_row(
+                "SELECT CAST(current_setting('autoload_known_extensions') AS VARCHAR)",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(autoload, "false");
+        conn.execute_batch("SET lock_configuration = true").unwrap();
+        hold_instance_offline(&conn).unwrap();
+
+        let open = ::duckdb::Connection::open_in_memory().unwrap();
+        open.execute_batch("SET lock_configuration = true").unwrap();
+        assert!(hold_instance_offline(&open).is_err(), "it must not run on");
+    }
+
+    #[tokio::test]
+    async fn holding_offline_does_not_touch_a_failed_transaction() {
+        let (_dir, profile) = fresh_profile();
+        let client = open_client(&profile).await.unwrap();
+        send_batch(&client, "BEGIN").await.unwrap();
+        assert!(send_batch(&client, "SELECT * FROM missing").await.is_err());
+        let (tx, rx) = oneshot::channel();
+        let request = Request::HoldOffline { respond: tx };
+        client.requests.send(request).await.unwrap();
+        rx.await.unwrap().unwrap();
+        send_batch(&client, "ROLLBACK").await.unwrap();
     }
 
     #[test]

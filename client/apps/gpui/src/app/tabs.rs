@@ -390,6 +390,10 @@ impl AppView {
             super::diagram_host::DiagramHostEvent::RefreshRequested(binding) => {
                 self.handle_diagram_refresh_request(host, binding.clone(), window, cx);
             }
+            #[cfg(not(target_arch = "wasm32"))]
+            super::diagram_host::DiagramHostEvent::MigrationRequested(request) => {
+                self.open_diagram_migration(host, request.clone(), cx);
+            }
             super::diagram_host::DiagramHostEvent::AiConvertRequested {
                 target_dialect,
                 prompt,
@@ -423,121 +427,8 @@ impl AppView {
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let store = ConnectionStore::global();
-            let profile = binding
-                .connection_ref
-                .as_deref()
-                .and_then(|raw| uuid::Uuid::parse_str(raw).ok())
-                .and_then(|id| store.get(id))
-                .or_else(|| {
-                    self.active_profile.clone().filter(|p| {
-                        binding
-                            .connection_ref
-                            .as_deref()
-                            .is_none_or(|r| r == p.id.0.to_string())
-                    })
-                });
-            let Some(profile) = profile else {
-                self.set_status(
-                    StatusLevel::Warning,
-                    crate::localization::text("shell.diagram.refresh_connection_missing"),
-                );
-                cx.notify();
-                return;
-            };
-            self.set_status(
-                StatusLevel::Info,
-                crate::localization::text("shell.diagram.refreshing"),
-            );
-            cx.notify();
-
-            let services = self.services_for_profile(&profile);
-            let database = binding.database.clone();
-            let dialect = binding.dialect;
-            let connection_ref = binding
-                .connection_ref
-                .clone()
-                .or_else(|| Some(profile.id.0.to_string()));
-            let schema_filter = binding.schema_filter.clone();
-            let table_filter = binding.table_filter.clone();
-
-            let (tx, mut rx) = tokio::sync::mpsc::channel::<
-                Result<sqlly_diagram_introspection::ImportResult, String>,
-            >(1);
-
-            cx.background_spawn(async move {
-                crate::tokio_handle()
-                    .spawn(async move {
-                        let tables_res = services
-                            .metadata
-                            .list_tables(&profile, &database, None)
-                            .await
-                            .map_err(|e| e.to_string());
-                        let outcome = match tables_res {
-                            Ok(tables) => {
-                                let columns = services
-                                    .metadata
-                                    .list_all_columns(&profile, &database)
-                                    .await
-                                    .unwrap_or_default();
-                                let primary_keys = services
-                                    .metadata
-                                    .list_primary_keys(&profile, &database)
-                                    .await
-                                    .unwrap_or_default();
-                                let foreign_keys = services
-                                    .metadata
-                                    .list_foreign_keys(&profile, &database)
-                                    .await
-                                    .unwrap_or_default();
-                                let table_filter_ref =
-                                    table_filter.as_ref().map(|(s, t)| (s.as_str(), t.as_str()));
-                                Ok(super::diagram_host::build_import_result_from_metadata(
-                                    &database,
-                                    dialect,
-                                    connection_ref,
-                                    schema_filter.as_deref(),
-                                    table_filter_ref,
-                                    &tables,
-                                    &columns,
-                                    &primary_keys,
-                                    &foreign_keys,
-                                ))
-                            }
-                            Err(err) => Err(err),
-                        };
-                        let _ = tx.send(outcome).await;
-                    })
-                    .await
-                    .ok();
-            })
-            .detach();
-
-            cx.spawn_in(window, async move |this, cx| {
-                let Some(outcome) = rx.recv().await else {
-                    return;
-                };
-                let _ = cx.update(|window, cx| match outcome {
-                    Ok(fresh_import) => {
-                        host.update(cx, |host, cx| {
-                            host.present_refresh_result(fresh_import, window, cx);
-                        });
-                    }
-                    Err(err) => {
-                        let _ = this.update(cx, |app, cx| {
-                            app.set_status(
-                                StatusLevel::Warning,
-                                crate::localization::format(
-                                    "shell.diagram.refresh_failed",
-                                    &[("error", &err)],
-                                ),
-                            );
-                            cx.notify();
-                        });
-                    }
-                });
-            })
-            .detach();
+            let _ = window;
+            self.compare_diagram_with_database(host, binding, cx);
         }
     }
 

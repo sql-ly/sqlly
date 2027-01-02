@@ -318,6 +318,7 @@ pub(crate) fn all_templates() -> Vec<&'static Template> {
         super::rules_join::TEMPLATES,
         super::rules_predicate::TEMPLATES,
         super::rules_misc::TEMPLATES,
+        super::rules_paging::TEMPLATES,
         super::rules_schema::TEMPLATES,
         super::rules_engines::TEMPLATES,
     ]

@@ -900,7 +900,7 @@ impl MetadataService for BrowserMetadataService {
         with_backend(|backend| match backend {
             BrowserBackend::Sqlite(conn) => {
                 let mut stmt = conn
-                    .prepare("SELECT name FROM sqlite_master WHERE type = 'trigger' AND tbl_name = ?1 ORDER BY name")
+                    .prepare("SELECT name FROM sqlite_master WHERE type = 'trigger' AND tbl_name = ?1 COLLATE NOCASE ORDER BY name")
                     .map_err(|e| StudioError::QueryExecution(e.to_string()))?;
                 let names = stmt
                     .query_map([table], |row| row.get::<_, String>(0))

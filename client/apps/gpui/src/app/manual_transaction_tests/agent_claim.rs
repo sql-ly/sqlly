@@ -293,6 +293,52 @@ fn a_double_click_sends_a_change_once(cx: &mut TestAppContext) {
     assert_eq!(desk.status(again).0, ProposalStatus::Executed);
 }
 
+/// The person can take the key away while its change waits: before the
+/// approval, or while the approved change still asks its last question.
+#[gpui::test]
+fn a_change_of_a_withdrawn_key_is_not_sent(cx: &mut TestAppContext) {
+    let mut desk = Desk::open(cx);
+    for asks in [false, true] {
+        desk.tab.with(|app, _| {
+            if asks {
+                asks_first(app);
+            }
+        });
+        let sql = if asks { DELETE } else { UPDATE };
+        let id = desk.propose(sql);
+        // No key has this number any more.
+        let withdraw = |desk: &Desk| {
+            let mut proposal = proposals::read_proposal_in(&desk.files.path(), id)
+                .unwrap()
+                .unwrap();
+            proposal.agent_key = Some(uuid::Uuid::new_v4());
+            proposals::write_proposal_in(&desk.files.path(), &proposal).unwrap();
+        };
+        let tabs = desk.tab.with(|app, _| app.tabs.len());
+        if asks {
+            desk.approve(id, sql);
+            withdraw(&desk);
+            desk.tab.with(|app, cx| {
+                assert!(app.pending.mutation_review.is_some());
+                app.confirm_mutation(cx);
+            });
+            settle(&mut desk.tab);
+        } else {
+            withdraw(&desk);
+            desk.approve(id, sql);
+            assert_eq!(desk.tab.with(|app, _| app.tabs.len()), tabs, "no tab");
+        }
+        assert_eq!(desk.sent(sql), 0, "asks: {asks}");
+        let (status, note) = desk.status(id);
+        assert_eq!(status, ProposalStatus::Rejected, "asks: {asks}");
+        assert!(note.contains("agent key"), "{note}");
+        desk.tab.with(|app, _| {
+            assert!(app.mcp_pending_write.is_none());
+            assert!(app.agent_write_grant.is_none());
+        });
+    }
+}
+
 /// Not sent, answered for good, and nothing of it is left to stop the next.
 fn ends_unsent(cx: &mut TestAppContext, way: &str) {
     let mut desk = Desk::open(cx);

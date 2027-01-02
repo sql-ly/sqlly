@@ -50,7 +50,7 @@ use super::view::NotebookView;
 use super::visual::kpi::spec_with_default_tile;
 use super::visual::transform::{columns_before, compile_named};
 use crate::connection::ConnectionStore;
-use crate::masking_rules::{MaskingRules, should_mask_result};
+use crate::masking_rules::{MaskingRules, should_mask_column_of, should_mask_field};
 use crate::preferences::{
     MaskingRulesFile as _, masking_rules_revision, result_formatting_revision,
 };
@@ -293,6 +293,7 @@ pub(crate) struct ReadMasks {
 struct Replaced {
     mask: Option<Arc<CellMask>>,
     connection: Option<uuid::Uuid>,
+    engine: Option<DatabaseType>,
 }
 
 impl Replaced {
@@ -305,6 +306,7 @@ impl Replaced {
             let read = Self {
                 mask: mask_of(input, by_hand),
                 connection: input.connection_id,
+                engine: input.naming_engine(),
             };
             (input.cell_id.clone(), read)
         };
@@ -418,23 +420,52 @@ fn overrides_on(id: Option<uuid::Uuid>) -> MaskingOverrides {
         .unwrap_or_else(|| store.masking_of_any())
 }
 
-/// Which of `columns` the rules, the connection's masks, the formats chosen
-/// in Settings and `sql`'s own directives mask. `ran` says that `sql` is the
-/// statement that made the result.
-fn ruled(
-    columns: &[ResultColumn],
-    sql: &str,
+/// What the columns of a cell are judged by besides their names.
+#[derive(Clone, Copy, Debug, Default)]
+struct Asked<'a> {
+    /// The cell's text or its directives.
+    sql: &'a str,
+    /// `sql` is the statement that made the result.
     ran: bool,
+    /// For a cell with a statement of its own: the engine that ran it, and
+    /// the statement when it is known.
+    statement: Option<(Option<DatabaseType>, Option<&'a str>)>,
+}
+
+/// Which of `columns` the rules, the connection's masks, the formats chosen
+/// in Settings and `asked`'s own directives mask. `engine` is the one that
+/// named the columns.
+fn ruled(
+    engine: Option<DatabaseType>,
+    columns: &[ResultColumn],
+    asked: Asked<'_>,
     overrides: &MaskingOverrides,
 ) -> Vec<bool> {
+    let Asked {
+        sql,
+        ran,
+        statement,
+    } = asked;
     let mut profile = ConnectionStore::create_sql_login("", "", 0, None, "", "", false, false);
     profile.masking = overrides.clone();
-    let masked = crate::tool_dialog::masked_in_results_of(columns, sql, &profile);
+    // Without the statement that ran there is only the cell's own text, in
+    // which parameters have no value.
+    let hides_whole = if ran {
+        sqlly_services::masking::hides_whole_result
+    } else {
+        sqlly_services::masking::hides_saved_result
+    };
+    if let Some((ran_on, statement)) = statement
+        && hides_whole(ran_on, &MaskingRules::load(), overrides, statement)
+    {
+        return vec![true; columns.len()];
+    }
+    let masked = crate::tool_dialog::masked_in_results_from(engine, columns, sql, &profile);
     let mut flags: Vec<bool> = (0..columns.len()).map(|at| masked.contains(&at)).collect();
     if !ran {
         let rules = MaskingRules::load();
         for (flag, column) in flags.iter_mut().zip(columns) {
-            *flag |= should_mask_result(&rules, overrides, &column.name, None, None);
+            *flag |= should_mask_column_of(engine, &rules, overrides, &column.name, None, None);
         }
     }
     flags
@@ -1010,12 +1041,13 @@ impl Pass<'_> {
     }
 }
 
-/// Whether a column of a result that is not at hand could be masked.
+/// Whether a column of a result that is not at hand, nor its engine, could be
+/// masked.
 fn ruled_unseen(read: &ColumnRead) -> bool {
     let rules = MaskingRules::load();
     let overrides = ConnectionStore::global().masking_of_any();
     match read {
-        ColumnRead::Named(name) => should_mask_result(&rules, &overrides, name, None, None),
+        ColumnRead::Named(name) => should_mask_field(&rules, &overrides, name, None, None),
         ColumnRead::First => {
             rules.enabled && !(rules.patterns.is_empty() && overrides.include.is_empty())
         }
@@ -1102,7 +1134,13 @@ fn mask_of(origin: &Origin, by_hand: &ByHand) -> Option<Arc<CellMask>> {
             _ => cell.source.clone(),
         };
         let overrides = overrides_on(origin.connection_id);
-        let mut flags = ruled(&origin.columns, &source, false, &overrides);
+        let engine = origin.naming_engine();
+        let asked = Asked {
+            sql: &source,
+            ran: false,
+            statement: (cell.kind == CellKind::Sql).then_some((origin.engine, Some(&*source))),
+        };
+        let mut flags = ruled(engine, &origin.columns, asked, &overrides);
         let by_hand = by_hand.get(&id).into_iter().flatten();
         for hidden in by_hand {
             for (flag, name) in flags.iter_mut().zip(&names) {
@@ -1522,20 +1560,38 @@ impl NotebookView {
             (None, Some(set)) => set.columns.clone(),
             (None, None) => return None,
         };
+        let engine = match output {
+            Some(output) => output.provenance.naming_engine(),
+            None => results.and_then(|r| r.only_engine()),
+        };
         let mut flags = if cell.kind == CellKind::Table {
             // Its own `-- sqlly mask=` lines; the rest comes from its input.
             let directives = spec::read::<TableCellSpec>(&cell.spec).directive_text();
             let none = MaskingOverrides::default();
-            self.ruled_cached(&cell.id, &columns, &directives, true, &none)
+            let asked = Asked {
+                sql: &directives,
+                ran: true,
+                statement: None,
+            };
+            self.ruled_cached(&cell.id, engine, &columns, asked, &none)
         } else {
             let sql = results.and_then(|r| r.query_sql());
-            self.ruled_cached(
-                &cell.id,
-                &columns,
-                sql.unwrap_or(&cell.source),
-                sql.is_some(),
-                &overrides_of(output.map(|o| &o.provenance)),
-            )
+            let ran_on = match output {
+                Some(output) => output.provenance.engine,
+                None => engine,
+            };
+            // The cell's text may have been changed since the output was made.
+            let made_by = output
+                .and_then(|output| output.provenance.origin.as_deref())
+                .filter(|origin| origin.known)
+                .map(|origin| origin.source.as_str());
+            let asked = Asked {
+                sql: sql.unwrap_or(&cell.source),
+                ran: sql.is_some(),
+                statement: (cell.kind == CellKind::Sql).then_some((ran_on, sql.or(made_by))),
+            };
+            let overrides = overrides_of(output.map(|o| &o.provenance));
+            self.ruled_cached(&cell.id, engine, &columns, asked, &overrides)
         };
         if let Some((names, masked)) = &grid
             && names.len() == columns.len()
@@ -1556,23 +1612,24 @@ impl NotebookView {
     fn ruled_cached(
         &self,
         id: &str,
+        engine: Option<DatabaseType>,
         columns: &[ResultColumn],
-        sql: &str,
-        ran: bool,
+        asked: Asked<'_>,
         overrides: &MaskingOverrides,
     ) -> Vec<bool> {
         let names: Vec<&str> = columns.iter().map(|c| c.name.as_str()).collect();
         let masks = format!("{overrides:?}");
         let settings = (masking_rules_revision(), result_formatting_revision());
-        let asked = hash_of((names, sql, ran, masks, settings));
+        let question = format!("{engine:?} {asked:?}");
+        let question = hash_of((question, names, masks, settings));
         if let Some((seen, flags)) = self.outputs.masks.ruled.borrow().get(id)
-            && *seen == asked
+            && *seen == question
         {
             return flags.clone();
         }
-        let flags = ruled(columns, sql, ran, overrides);
+        let flags = ruled(engine, columns, asked, overrides);
         let mut known = self.outputs.masks.ruled.borrow_mut();
-        known.insert(id.to_string(), (asked, flags.clone()));
+        known.insert(id.to_string(), (question, flags.clone()));
         flags
     }
 
@@ -1917,20 +1974,25 @@ impl NotebookView {
         let output = source
             .as_deref()
             .and_then(|source| self.outputs.get(source));
-        let overrides = overrides_of(output.as_deref().map(|o| &o.provenance));
+        let provenance = output.as_deref().map(|o| &o.provenance);
+        let first = (
+            provenance.and_then(|p| p.naming_engine()),
+            overrides_of(provenance),
+        );
         let relation = index.and_then(|index| spec.relationships.get(index));
         let table = relation.map_or(spec.table.clone(), |rel| rel.related_table());
         let read = self.read_masks(id, cx);
         let mask = source.as_deref().and_then(|source| masks.get(source));
         let replaced = source.as_deref().and_then(|source| read.of(source));
         // The rows shown can be of another connection than the source's now.
-        let connections: Vec<MaskingOverrides> = std::iter::once(overrides)
-            .chain(read.replaced.values().map(|r| overrides_on(r.connection)))
+        let replaced_on = read.replaced.values();
+        let connections: Vec<(Option<DatabaseType>, MaskingOverrides)> = std::iter::once(first)
+            .chain(replaced_on.map(|r| (r.engine, overrides_on(r.connection))))
             .collect();
         let rules = MaskingRules::load();
         let by_name: Vec<Vec<bool>> = connections
             .iter()
-            .map(|overrides| ruled(columns, "", false, overrides))
+            .map(|(engine, overrides)| ruled(*engine, columns, Asked::default(), overrides))
             .collect();
         columns
             .iter()
@@ -1950,7 +2012,7 @@ impl NotebookView {
                 });
                 from_source
                     || by_name.iter().any(|flags| flags[at])
-                    || connections.iter().any(|overrides| {
+                    || connections.iter().any(|(_, overrides)| {
                         let schema = table.schema.as_deref();
                         table_column_is_masked(&rules, overrides, schema, &table.name, name)
                     })

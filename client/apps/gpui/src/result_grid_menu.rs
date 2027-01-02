@@ -169,7 +169,7 @@ pub(crate) mod action_id {
     pub const CHART_VIEW: &str = "chart_view";
     pub const SHOW_ON_MAP: &str = "show_on_map";
     pub const SHOW_AS_GRAPH: &str = "show_as_graph";
-    pub const SAVE_CHART_TO_LIBRARY: &str = "save_chart_to_library";
+    pub const PIN_TO_BOARD: &str = "pin_to_board";
     pub const VIEW_ROW_FORM: &str = "view_row_form";
     pub const CONDITIONAL_FORMAT: &str = "conditional_format";
     pub const ADD_COMPUTED_COLUMN: &str = "add_computed_column";
@@ -3506,8 +3506,8 @@ impl ContextMenuProvider for ResultGridMenuProvider {
                         crate::localization::text("results.grid_menu.tools.chart"),
                     ),
                     act(
-                        action_id::SAVE_CHART_TO_LIBRARY,
-                        crate::localization::text("results.grid_menu.tools.save_chart"),
+                        action_id::PIN_TO_BOARD,
+                        crate::localization::text("workbench.boards.pin_action"),
                     ),
                     act(
                         action_id::SHOW_ON_MAP,
@@ -4110,11 +4110,9 @@ impl ContextMenuProvider for ResultGridMenuProvider {
                 let slot = self.slot_index;
                 self.defer_host(cx, move |view, cx| view.open_result_chart_tab(slot, cx));
             }
-            action_id::SAVE_CHART_TO_LIBRARY => {
+            action_id::PIN_TO_BOARD => {
                 let slot = self.slot_index;
-                self.defer_host(cx, move |view, cx| {
-                    view.request_save_chart_to_library(slot, cx)
-                });
+                self.defer_host(cx, move |view, cx| view.request_pin_to_board(slot, cx));
             }
             action_id::SHOW_ON_MAP => {
                 let slot = self.slot_index;
@@ -4337,7 +4335,7 @@ impl ContextMenuProvider for ResultGridMenuProvider {
                 let slot = self.slot_index;
                 self.defer_host(cx, move |view, cx| {
                     if view.masked_columns(slot).contains(&col) {
-                        view.reveal_column(slot, col, cx);
+                        view.request_unmask(slot, crate::results::Unmask::Columns(vec![col]), cx);
                     }
                 });
             }
@@ -4353,7 +4351,7 @@ impl ContextMenuProvider for ResultGridMenuProvider {
                 self.defer_host(cx, move |view, cx| {
                     let row = view.truncation_row_for_grid(slot, row, window_offset);
                     if view.masked_columns(slot).contains(&col) {
-                        view.reveal_cell(slot, row, col, cx);
+                        view.request_unmask(slot, crate::results::Unmask::Cell { row, col }, cx);
                     }
                 });
             }
@@ -4378,8 +4376,14 @@ impl ContextMenuProvider for ResultGridMenuProvider {
                 let Some(column_name) = name else {
                     return;
                 };
+                let slot = self.slot_index;
                 self.defer_host(cx, move |view, cx| {
-                    view.request_masking_override(column_name, include, cx);
+                    if include {
+                        view.request_masking_override(column_name, true, cx);
+                    } else {
+                        let what = crate::results::Unmask::Never(column_name);
+                        view.request_unmask(slot, what, cx);
+                    }
                 });
             }
             action_id::ROUNDING_0

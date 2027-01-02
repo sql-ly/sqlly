@@ -34,7 +34,10 @@ pub(crate) fn read_only_profile(profile: &ConnectionProfile) -> ConnectionProfil
 /// after SQLLY's read-only connection policy (which refuses anything that
 /// is not a read).
 pub(crate) fn gated_sql(source: &QueryImportSource) -> ManagementResult<String> {
-    if source.profile.database_type.is_lance() || source.profile.database_type.is_command_engine() {
+    if source.profile.database_type.is_lance()
+        || source.profile.database_type.is_command_engine()
+        || source.profile.database_type.is_document_store()
+    {
         return Err(ManagementError::detected(
             DetectedClass::InvalidInput,
             "lance.management.error_query_import_non_relational",

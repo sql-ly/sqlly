@@ -52,7 +52,7 @@ pub fn grid_kind(kind: ChartKind) -> Option<GridKind> {
     })
 }
 
-fn grid_aggregate(aggregate: Aggregate) -> Option<ChartAggregate> {
+pub(crate) fn grid_aggregate(aggregate: Aggregate) -> Option<ChartAggregate> {
     Some(match aggregate {
         Aggregate::None => ChartAggregate::None,
         Aggregate::Sum => ChartAggregate::Sum,

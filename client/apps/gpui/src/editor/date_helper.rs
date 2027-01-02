@@ -119,7 +119,11 @@ impl SqlEditor {
     /// date (or the phrase typed so far already reads as one).
     pub(super) fn date_helper_at_cursor(&self) -> Option<DateHelper> {
         let prefs = self.editor_prefs.natural_dates;
-        if !prefs.enabled || self.database_type.is_command_engine() || self.is_markdown() {
+        if !prefs.enabled
+            || self.database_type.is_command_engine()
+            || self.database_type.is_document_store()
+            || self.is_markdown()
+        {
             return None;
         }
         let cursor = self.cursor.min(self.content.len());

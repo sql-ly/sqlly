@@ -753,6 +753,8 @@ fn build_client_with(
 /// RESP3 first and falls back to RESP2 without a word when the server
 /// refuses `HELLO 3` (see [`hello`]).
 pub async fn open_client(profile: &ConnectionProfile) -> StudioResult<RedisClient> {
+    let ready = sqlly_core::external_secret::ready(profile).await?;
+    let profile = ready.as_ref();
     // A Sentinel profile asks the sentinels for the master first.
     if let Some(config) = profile.redis_sentinel.as_ref() {
         return sentinel::open_client(profile, config).await;

@@ -275,6 +275,8 @@ pub fn command_unavailable_reason(id: &str, db: Option<DatabaseType>) -> Option<
 pub fn sql_editing(db: DatabaseType) -> Capability {
     if db.is_command_engine() {
         Capability::Unavailable("explorer.capabilities.reason_sql_editing_redis")
+    } else if db.is_document_store() {
+        Capability::Unavailable("workbench.documents.reason_sql_editing")
     } else {
         Capability::Available
     }
@@ -978,6 +980,9 @@ pub fn admin_tool(db: DatabaseType, tool: AdminTool) -> Capability {
 pub fn auto_refresh(db: DatabaseType) -> Capability {
     if crate::engine_form::is_warehouse(db) {
         Capability::Unavailable("warehouse.reason.auto_refresh")
+    } else if db.is_document_store() && db != DatabaseType::MongoDb {
+        // Most of these stores bill every read.
+        Capability::Unavailable("workbench.documents.reason_auto_refresh")
     } else {
         Capability::Available
     }
@@ -1053,6 +1058,10 @@ pub fn cloud_iam_auth(db: DatabaseType) -> Capability {
             "explorer.capabilities.reason_iam_desktop",
             "explorer.capabilities.reason_iam_browser",
         ));
+    }
+    // DynamoDB requests are signed with the AWS profile itself.
+    if db == DatabaseType::DynamoDb {
+        return Capability::Available;
     }
     match db.connection_kind() {
         ConnectionKind::PostgresWire | ConnectionKind::MySqlWire => Capability::Available,
@@ -1849,6 +1858,14 @@ mod tests {
                 DatabaseType::Kusto | DatabaseType::AnalysisServices => {
                     (None, None, None, None, ProcToolDialect::TSql)
                 }
+                // Document and vector stores speak no SQL, so no tool does.
+                DatabaseType::MongoDb
+                | DatabaseType::DynamoDb
+                | DatabaseType::Firestore
+                | DatabaseType::CosmosDb
+                | DatabaseType::Cassandra
+                | DatabaseType::Qdrant
+                | DatabaseType::Pinecone => (None, None, None, None, ProcToolDialect::TSql),
                 // Cloud warehouses have dedicated plan dialects; no admin
                 // tool dialects (index/disk/activity) are ported yet.
                 DatabaseType::Snowflake => (

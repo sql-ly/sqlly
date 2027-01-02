@@ -38,6 +38,11 @@ const OFL_1_1_TEXT: &str = include_str!("../resources/licenses/OFL-1.1.txt");
 /// CLDR release whose data DuckDB has built in.
 const UNICODE_3_TEXT: &str = include_str!("../resources/licenses/Unicode-3.0.txt");
 
+/// BullMQ's and Bull's own license files. Their scripts are compiled into the
+/// app, and MIT asks for the copyright line, which the shared text has not.
+const BULLMQ_MIT_TEXT: &str = include_str!("../resources/licenses/BullMQ-MIT.txt");
+const BULL_MIT_TEXT: &str = include_str!("../resources/licenses/Bull-MIT.txt");
+
 /// A named license and its verbatim text.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LicenseText {
@@ -100,6 +105,21 @@ pub fn license_texts(spdx: &str) -> Vec<LicenseText> {
     spdx.split(" OR ").filter_map(lookup).collect()
 }
 
+/// The license text(s) of one credit: the project's own file where its code is
+/// part of the app, the shared text of its license otherwise.
+fn credit_texts(credit: &Credit) -> Vec<LicenseText> {
+    let (name, text) = match credit.name {
+        "BullMQ" => ("MIT License (BullMQ)", BULLMQ_MIT_TEXT),
+        "Bull" => ("MIT License (Bull)", BULL_MIT_TEXT),
+        _ => return license_texts(credit.license),
+    };
+    vec![LicenseText {
+        name,
+        spdx: "MIT",
+        text,
+    }]
+}
+
 /// Every unique license used by the credited deps, in first-appearance order,
 /// paired with the list of credits distributed under it.
 ///
@@ -112,7 +132,7 @@ pub fn licenses_used() -> Vec<(LicenseText, Vec<&'static Credit>)> {
     let mut deps: std::collections::HashMap<&'static str, Vec<&'static Credit>> =
         Default::default();
     for credit in all_credits() {
-        for lt in license_texts(credit.license) {
+        for lt in credit_texts(credit) {
             let name = lt.name;
             if !texts.contains_key(name) {
                 order.push(name);
@@ -500,6 +520,23 @@ mod tests {
             apache_deps.contains(&"futures"),
             "futures missing from Apache-2.0"
         );
+    }
+
+    #[test]
+    fn embedded_scripts_keep_their_copyright_lines() {
+        let used = licenses_used();
+        for (project, line) in [
+            ("BullMQ", "BullForce Labs AB and contributors"),
+            ("Bull", "Manuel Astudillo"),
+        ] {
+            let blocks: Vec<_> = used
+                .iter()
+                .filter(|(_, deps)| deps.iter().any(|c| c.name == project))
+                .collect();
+            assert_eq!(blocks.len(), 1, "{project}");
+            assert!(blocks[0].0.text.contains(line), "{project}");
+            assert!(blocks[0].0.text.contains("Permission is hereby granted"));
+        }
     }
 
     #[test]

@@ -88,6 +88,30 @@ pub struct Provenance {
     pub origin: Option<Arc<Origin>>,
 }
 
+impl Provenance {
+    /// The engine that named the output's columns: the one that ran the cell,
+    /// or, for a cell made from others, that of its sources. A document store
+    /// among those counts first. `None` when one of them is not known.
+    pub fn naming_engine(&self) -> Option<DatabaseType> {
+        self.engine
+            .or_else(|| naming_engine(self.sources.iter().map(Self::naming_engine)))
+    }
+}
+
+/// See [`Provenance::naming_engine`].
+pub(super) fn naming_engine(
+    sources: impl Iterator<Item = Option<DatabaseType>>,
+) -> Option<DatabaseType> {
+    let mut found = None;
+    for engine in sources {
+        let engine = engine?;
+        if found.is_none() || engine.is_document_store() {
+            found = Some(engine);
+        }
+    }
+    found
+}
+
 fn ser_rows<S: Serializer>(rows: &Arc<Vec<Vec<CellValue>>>, s: S) -> Result<S::Ok, S::Error> {
     rows.as_ref().serialize(s)
 }
@@ -194,6 +218,25 @@ mod tests {
             Fingerprint("f".into()),
             Provenance::default(),
         )
+    }
+
+    #[test]
+    fn a_document_store_among_the_sources_names_the_columns() {
+        use DatabaseType::{DuckDb, MongoDb, Postgres};
+        let ran = |engine| Provenance {
+            engine,
+            ..Provenance::default()
+        };
+        let made = |engines: &[Option<DatabaseType>]| Provenance {
+            sources: engines.iter().map(|engine| ran(*engine)).collect(),
+            ..Provenance::default()
+        };
+        assert_eq!(ran(Some(DuckDb)).naming_engine(), Some(DuckDb));
+        assert_eq!(made(&[Some(Postgres)]).naming_engine(), Some(Postgres));
+        let mixed = made(&[Some(Postgres), Some(MongoDb), Some(DuckDb)]);
+        assert_eq!(mixed.naming_engine(), Some(MongoDb));
+        assert_eq!(made(&[Some(Postgres), None]).naming_engine(), None);
+        assert_eq!(made(&[]).naming_engine(), None);
     }
 
     #[test]

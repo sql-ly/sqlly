@@ -4,8 +4,8 @@
 //! the local authoritative [`Room`] pump, local persistence through
 //! [`DiagramRepository`], native file-dialog [`DiagramIoHooks`],
 //! schema-introspection materialization from [`sqlly_services::metadata`],
-//! and host-level modal flows (Diagram Library, Live Schema Refresh diff,
-//! and consent-gated AI-Assisted DDL Conversion).
+//! host-level modal flows (Diagram Library and consent-gated AI-Assisted DDL
+//! Conversion), and the comparison with the database (`sync`).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -28,18 +28,15 @@ use gpui_component::{ActiveTheme, Disableable as _, Sizable as _};
 use sqlly_core::DatabaseType;
 use sqlly_diagram_client::{ClientEvent, DiagramSession, SessionConfig};
 use sqlly_diagram_geometry::layout::{LayoutMode, LayoutOptions};
-use sqlly_diagram_introspection::{
-    EditPolicy, ImportResult, RefreshInput, RefreshPlan, RefreshPolicy, RefreshSelection,
-    RemovalTarget, UpdateTarget, apply_refresh_plan, materialize_diagram, plan_refresh,
-};
+use sqlly_diagram_introspection::{ImportResult, materialize_diagram};
 use sqlly_diagram_io::ai_convert::{
     AiConversionOptions, AiConversionProposal, AiRedactionOptions, build_ai_conversion_request,
     validate_ai_conversion_response,
 };
 use sqlly_diagram_io::sql::DiagnosticSeverity;
 use sqlly_diagram_model::{
-    ActorId, CascadePreview, Diagram, DiagramId, Dialect, EntityId, LogicalPx, NameComparison,
-    Point as ModelPoint, Schema, SchemaId, SessionId, SourceId,
+    ActorId, Diagram, DiagramId, Dialect, EntityId, LogicalPx, NameComparison, Point as ModelPoint,
+    Schema, SchemaId, SessionId,
 };
 use sqlly_diagram_protocol::wire;
 use sqlly_diagram_room::{Room, RoomConfig, RoomOutput, SessionJoin};
@@ -59,6 +56,11 @@ use sqlly_diagram_ui_gpui::studio::{DiagramIoHooks, DiagramStudioView, StudioEve
 use uuid::Uuid;
 
 use crate::app::StatusLevel;
+
+#[cfg(not(target_arch = "wasm32"))]
+mod sync;
+#[cfg(not(target_arch = "wasm32"))]
+pub(in crate::app) use sync::read_catalog;
 
 const ALL_DIALECTS: [Dialect; 7] = [
     Dialect::Postgres,
@@ -107,6 +109,9 @@ pub enum DiagramHostEvent {
     TitleChanged(String),
     /// User requested a live schema refresh against the diagram's bound source.
     RefreshRequested(LiveSourceBinding),
+    /// The user asked for the migration script of a comparison.
+    #[cfg(not(target_arch = "wasm32"))]
+    MigrationRequested(Arc<sync::MigrationRequest>),
     /// User explicitly consented and requested AI-assisted DDL conversion via
     /// SQLLY's configured AI provider.
     AiConvertRequested {
@@ -213,6 +218,7 @@ pub fn apply_auto_layout(diagram: &mut Diagram) {
 
 /// Places only newly added entities that have no existing position, preserving
 /// all existing entity coordinates verbatim.
+#[cfg(not(target_arch = "wasm32"))]
 fn place_new_entities_preserving_layout(diagram: &mut Diagram, added: &[EntityId]) {
     if added.is_empty() {
         return;
@@ -260,7 +266,9 @@ fn open_repository() -> Arc<dyn DiagramRepository> {
         #[cfg(not(target_arch = "wasm32"))]
         {
             let clock: Arc<dyn sqlly_diagram_storage::Clock> = Arc::new(SystemClock);
-            if let Some(dir) = dirs::data_dir().map(|d| d.join("SQLLY")) {
+            // Tests stay out of the real home directory.
+            let data_dir = dirs::data_dir().filter(|_| !cfg!(test));
+            if let Some(dir) = data_dir.map(|d| d.join("SQLLY")) {
                 if let Err(err) = std::fs::create_dir_all(&dir) {
                     tracing::warn!(%err, "failed to create SQLLY data directory for diagrams.sqlite");
                 } else {
@@ -388,26 +396,15 @@ fn infer_source_binding(
     })
 }
 
-fn export_dialog_spec(
-    format: ExportFormat,
-) -> (&'static str, &'static [&'static str], &'static str) {
+fn export_suffix(format: ExportFormat) -> &'static str {
     match format {
-        ExportFormat::NativeContainer => ("SQLLY Diagram", &["sqllydiagram"], ".sqllydiagram"),
-        ExportFormat::Json => ("SQLLY Diagram JSON", &["json"], ".sqllydiagram.json"),
-        ExportFormat::Svg => ("SVG Image", &["svg"], ".svg"),
-        ExportFormat::Png => ("PNG Image", &["png"], ".png"),
-        ExportFormat::SqlDdl => ("SQL DDL", &["sql"], ".sql"),
-        ExportFormat::Dbml => ("DBML", &["dbml"], ".dbml"),
-    }
-}
-
-fn import_dialog_spec(format: ImportFormat) -> (&'static str, &'static [&'static str]) {
-    match format {
-        ImportFormat::NativeContainer => ("SQLLY Diagram", &["sqllydiagram"]),
-        ImportFormat::Json => ("SQLLY Diagram JSON", &["json"]),
-        ImportFormat::SqlDdl => ("SQL DDL", &["sql"]),
-        ImportFormat::Dbml => ("DBML", &["dbml"]),
-        ImportFormat::SmartQueryJson => ("Smart-Query Metadata JSON", &["json"]),
+        ExportFormat::NativeContainer => ".sqllydiagram",
+        ExportFormat::Json => ".sqllydiagram.json",
+        ExportFormat::Svg => ".svg",
+        ExportFormat::Png => ".png",
+        ExportFormat::SqlDdl => ".sql",
+        ExportFormat::Dbml => ".dbml",
+        ExportFormat::DesignText => ".sqllydesign",
     }
 }
 
@@ -462,79 +459,90 @@ fn build_io_hooks(
         }
     });
 
-    let export_status = pending_status;
-    let export_sink = Arc::new(move |artifact: ExportArtifact| {
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            let (filter_name, exts, suffix) = export_dialog_spec(artifact.format);
-            let default_name = format!("{}{}", artifact.suggested_stem, suffix);
-            let Some(path) = rfd::FileDialog::new()
-                .set_file_name(&default_name)
-                .add_filter(filter_name, exts)
-                .save_file()
-            else {
-                return;
-            };
-            match std::fs::write(&path, &artifact.bytes) {
-                Ok(()) => {
-                    if let Ok(mut queue) = export_status.lock() {
-                        queue.push((
-                            StatusLevel::Success,
-                            crate::localization::format(
-                                "shell.diagram.exported",
-                                &[("path", &path.display().to_string())],
-                            ),
-                        ));
+    #[cfg(not(target_arch = "wasm32"))]
+    let export_sink = {
+        let export_status = pending_status;
+        Arc::new(move |artifact: ExportArtifact, cx: &mut gpui::App| {
+            let name = format!(
+                "{}{}",
+                artifact.suggested_stem,
+                export_suffix(artifact.format)
+            );
+            let answer =
+                cx.prompt_for_new_path(&crate::results::default_export_directory(), Some(&name));
+            let export_status = export_status.clone();
+            cx.spawn(async move |_| {
+                let path = match answer.await {
+                    Ok(Ok(Some(path))) => path,
+                    Ok(Ok(None)) | Err(_) => return,
+                    Ok(Err(error)) => {
+                        if let Ok(mut queue) = export_status.lock() {
+                            queue.push((StatusLevel::Error, error.to_string()));
+                        }
+                        return;
                     }
-                }
-                Err(err) => {
-                    tracing::warn!(%err, path = %path.display(), "failed to write exported diagram");
-                    if let Ok(mut queue) = export_status.lock() {
-                        queue.push((
+                };
+                let status = match std::fs::write(&path, &artifact.bytes) {
+                    Ok(()) => (
+                        StatusLevel::Success,
+                        crate::localization::format(
+                            "shell.diagram.exported",
+                            &[("path", &path.display().to_string())],
+                        ),
+                    ),
+                    Err(err) => {
+                        tracing::warn!(%err, path = %path.display(), "failed to write exported diagram");
+                        (
                             StatusLevel::Error,
                             crate::localization::format(
                                 "shell.diagram.export_failed",
                                 &[("error", &err.to_string())],
                             ),
-                        ));
+                        )
                     }
-                }
-            }
-        }
-        #[cfg(target_arch = "wasm32")]
-        {
-            let _ = (&artifact, &export_status);
-        }
-    });
-
-    let import_source = Arc::new(
-        move |format: ImportFormat| -> Result<Option<ImportPayload>, String> {
-            #[cfg(not(target_arch = "wasm32"))]
-            {
-                let (filter_name, exts) = import_dialog_spec(format);
-                let Some(path) = rfd::FileDialog::new()
-                    .add_filter(filter_name, exts)
-                    .pick_file()
-                else {
-                    return Ok(None);
                 };
-                let bytes = std::fs::read(&path).map_err(|err| err.to_string())?;
-                let suggested_name = path
-                    .file_name()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| format!("diagram.{}", format.extension()));
-                Ok(Some(ImportPayload {
-                    bytes,
-                    suggested_name,
-                }))
-            }
-            #[cfg(target_arch = "wasm32")]
-            {
-                let _ = format;
-                Ok(None)
-            }
-        },
-    );
+                if let Ok(mut queue) = export_status.lock() {
+                    queue.push(status);
+                }
+            })
+        })
+    };
+    #[cfg(target_arch = "wasm32")]
+    let export_sink = {
+        let _ = pending_status;
+        Arc::new(|_: ExportArtifact, _: &mut gpui::App| gpui::Task::ready(()))
+    };
+
+    #[cfg(not(target_arch = "wasm32"))]
+    let import_source = Arc::new(|format: ImportFormat, cx: &mut gpui::App| {
+        let answer = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: None,
+        });
+        cx.spawn(async move |_| {
+            let paths = match answer.await {
+                Ok(Ok(Some(paths))) => paths,
+                Ok(Ok(None)) | Err(_) => return Ok(None),
+                Ok(Err(error)) => return Err(error.to_string()),
+            };
+            let Some(path) = paths.into_iter().next() else {
+                return Ok(None);
+            };
+            let bytes = std::fs::read(&path).map_err(|err| err.to_string())?;
+            let suggested_name = path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| format!("diagram.{}", format.extension()));
+            Ok(Some(ImportPayload {
+                bytes,
+                suggested_name,
+            }))
+        })
+    });
+    #[cfg(target_arch = "wasm32")]
+    let import_source = Arc::new(|_: ImportFormat, _: &mut gpui::App| gpui::Task::ready(Ok(None)));
 
     DiagramIoHooks {
         import_source: Some(import_source),
@@ -624,17 +632,6 @@ pub fn format_ai_conversion_prompt(
     prompt.push_str(&schema_json);
     prompt.push_str("\n```\n");
     Ok((prompt, req.baseline_ddl))
-}
-
-fn cascade_dependent_count(cascade: &CascadePreview) -> usize {
-    let cols: usize = cascade.columns.values().map(Vec::len).sum();
-    let constraints: usize = cascade.constraints.values().map(Vec::len).sum();
-    let indexes: usize = cascade.indexes.values().map(Vec::len).sum();
-    cols + constraints
-        + indexes
-        + cascade.relationships.len()
-        + cascade.notes.len()
-        + cascade.areas.len()
 }
 
 /// Strips optional markdown code fences returned by an LLM around SQL DDL.
@@ -727,16 +724,6 @@ struct LibraryModalState {
     backups_for_id: Option<DiagramId>,
 }
 
-struct RefreshModalState {
-    fresh_import: ImportResult,
-    plan: RefreshPlan,
-    selected_additions: BTreeSet<String>,
-    selected_entity_updates: BTreeSet<EntityId>,
-    selected_removals: BTreeSet<String>,
-    added_relationships: Vec<String>,
-    removed_relationships: Vec<String>,
-}
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct AiPromptCacheKey {
     optimistic_generation: u64,
@@ -764,9 +751,10 @@ struct AiConvertModalState {
     _ddl_sub: Subscription,
 }
 
+// One dialog at a time.
+#[allow(clippy::large_enum_variant)]
 enum HostModal {
     Library(LibraryModalState),
-    Refresh(RefreshModalState),
     AiConvert(AiConvertModalState),
 }
 
@@ -786,7 +774,19 @@ pub struct DiagramStudioHost {
     /// library refreshes avoid N+1 full protobuf snapshot decodes.
     entity_count_cache: EntityCountCache,
     source_binding: Option<LiveSourceBinding>,
-    baseline_import: Option<ImportResult>,
+    /// The database as this diagram last saw it, under the diagram's ids.
+    #[cfg(not(target_arch = "wasm32"))]
+    base: Option<Diagram>,
+    /// `base` has something the stored diagram may not have; see `learn_base`.
+    #[cfg(not(target_arch = "wasm32"))]
+    base_unsaved: bool,
+    /// The open comparison with the database.
+    #[cfg(not(target_arch = "wasm32"))]
+    compare: Option<sync::ComparePanel>,
+    /// What this diagram is reading from the database. Closing the diagram
+    /// ends it, and so does asking for something else.
+    #[cfg(not(target_arch = "wasm32"))]
+    reading: Option<crate::workbench::kit::CancelOnDrop>,
     active_modal: Option<HostModal>,
     _subscriptions: Vec<Subscription>,
 }
@@ -826,6 +826,8 @@ impl DiagramStudioHost {
         let pending_status: PendingStatusSlot = Arc::new(Mutex::new(Vec::new()));
         let entity_count_cache: EntityCountCache = Arc::new(Mutex::new(HashMap::new()));
         let inferred_binding = infer_source_binding(repo.as_ref(), &diagram);
+        #[cfg(not(target_arch = "wasm32"))]
+        let diagram_id = diagram.id;
 
         let should_fit = !diagram.entities.is_empty();
         let (room, session_id, initial_session) =
@@ -871,10 +873,20 @@ impl DiagramStudioHost {
             pending_status,
             entity_count_cache,
             source_binding: inferred_binding,
-            baseline_import: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            base: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            base_unsaved: false,
+            #[cfg(not(target_arch = "wasm32"))]
+            compare: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            reading: None,
             active_modal: None,
             _subscriptions: Vec::new(),
         };
+        #[cfg(not(target_arch = "wasm32"))]
+        host.recall_base(diagram_id);
+        host.edited();
         host.install_subscriptions(window, cx);
         host
     }
@@ -901,19 +913,37 @@ impl DiagramStudioHost {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // What is on its way from the database is about the diagram that goes.
+        // The same diagram with changes in it keeps waiting.
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.session.read(cx).optimistic().id != diagram.id {
+            self.reading = None;
+        }
         let now_ms = self.now_ms();
         let new_title = diagram.name.clone();
         if let Some(ref binding) = source_binding {
             save_source_binding_mapping(self.repo.as_ref(), &diagram, binding);
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        let (diagram_id, imported) = (diagram.id, baseline_import.map(|_| diagram.clone()));
+        #[cfg(target_arch = "wasm32")]
+        let _ = baseline_import;
         let should_fit = !diagram.entities.is_empty();
         let (room, session_id, fresh_session) =
             build_local_room_and_session(diagram, self.actor_id, now_ms);
         self.room = room;
         self.session_id = session_id;
-        self.saved.store(false, Ordering::SeqCst);
         self.source_binding = source_binding;
-        self.baseline_import = baseline_import;
+        // A fresh import is by definition what the database looks like.
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.compare = None;
+            match imported {
+                Some(imported) => self.set_base(imported),
+                None => self.recall_base(diagram_id),
+            }
+        }
+        self.edited();
         self.active_modal = None;
 
         let session = cx.new(|_| fresh_session);
@@ -959,6 +989,72 @@ impl DiagramStudioHost {
         cx.notify();
     }
 
+    /// The diagram differs from the stored one. The next save writes the base
+    /// too: another tab may have stored a newer one with its own design.
+    fn edited(&mut self) {
+        self.saved.store(false, Ordering::SeqCst);
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.base_unsaved = true;
+        }
+    }
+
+    /// The diagram is what is stored, and so is its base.
+    fn mark_saved(&mut self) {
+        self.saved.store(true, Ordering::SeqCst);
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.base_unsaved = false;
+        }
+    }
+
+    /// Loads what this diagram last saw of its database, and which part of it
+    /// the import was limited to.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn recall_base(&mut self, id: DiagramId) {
+        self.base = None;
+        let Some(saved) = sync::load_baseline(id) else {
+            return;
+        };
+        if let Some(binding) = &mut self.source_binding
+            && binding.schema_filter.is_none()
+            && binding.table_filter.is_none()
+        {
+            binding.schema_filter = saved.schema_filter;
+            binding.table_filter = saved.table_filter;
+        }
+        self.base = saved.diagram;
+    }
+
+    /// `binding` limited to the part of the database the import was limited
+    /// to, which a binding worked out from the diagram alone does not know.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn with_saved_scope(
+        &self,
+        mut binding: LiveSourceBinding,
+        cx: &Context<Self>,
+    ) -> LiveSourceBinding {
+        if binding.schema_filter.is_none()
+            && binding.table_filter.is_none()
+            && let Some(saved) = sync::load_baseline(self.session.read(cx).optimistic().id)
+        {
+            binding.schema_filter = saved.schema_filter;
+            binding.table_filter = saved.table_filter;
+        }
+        binding
+    }
+
+    /// Runs after anything the diagram may have changed in.
+    fn after_activity(&mut self, cx: &mut Context<Self>) {
+        self.pump(cx);
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let id = self.session.read(cx).optimistic().id;
+            self.store_learned_base(id);
+            self.follow_edits(cx);
+        }
+    }
+
     /// Opens the Diagram Library modal showing saved diagrams, blank creation,
     /// rename/duplicate/delete actions, and rolling snapshot backups.
     pub fn open_library(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -983,86 +1079,6 @@ impl DiagramStudioHost {
             rename_input,
             confirm_delete_id: None,
             backups_for_id: None,
-        }));
-        cx.notify();
-    }
-
-    /// Presents the Live Schema Refresh diff modal for `fresh_import` (F26).
-    pub fn present_refresh_result(
-        &mut self,
-        fresh_import: ImportResult,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let current = self.session.read(cx).optimistic().clone();
-        let source_id = current
-            .sources
-            .keys()
-            .next()
-            .copied()
-            .unwrap_or_else(|| SourceId::new(Uuid::new_v4()));
-        let baseline = self.baseline_import.clone().unwrap_or_else(|| {
-            ImportResult::new(
-                fresh_import.source.clone(),
-                Vec::new(),
-                Vec::new(),
-                Vec::new(),
-                Vec::new(),
-                sqlly_diagram_introspection::ImportDiagnostics::default(),
-            )
-        });
-        let plan = plan_refresh(RefreshInput {
-            source: source_id,
-            dialect: fresh_import.source.dialect,
-            baseline: &baseline,
-            current: &fresh_import,
-            diagram: &current,
-            policy: RefreshPolicy {
-                edits: EditPolicy::Ask,
-            },
-            renames: Vec::new(),
-        });
-
-        let (added_relationships, removed_relationships) =
-            diff_relationship_labels(&current, &fresh_import);
-
-        if plan.is_noop() && added_relationships.is_empty() && removed_relationships.is_empty() {
-            self.baseline_import = Some(fresh_import);
-            cx.emit(DiagramHostEvent::Status {
-                level: StatusLevel::Info,
-                message: crate::localization::text("shell.diagram.refresh_up_to_date"),
-            });
-            return;
-        }
-
-        let selected_additions: BTreeSet<String> = plan
-            .additions
-            .iter()
-            .map(|a| a.qualified_name.clone())
-            .collect();
-        let selected_entity_updates: BTreeSet<EntityId> = plan
-            .updates
-            .iter()
-            .filter_map(|u| match u.target {
-                UpdateTarget::Entity(eid) => Some(eid),
-                UpdateTarget::CustomType(_) => None,
-            })
-            .collect();
-        let selected_removals: BTreeSet<String> = plan
-            .removals
-            .iter()
-            .filter(|r| !r.kept_local)
-            .map(|r| r.qualified_name.clone())
-            .collect();
-
-        self.active_modal = Some(HostModal::Refresh(RefreshModalState {
-            fresh_import,
-            plan,
-            selected_additions,
-            selected_entity_updates,
-            selected_removals,
-            added_relationships,
-            removed_relationships,
         }));
         cx.notify();
     }
@@ -1185,6 +1201,8 @@ impl DiagramStudioHost {
             let diagram = self.session.read(cx).optimistic();
             infer_source_binding(self.repo.as_ref(), diagram)
         });
+        #[cfg(not(target_arch = "wasm32"))]
+        let binding = binding.map(|binding| self.with_saved_scope(binding, cx));
         match binding {
             Some(binding) => {
                 self.source_binding = Some(binding.clone());
@@ -1259,6 +1277,10 @@ impl DiagramStudioHost {
                 this.drain_pending_status(cx);
                 match event {
                     StudioEvent::ImportOpened(diagram) => {
+                        // A file from elsewhere has its own history with the
+                        // database, which this machine knows nothing about.
+                        #[cfg(not(target_arch = "wasm32"))]
+                        sync::forget_database(diagram.id);
                         this.replace_diagram((**diagram).clone(), window, cx);
                     }
                     StudioEvent::CopySmartQuery(sql) => {
@@ -1284,14 +1306,14 @@ impl DiagramStudioHost {
             },
         );
         let obs_studio = cx.observe(&self.studio, |this, _studio, cx| {
-            this.pump(cx);
+            this.after_activity(cx);
             this.drain_pending_status(cx);
         });
         let obs_canvas = cx.observe(&self.canvas, |this, _canvas, cx| {
-            this.pump(cx);
+            this.after_activity(cx);
         });
         let obs_session = cx.observe(&self.session, |this, _session, cx| {
-            this.pump(cx);
+            this.after_activity(cx);
         });
 
         self._subscriptions
@@ -1345,7 +1367,7 @@ impl DiagramStudioHost {
             .iter()
             .any(|ev| matches!(ev, ClientEvent::BatchCommitted { .. }))
         {
-            self.saved.store(false, Ordering::SeqCst);
+            self.edited();
         }
         if !all_events.is_empty() {
             self.studio.update(cx, |studio, cx| {
@@ -1361,44 +1383,6 @@ impl DiagramStudioHost {
             cache.insert(diagram.id, (ts, diagram.entities.len()));
         }
         Ok(())
-    }
-
-    fn apply_refresh_with_selection(
-        &mut self,
-        selection: RefreshSelection,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(HostModal::Refresh(state)) = self.active_modal.take() else {
-            return;
-        };
-        let current = self.session.read(cx).optimistic().clone();
-        let mut applied =
-            apply_refresh_plan(&current, &state.fresh_import, &state.plan, &selection);
-        place_new_entities_preserving_layout(&mut applied.diagram, &applied.added_entities);
-        let added_count = applied.added_entities.len().to_string();
-        let updated_count = applied.updated_count.to_string();
-        let removed_count = applied.removed_count.to_string();
-        let binding = self.source_binding.clone();
-        let _ = self.persist_diagram_cached(&applied.diagram);
-        self.replace_diagram_with_source(
-            applied.diagram,
-            binding,
-            Some(state.fresh_import),
-            window,
-            cx,
-        );
-        cx.emit(DiagramHostEvent::Status {
-            level: StatusLevel::Success,
-            message: crate::localization::format(
-                "shell.diagram.refresh_applied",
-                &[
-                    ("added", &added_count),
-                    ("updated", &updated_count),
-                    ("removed", &removed_count),
-                ],
-            ),
-        });
     }
 
     fn create_backup_for_diagram(&mut self, id: DiagramId, cx: &mut Context<Self>) {
@@ -1475,7 +1459,10 @@ impl DiagramStudioHost {
                     });
                     return;
                 }
+                #[cfg(not(target_arch = "wasm32"))]
+                sync::forget_database(doc.id);
                 self.replace_diagram(doc, window, cx);
+                self.mark_saved();
                 cx.emit(DiagramHostEvent::Status {
                     level: StatusLevel::Success,
                     message: crate::localization::format(
@@ -1539,7 +1526,6 @@ impl DiagramStudioHost {
         let modal = self.active_modal.as_ref()?;
         let card = match modal {
             HostModal::Library(state) => self.render_library_modal(state, cx),
-            HostModal::Refresh(state) => self.render_refresh_modal(state, cx),
             HostModal::AiConvert(state) => self.render_ai_convert_modal(state, cx),
         };
         let backdrop = gpui::black().opacity(0.45);
@@ -1781,6 +1767,7 @@ impl DiagramStudioHost {
                                                             window,
                                                             cx,
                                                         );
+                                                        this.mark_saved();
                                                         cx.emit(DiagramHostEvent::Status {
                                                             level: StatusLevel::Success,
                                                             message: crate::localization::format(
@@ -1958,6 +1945,8 @@ impl DiagramStudioHost {
                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                 match this.repo.delete(id) {
                                                     Ok(()) => {
+                                                        #[cfg(not(target_arch = "wasm32"))]
+                                                        sync::forget(id);
                                                         if let Ok(mut cache) =
                                                             this.entity_count_cache.lock()
                                                         {
@@ -2169,374 +2158,6 @@ impl DiagramStudioHost {
                     )),
             )
             .child(list)
-            .into_any_element()
-    }
-
-    fn render_refresh_modal(
-        &self,
-        state: &RefreshModalState,
-        cx: &mut Context<Self>,
-    ) -> gpui::AnyElement {
-        let theme = cx.theme();
-        let bg = theme.popover;
-        let border = theme.border;
-        let muted = theme.muted_foreground;
-        let fg = theme.foreground;
-        let secondary_bg = theme.secondary;
-
-        let summary_text = crate::localization::format(
-            "diagram_studio.host.refresh.summary",
-            &[
-                ("additions", &state.plan.additions.len().to_string()),
-                ("updates", &state.plan.updates.len().to_string()),
-                ("removals", &state.plan.removals.len().to_string()),
-                ("conflicts", &state.plan.conflicts.len().to_string()),
-                ("unchanged", &state.plan.unchanged.to_string()),
-            ],
-        );
-
-        let mut body = div()
-            .id("diagram-refresh-body")
-            .flex()
-            .flex_col()
-            .gap(px(10.0))
-            .max_h(px(400.0))
-            .overflow_y_scroll();
-
-        if !state.plan.additions.is_empty() {
-            let mut section = div().flex().flex_col().gap(px(4.0)).child(
-                div()
-                    .text_size(px(12.0))
-                    .text_color(fg)
-                    .child(crate::localization::text(
-                        "diagram_studio.host.refresh.section_additions",
-                    )),
-            );
-            for (idx, add) in state.plan.additions.iter().enumerate() {
-                let qn = add.qualified_name.clone();
-                let checked = state.selected_additions.contains(&qn);
-                let qn_click = qn.clone();
-                section = section.child(
-                    Checkbox::new(("refresh-add", idx))
-                        .checked(checked)
-                        .label(SharedString::from(format!("+ {qn} ({:?})", add.kind)))
-                        .on_click(cx.listener(move |this, is_checked: &bool, _, cx| {
-                            if let Some(HostModal::Refresh(ref mut s)) = this.active_modal {
-                                if *is_checked {
-                                    s.selected_additions.insert(qn_click.clone());
-                                } else {
-                                    s.selected_additions.remove(&qn_click);
-                                }
-                                cx.notify();
-                            }
-                        })),
-                );
-            }
-            body = body.child(section);
-        }
-
-        if !state.plan.updates.is_empty() {
-            let mut by_entity: BTreeMap<Option<EntityId>, (String, usize)> = BTreeMap::new();
-            for u in &state.plan.updates {
-                let key = match u.target {
-                    UpdateTarget::Entity(eid) => Some(eid),
-                    UpdateTarget::CustomType(_) => None,
-                };
-                let entry = by_entity
-                    .entry(key)
-                    .or_insert_with(|| (u.qualified_name.clone(), 0));
-                entry.1 += 1;
-            }
-            let mut section = div().flex().flex_col().gap(px(4.0)).child(
-                div()
-                    .text_size(px(12.0))
-                    .text_color(fg)
-                    .child(crate::localization::text(
-                        "diagram_studio.host.refresh.section_updates",
-                    )),
-            );
-            for (idx, (maybe_eid, (qname, count))) in by_entity.into_iter().enumerate() {
-                if let Some(eid) = maybe_eid {
-                    let checked = state.selected_entity_updates.contains(&eid);
-                    section = section.child(
-                        Checkbox::new(("refresh-upd", idx))
-                            .checked(checked)
-                            .label(SharedString::from(format!("~ {qname} ({count})")))
-                            .on_click(cx.listener(move |this, is_checked: &bool, _, cx| {
-                                if let Some(HostModal::Refresh(ref mut s)) = this.active_modal {
-                                    if *is_checked {
-                                        s.selected_entity_updates.insert(eid);
-                                    } else {
-                                        s.selected_entity_updates.remove(&eid);
-                                    }
-                                    cx.notify();
-                                }
-                            })),
-                    );
-                } else {
-                    section = section.child(
-                        div()
-                            .text_size(px(12.0))
-                            .text_color(muted)
-                            .child(SharedString::from(format!("~ {qname} ({count})"))),
-                    );
-                }
-            }
-            body = body.child(section);
-        }
-
-        if !state.plan.removals.is_empty() {
-            let mut section = div().flex().flex_col().gap(px(4.0)).child(
-                div()
-                    .text_size(px(12.0))
-                    .text_color(fg)
-                    .child(crate::localization::text(
-                        "diagram_studio.host.refresh.section_removals",
-                    )),
-            );
-            for (idx, rem) in state.plan.removals.iter().enumerate() {
-                let qn = rem.qualified_name.clone();
-                let label = match &rem.target {
-                    RemovalTarget::Entity { .. } => crate::localization::format(
-                        "diagram_studio.host.refresh.removal_entity_label",
-                        &[("name", &qn)],
-                    ),
-                    RemovalTarget::Column { name, .. } => crate::localization::format(
-                        "diagram_studio.host.refresh.removal_column_label",
-                        &[("entity", &qn), ("column", name)],
-                    ),
-                    RemovalTarget::CustomType { .. } => crate::localization::format(
-                        "diagram_studio.host.refresh.removal_type_label",
-                        &[("name", &qn)],
-                    ),
-                };
-                let dep_count = cascade_dependent_count(&rem.cascade);
-                let checked = !rem.kept_local && state.selected_removals.contains(&qn);
-                let qn_click = qn.clone();
-                let mut row = div().flex().flex_col().gap(px(2.0)).child(
-                    Checkbox::new(("refresh-rem", idx))
-                        .checked(checked)
-                        .disabled(rem.kept_local)
-                        .label(SharedString::from(label))
-                        .on_click(cx.listener(move |this, is_checked: &bool, _, cx| {
-                            if let Some(HostModal::Refresh(ref mut s)) = this.active_modal {
-                                if *is_checked {
-                                    s.selected_removals.insert(qn_click.clone());
-                                } else {
-                                    s.selected_removals.remove(&qn_click);
-                                }
-                                cx.notify();
-                            }
-                        })),
-                );
-                if dep_count > 0 {
-                    row = row.child(
-                        div()
-                            .pl(px(22.0))
-                            .text_size(px(11.0))
-                            .text_color(theme.warning)
-                            .child(crate::localization::format(
-                                "diagram_studio.host.refresh.removal_cascade_note",
-                                &[("count", &dep_count.to_string())],
-                            )),
-                    );
-                }
-                if rem.kept_local {
-                    row = row.child(
-                        div()
-                            .pl(px(22.0))
-                            .text_size(px(11.0))
-                            .text_color(muted)
-                            .child(crate::localization::text(
-                                "diagram_studio.host.refresh.removal_kept_local",
-                            )),
-                    );
-                }
-                section = section.child(row);
-            }
-            body = body.child(section);
-        }
-
-        if !state.added_relationships.is_empty() || !state.removed_relationships.is_empty() {
-            let mut section = div().flex().flex_col().gap(px(4.0)).child(
-                div()
-                    .text_size(px(12.0))
-                    .text_color(fg)
-                    .child(crate::localization::text(
-                        "diagram_studio.host.refresh.section_relationships",
-                    )),
-            );
-            for rel in &state.added_relationships {
-                section = section.child(div().text_size(px(11.0)).text_color(theme.success).child(
-                    crate::localization::format(
-                        "diagram_studio.host.refresh.relationship_added",
-                        &[("name", rel)],
-                    ),
-                ));
-            }
-            for rel in &state.removed_relationships {
-                section = section.child(div().text_size(px(11.0)).text_color(theme.danger).child(
-                    crate::localization::format(
-                        "diagram_studio.host.refresh.relationship_removed",
-                        &[("name", rel)],
-                    ),
-                ));
-            }
-            body = body.child(section);
-        }
-
-        if !state.plan.conflicts.is_empty() {
-            let mut section = div().flex().flex_col().gap(px(4.0)).child(
-                div().text_size(px(12.0)).text_color(theme.warning).child(
-                    crate::localization::text("diagram_studio.host.refresh.section_conflicts"),
-                ),
-            );
-            for conflict in &state.plan.conflicts {
-                section = section.child(
-                    div()
-                        .p(px(6.0))
-                        .rounded(px(4.0))
-                        .bg(secondary_bg)
-                        .text_size(px(11.0))
-                        .text_color(muted)
-                        .child(SharedString::from(format!(
-                            "{}: {}",
-                            conflict.qualified_name, conflict.detail
-                        ))),
-                );
-            }
-            body = body.child(section);
-        }
-
-        let sel_add = state.selected_additions.clone();
-        let sel_upd = state.selected_entity_updates.clone();
-        let sel_rem = state.selected_removals.clone();
-
-        div()
-            .w(px(660.0))
-            .max_w(px(720.0))
-            .rounded(px(10.0))
-            .bg(bg)
-            .border_1()
-            .border_color(border)
-            .p(px(16.0))
-            .flex()
-            .flex_col()
-            .gap(px(12.0))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(2.0))
-                            .child(div().text_size(px(16.0)).text_color(fg).child(
-                                crate::localization::text("diagram_studio.host.refresh.title"),
-                            ))
-                            .child(div().text_size(px(12.0)).text_color(muted).child(
-                                crate::localization::text("diagram_studio.host.refresh.subtitle"),
-                            )),
-                    )
-                    .child(
-                        Button::new("diagram-refresh-close")
-                            .xsmall()
-                            .outline()
-                            .label(crate::localization::text(
-                                "diagram_studio.host.refresh.close",
-                            ))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.active_modal = None;
-                                cx.notify();
-                            })),
-                    ),
-            )
-            .child(
-                div()
-                    .p(px(8.0))
-                    .rounded(px(6.0))
-                    .bg(secondary_bg)
-                    .text_size(px(12.0))
-                    .text_color(fg)
-                    .child(SharedString::from(summary_text)),
-            )
-            .child(body)
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_end()
-                    .gap(px(8.0))
-                    .pt(px(8.0))
-                    .border_t_1()
-                    .border_color(border)
-                    .child(
-                        Button::new("diagram-refresh-cancel")
-                            .small()
-                            .outline()
-                            .label(crate::localization::text(
-                                "diagram_studio.host.refresh.cancel_button",
-                            ))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.active_modal = None;
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        Button::new("diagram-refresh-nondestructive")
-                            .small()
-                            .outline()
-                            .label(crate::localization::text(
-                                "diagram_studio.host.refresh.accept_non_destructive_button",
-                            ))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.apply_refresh_with_selection(
-                                    RefreshSelection::accept_non_destructive(),
-                                    window,
-                                    cx,
-                                );
-                            })),
-                    )
-                    .child(
-                        Button::new("diagram-refresh-all")
-                            .small()
-                            .outline()
-                            .label(crate::localization::text(
-                                "diagram_studio.host.refresh.accept_all_button",
-                            ))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.apply_refresh_with_selection(
-                                    RefreshSelection::accept_all(),
-                                    window,
-                                    cx,
-                                );
-                            })),
-                    )
-                    .child(
-                        Button::new("diagram-refresh-apply")
-                            .small()
-                            .primary()
-                            .label(crate::localization::text(
-                                "diagram_studio.host.refresh.apply_selected_button",
-                            ))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.apply_refresh_with_selection(
-                                    RefreshSelection {
-                                        accept_all_additions: false,
-                                        accepted_additions: sel_add.clone(),
-                                        accept_all_removals: false,
-                                        accepted_removals: sel_rem.clone(),
-                                        accept_all_updates: false,
-                                        accepted_entity_updates: sel_upd.clone(),
-                                    },
-                                    window,
-                                    cx,
-                                );
-                            })),
-                    ),
-            )
             .into_any_element()
     }
 
@@ -2960,49 +2581,50 @@ impl DiagramStudioHost {
                             .label(crate::localization::text(
                                 "diagram_studio.host.ai_convert.export_sql_button",
                             ))
-                            .on_click(cx.listener(move |_, _, _, cx| {
+                            .on_click(cx.listener(move |_, _, window, cx| {
                                 #[cfg(not(target_arch = "wasm32"))]
                                 {
-                                    let (filter_name, exts, suffix) =
-                                        export_dialog_spec(ExportFormat::SqlDdl);
-                                    let default_name = format!(
+                                    let name = format!(
                                         "{}_{}{}",
                                         stem.replace(' ', "_"),
                                         dialect_label(target_dialect)
                                             .to_lowercase()
                                             .replace(' ', "_"),
-                                        suffix
+                                        export_suffix(ExportFormat::SqlDdl)
                                     );
-                                    if let Some(path) = rfd::FileDialog::new()
-                                        .set_file_name(&default_name)
-                                        .add_filter(filter_name, exts)
-                                        .save_file()
-                                    {
-                                        match std::fs::write(&path, sql_for_export.as_bytes()) {
-                                            Ok(()) => {
-                                                cx.emit(DiagramHostEvent::Status {
-                                                    level: StatusLevel::Success,
-                                                    message: crate::localization::format(
-                                                        "shell.diagram.ai_sql_exported",
-                                                        &[("path", &path.display().to_string())],
+                                    let sql = sql_for_export.clone();
+                                    crate::file_prompt::save(
+                                        &name,
+                                        window,
+                                        cx,
+                                        move |_, path, _, cx| {
+                                            let (level, message) =
+                                                match std::fs::write(&path, sql.as_bytes()) {
+                                                    Ok(()) => (
+                                                        StatusLevel::Success,
+                                                        crate::localization::format(
+                                                            "shell.diagram.ai_sql_exported",
+                                                            &[(
+                                                                "path",
+                                                                &path.display().to_string(),
+                                                            )],
+                                                        ),
                                                     ),
-                                                });
-                                            }
-                                            Err(err) => {
-                                                cx.emit(DiagramHostEvent::Status {
-                                                    level: StatusLevel::Error,
-                                                    message: crate::localization::format(
-                                                        "shell.diagram.ai_sql_export_failed",
-                                                        &[("error", &err.to_string())],
+                                                    Err(err) => (
+                                                        StatusLevel::Error,
+                                                        crate::localization::format(
+                                                            "shell.diagram.ai_sql_export_failed",
+                                                            &[("error", &err.to_string())],
+                                                        ),
                                                     ),
-                                                });
-                                            }
-                                        }
-                                    }
+                                                };
+                                            cx.emit(DiagramHostEvent::Status { level, message });
+                                        },
+                                    );
                                 }
                                 #[cfg(target_arch = "wasm32")]
                                 {
-                                    let _ = (&sql_for_export, &stem, cx);
+                                    let _ = (&sql_for_export, &stem, window, cx);
                                 }
                             })),
                     ),
@@ -3011,59 +2633,13 @@ impl DiagramStudioHost {
     }
 }
 
-fn diff_relationship_labels(current: &Diagram, fresh: &ImportResult) -> (Vec<String>, Vec<String>) {
-    let policy = fresh.source.dialect.identifier_policy();
-    let fold = |s: &str| policy.fold(s);
-
-    let mut current_rels: BTreeMap<String, String> = BTreeMap::new();
-    for rel in current.relationships.values() {
-        let src = current
-            .entities
-            .get(&rel.source_entity)
-            .map(|e| e.name.as_str())
-            .unwrap_or("?");
-        let dst = current
-            .entities
-            .get(&rel.target_entity)
-            .map(|e| e.name.as_str())
-            .unwrap_or("?");
-        let label = match &rel.constraint_name {
-            Some(n) if !n.is_empty() => format!("{n} ({src} -> {dst})"),
-            _ => format!("{src} -> {dst}"),
-        };
-        current_rels.insert(fold(&label), label);
-    }
-
-    let mut fresh_rels: BTreeMap<String, String> = BTreeMap::new();
-    for table in &fresh.tables {
-        for c in &table.constraints {
-            if let Some(ref target) = c.references {
-                let dst_name = target.table.rsplit('.').next().unwrap_or(&target.table);
-                let label = match &c.name {
-                    Some(n) if !n.is_empty() => format!("{n} ({} -> {dst_name})", table.name),
-                    _ => format!("{} -> {dst_name}", table.name),
-                };
-                fresh_rels.insert(fold(&label), label);
-            }
-        }
-    }
-
-    let added = fresh_rels
-        .iter()
-        .filter(|(k, _)| !current_rels.contains_key(*k))
-        .map(|(_, v)| v.clone())
-        .collect();
-    let removed = current_rels
-        .iter()
-        .filter(|(k, _)| !fresh_rels.contains_key(*k))
-        .map(|(_, v)| v.clone())
-        .collect();
-    (added, removed)
-}
-
 impl Render for DiagramStudioHost {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl gpui::IntoElement {
         let modal_overlay = self.render_modal_overlay(cx);
+        #[cfg(not(target_arch = "wasm32"))]
+        let compare = self.render_compare(cx);
+        #[cfg(target_arch = "wasm32")]
+        let compare: Option<gpui::AnyElement> = None;
         div()
             .relative()
             .flex()
@@ -3072,7 +2648,23 @@ impl Render for DiagramStudioHost {
             .min_h_0()
             .min_w_0()
             .size_full()
-            .child(self.studio.clone())
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .flex_1()
+                    .min_h_0()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .child(self.studio.clone()),
+                    )
+                    .children(compare),
+            )
             .when_some(modal_overlay, |this, overlay| this.child(overlay))
     }
 }
@@ -3320,20 +2912,11 @@ pub fn build_diagram_from_metadata(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sqlly_diagram_introspection::{
+        EditPolicy, RefreshInput, RefreshPolicy, RefreshSelection, apply_refresh_plan, plan_refresh,
+    };
     use sqlly_diagram_model::{Area, AreaId, Note, NoteId, NoteStyle, Rect, Rgba8, Size};
     use sqlly_diagram_storage::FixedClock;
-
-    #[test]
-    fn dialog_specs_cover_png_and_smart_query_json() {
-        let (png_name, png_exts, png_suffix) = export_dialog_spec(ExportFormat::Png);
-        assert_eq!(png_name, "PNG Image");
-        assert_eq!(png_exts, &["png"]);
-        assert_eq!(png_suffix, ".png");
-
-        let (sq_name, sq_exts) = import_dialog_spec(ImportFormat::SmartQueryJson);
-        assert_eq!(sq_name, "Smart-Query Metadata JSON");
-        assert_eq!(sq_exts, &["json"]);
-    }
 
     #[test]
     fn library_crud_clone_identity_and_backups() {

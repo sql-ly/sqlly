@@ -11,6 +11,8 @@
 //! execute-time mutation gate.
 
 use serde::{Deserialize, Serialize};
+#[cfg(not(target_arch = "wasm32"))]
+use sqlly_ai::outbound::{Client, Feature, send_to_model};
 
 /// Where reviews are generated. Mirrors the query-summary default endpoint.
 pub const DEFAULT_ENDPOINT: &str = "http://127.0.0.1:11434";
@@ -91,16 +93,15 @@ pub async fn generate_review(endpoint: &str, model: &str, sql: &str) -> Result<S
     })
     .map_err(|e| e.to_string())?;
 
-    let _ = rustls::crypto::ring::default_provider().install_default();
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(REVIEW_TIMEOUT_SECS))
-        .build()
-        .map_err(|e| e.to_string())?;
-    let resp = client
+    let client = Client::new(Feature::AiReview, |builder| {
+        builder.timeout(std::time::Duration::from_secs(REVIEW_TIMEOUT_SECS))
+    })
+    .map_err(|e| e.to_string())?;
+    let request = client
         .post(&url)
         .header("Content-Type", "application/json")
-        .body(body)
-        .send()
+        .body(body);
+    let resp = send_to_model(Feature::AiReview, model, request)
         .await
         .map_err(|e| {
             crate::localization::format(

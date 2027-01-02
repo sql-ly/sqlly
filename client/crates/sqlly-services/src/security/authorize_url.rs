@@ -70,6 +70,7 @@ pub fn entra_data_scope(kind: sqlly_lang::sqlmodel::ConnectionKind) -> &'static 
         sqlly_lang::sqlmodel::ConnectionKind::Resp => AZURE_REDIS_SCOPE,
         sqlly_lang::sqlmodel::ConnectionKind::KustoHttp => AZURE_KUSTO_FALLBACK_SCOPE,
         sqlly_lang::sqlmodel::ConnectionKind::DatabricksHttp => AZURE_DATABRICKS_SCOPE,
+        sqlly_lang::sqlmodel::ConnectionKind::DocStore => AZURE_COSMOS_FALLBACK_SCOPE,
         sqlly_lang::sqlmodel::ConnectionKind::AnalysisServicesHttp => POWER_BI_SCOPE,
         _ => AZURE_SQL_SCOPE,
     }
@@ -91,10 +92,34 @@ pub const POWER_BI_SCOPE: &str =
 pub const AZURE_KUSTO_FALLBACK_SCOPE: &str =
     "https://kusto.kusto.windows.net/.default offline_access openid profile";
 
+/// The audience every Azure Cosmos DB account shares, for a connection whose
+/// address names no account (the request fails before any token is sent).
+pub const AZURE_COSMOS_FALLBACK_SCOPE: &str =
+    "https://cosmos.azure.com/.default offline_access openid profile";
+
+/// The account host in a Cosmos DB server field, `None` for any other host.
+fn cosmos_account_host(server: &str) -> Option<String> {
+    let server = server.trim().to_ascii_lowercase();
+    let rest = server.strip_prefix("https://").unwrap_or(&server);
+    let host = rest.split(['/', ':', '?', '#']).next()?;
+    let account = [
+        ".documents.azure.com",
+        ".documents.azure.us",
+        ".documents.azure.cn",
+    ]
+    .iter()
+    .find_map(|suffix| host.strip_suffix(suffix))?;
+    let named = !account.is_empty()
+        && account
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-');
+    named.then(|| host.to_string())
+}
+
 /// The data-plane scope for one connection. Azure Data Explorer tokens are
-/// minted per cluster (`https://<cluster host>/.default`), and only for a
-/// host that is a Kusto endpoint; every other engine uses its fixed
-/// audience from [`entra_data_scope`].
+/// minted per cluster (`https://<cluster host>/.default`) and Cosmos DB tokens
+/// per account, and only for a host that is an endpoint of that service; every
+/// other engine uses its fixed audience from [`entra_data_scope`].
 pub fn entra_data_scope_for_profile(
     profile: &sqlly_core::ConnectionProfile,
 ) -> std::borrow::Cow<'static, str> {
@@ -106,6 +131,13 @@ pub fn entra_data_scope_for_profile(
             .and_then(|e| e.token_scope())
     {
         return std::borrow::Cow::Owned(scope);
+    }
+    if profile.database_type == sqlly_core::DatabaseType::CosmosDb
+        && let Some(host) = cosmos_account_host(&profile.server)
+    {
+        return std::borrow::Cow::Owned(format!(
+            "https://{host}/.default offline_access openid profile"
+        ));
     }
     std::borrow::Cow::Borrowed(entra_data_scope(kind))
 }
@@ -232,6 +264,42 @@ mod tests {
             entra_data_scope_for_profile(&profile),
             AZURE_DATABRICKS_SCOPE
         );
+    }
+
+    #[test]
+    fn cosmos_db_profiles_sign_in_for_their_own_account_only() {
+        let mut profile = sqlly_core::ConnectionProfile::azure_sql_entra_browser("c", "", "shop");
+        profile.database_type = sqlly_core::DatabaseType::CosmosDb;
+        for (server, host) in [
+            (
+                "https://Acme-1.documents.azure.com:443/",
+                "acme-1.documents.azure.com",
+            ),
+            ("acme.documents.azure.com", "acme.documents.azure.com"),
+            ("acme.documents.azure.us", "acme.documents.azure.us"),
+        ] {
+            profile.server = server.into();
+            assert_eq!(
+                entra_data_scope_for_profile(&profile),
+                format!("https://{host}/.default offline_access openid profile")
+            );
+        }
+        for server in [
+            "",
+            "localhost:8081",
+            "https://documents.azure.com",
+            "http://acme.documents.azure.com",
+            "https://acme.documents.azure.com.example.com",
+            "https://a@b.documents.azure.com",
+            "https://example.com/x.documents.azure.com",
+        ] {
+            profile.server = server.into();
+            assert_eq!(
+                entra_data_scope_for_profile(&profile),
+                AZURE_COSMOS_FALLBACK_SCOPE,
+                "{server}"
+            );
+        }
     }
 
     #[test]

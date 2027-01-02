@@ -311,13 +311,6 @@ pub struct PreferencesWindow {
     /// constructor; each carries an `InputEvent::Change` subscription that
     /// routes the text into the matching store field.
     inputs: std::collections::HashMap<&'static str, FieldInput>,
-    /// Per-input counts of pending programmatic `set_value` echoes.
-    /// gpui-component emits `InputEvent::Change` for programmatic sets too, so
-    /// [`Self::set_input_value`] pre-increments this and the Change
-    /// subscription consumes exactly that many events — a reset or preset
-    /// re-seed must not re-run the field's apply logic (which could, e.g.,
-    /// stamp the SQL preset `Custom` or re-create a just-removed override).
-    suppressed_input_changes: std::collections::HashMap<&'static str, usize>,
     /// DDL popup position sliders (shown as percent 0–100, stored 0.0–1.0).
     ddl_popup_x_slider: Entity<SliderState>,
     ddl_popup_y_slider: Entity<SliderState>,
@@ -1181,5 +1174,40 @@ mod tests {
                 .count();
             assert_eq!(set, 1, "preset {label} should set exactly one modifier");
         }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[gpui::test]
+    fn the_first_edit_after_a_reset_is_saved(cx: &mut gpui::TestAppContext) {
+        crate::ensure_test_tokio_runtime();
+        cx.dispatcher.allow_parking();
+        cx.update(|cx| {
+            if cx.try_global::<gpui_component::Theme>().is_none() {
+                gpui_component::init(cx);
+            }
+        });
+        let (_host, cx) = cx.add_window_view(|_, _| gpui::EmptyView);
+        let view = cx.update(|window, cx| {
+            cx.new(|cx| PreferencesWindow::new(PreferencesStore::new(), window, cx))
+        });
+        let edit = |text: &str, cx: &mut gpui::VisualTestContext| {
+            view.update_in(cx, |view, window, cx| {
+                let Some(FieldInput::Single(input)) = view.inputs.get("fim_custom_model") else {
+                    panic!("the model name field");
+                };
+                input.clone().update(cx, |input, cx| {
+                    input.set_value(text.to_string(), window, cx);
+                    cx.emit(InputEvent::Change);
+                });
+            });
+            cx.run_until_parked();
+            view.read_with(cx, |view, _| view.store.fim().custom_model_name)
+        };
+        assert_eq!(edit("first", cx), "first");
+        view.update_in(cx, |view, window, cx| {
+            view.handle_fim_reset_defaults(window, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(edit("second", cx), "second");
     }
 }

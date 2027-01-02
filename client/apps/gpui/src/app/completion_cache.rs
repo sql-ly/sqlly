@@ -254,6 +254,10 @@ impl AppView {
         force: bool,
         cx: &mut Context<Self>,
     ) {
+        // Document stores have no SQL catalog; their editor completes nothing.
+        if profile.database_type.is_document_store() {
+            return;
+        }
         // A Redis profile has no schema to pull: its IntelliSense is the
         // command vocabulary plus scanned key names, keyed by database.
         if profile.database_type.is_command_engine() {
@@ -307,6 +311,9 @@ impl AppView {
         profile: ConnectionProfile,
         cx: &mut Context<Self>,
     ) {
+        if profile.database_type.is_document_store() {
+            return;
+        }
         if profile.database_type.is_command_engine() {
             self.connect_redis_intellisense(profile, false, cx);
             return;

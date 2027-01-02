@@ -92,6 +92,9 @@ pub enum ExplorerMenuAction {
     ExploreInGraphStudio,
     /// Open the read-only Extent X-ray tab for a Kusto table.
     ExtentXray,
+    /// Rename a column in the database, open tabs and files.
+    #[cfg(not(target_arch = "wasm32"))]
+    RenameEverywhere,
     /// Put a Kusto table or function name into the query at the caret.
     InsertKqlReference,
     /// Put an empty Kusto `datatable` with this table's columns there.
@@ -133,6 +136,13 @@ pub enum ExplorerMenuAction {
     /// Open the Rename Database dialog (PostgreSQL, SQL Server).
     RenameDatabase,
 
+    // Document stores
+    /// Read a collection's or table's first documents in a new tab.
+    StoreBrowse,
+    /// Open the Documents page. The browser build has none.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    StoreDocuments,
+
     // Redis key browser
     /// Open the key view: header strip, paged value, per-type edits.
     RedisOpenValue,
@@ -166,6 +176,8 @@ pub enum ExplorerMenuAction {
     RedisMemoryAnalyzer,
     /// Open the Redis Cluster topology pane for this connection.
     RedisClusterTopology,
+    /// Open the Job Queues tab on this connection.
+    RedisQueues,
     /// Open ClickHouse Health Doctor for this server or database.
     ClickHouseHealthDoctor,
     /// Open ClickHouse Storage Studio for this server, database, or table.
@@ -646,6 +658,18 @@ pub(crate) fn redis_menu_entries(
                 ),
                 M::Separator,
             ];
+            // The workbench tabs are not part of the browser build.
+            #[cfg(not(target_arch = "wasm32"))]
+            if crate::workbench::Surface::Queues.is_released() {
+                tools.insert(
+                    2,
+                    action(
+                        "explorer.menus.redis_database_queues",
+                        A::RedisQueues,
+                        availability.has_connection,
+                    ),
+                );
+            }
             tools.extend(tool_items(REDIS_DATABASE_TOOLS, availability));
             entries.extend([
                 action(
@@ -1304,6 +1328,9 @@ pub(crate) fn menu_entries_for_context(
         return redis_menu_entries(ctx, availability);
     }
 
+    if availability.db.is_document_store() && !matches!(ctx.kind, NodeKind::Server { .. }) {
+        return super::docstore::menu_entries(ctx, availability);
+    }
     // A semantic model is read with DAX and never written: its objects get
     // their own short menus.
     if availability.db.is_dax() && !matches!(ctx.kind, NodeKind::Server { .. }) {
@@ -2731,11 +2758,17 @@ pub(crate) fn copy_name_only_entries_trimmed() -> Vec<MenuEntry> {
 pub(crate) fn column_menu_entries() -> Vec<MenuEntry> {
     use ExplorerMenuAction as A;
 
-    vec![localized_action(
-        "explorer.menus.properties",
-        A::Properties,
-        true,
-    )]
+    let properties = localized_action("explorer.menus.properties", A::Properties, true);
+    #[cfg(not(target_arch = "wasm32"))]
+    if crate::workbench::Surface::Refactor.is_released() {
+        let rename = localized_action(
+            "explorer.menus.rename_everywhere",
+            A::RenameEverywhere,
+            true,
+        );
+        return vec![rename, properties];
+    }
+    vec![properties]
 }
 
 pub(crate) fn parameter_menu_entries() -> Vec<MenuEntry> {
@@ -3141,6 +3174,11 @@ pub(crate) fn action_to_event_for(
             context: ctx.clone(),
             action: ExplorerMenuAction::Rename,
         },
+        #[cfg(not(target_arch = "wasm32"))]
+        ExplorerMenuAction::RenameEverywhere => SchemaTreeEvent::ExplorerActionRequested {
+            context: ctx.clone(),
+            action: ExplorerMenuAction::RenameEverywhere,
+        },
         ExplorerMenuAction::CreateDatabase
         | ExplorerMenuAction::DropDatabase
         | ExplorerMenuAction::RenameDatabase => SchemaTreeEvent::ExplorerActionRequested {
@@ -3221,10 +3259,18 @@ pub(crate) fn action_to_event_for(
                 action: action.clone(),
             },
         },
+        // The dispatcher knows the connection's engine and writes the read.
+        ExplorerMenuAction::StoreBrowse | ExplorerMenuAction::StoreDocuments => {
+            SchemaTreeEvent::ExplorerActionRequested {
+                context: ctx.clone(),
+                action: action.clone(),
+            }
+        }
         // The memory analyzer opens its read-only report pane on the
         // right-clicked database; the dispatcher retargets first.
         ExplorerMenuAction::RedisMemoryAnalyzer
         | ExplorerMenuAction::RedisClusterTopology
+        | ExplorerMenuAction::RedisQueues
         | ExplorerMenuAction::ClickHouseHealthDoctor
         | ExplorerMenuAction::ClickHouseStorageStudio
         | ExplorerMenuAction::OracleEnterpriseStudio => SchemaTreeEvent::ExplorerActionRequested {

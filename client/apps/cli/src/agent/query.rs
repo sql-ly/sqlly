@@ -201,6 +201,16 @@ pub fn apply_max_bytes_billed(
     Ok(())
 }
 
+/// A blocking spend cap holds here too: BigQuery itself refuses the run.
+fn keep_spend_cap(profile: &mut ConnectionProfile) -> Result<(), CliError> {
+    sqlly_services::spend::enforce_byte_cap(profile).map_err(|err| {
+        CliError::policy(
+            format!("the spend caps could not be applied, so nothing was run: {err}"),
+            None,
+        )
+    })
+}
+
 pub async fn run(args: QueryArgs, json: bool) -> ExitCode {
     if args.dry_run {
         return match run_dry_run(args).await {
@@ -360,7 +370,7 @@ pub fn format_estimate_text(estimate: &QueryEstimate) -> String {
 }
 
 async fn run_inner(
-    args: QueryArgs,
+    mut args: QueryArgs,
 ) -> Result<(String, Value, bool, Option<WarehouseStats>), CliError> {
     let store = load_store(&store_path())?;
     let mut profile = resolve_connection(&store, &args.connection)?;
@@ -369,6 +379,8 @@ async fn run_inner(
     let sql = read_sql(&args)?;
 
     apply_policy_gate(&store, &mut profile, &sql, args.allow_writes)?;
+    keep_spend_cap(&mut profile)?;
+    args.limit = enter_production(&store, &profile, &sql, args.limit)?;
     sqlly_services::cloud_auth::warehouse::refuse_to_wake(&profile)
         .await
         .map_err(CliError::from)?;
@@ -384,6 +396,9 @@ async fn run_inner(
 
     let (sets, elapsed_ms, messages, server_stats) =
         drain_events(&services, handle, args.limit, args.timeout).await?;
+    if let Some(stats) = &server_stats {
+        sqlly_services::spend::record_run(&profile, "sqlly-cli", &sql, stats);
+    }
     let warehouse_stats = server_stats
         .as_ref()
         .and_then(|s| WarehouseStats::from_server_statistics(s, bigquery_cents_per_tib(&profile)));
@@ -428,13 +443,15 @@ fn streams_rows(format: OutputFormat, json: bool) -> bool {
 
 /// The streaming counterpart of `run_inner`: rows go to stdout as they
 /// arrive, so `--limit 0` exports any result size in bounded memory.
-async fn run_streaming(args: QueryArgs) -> Result<(), CliError> {
+async fn run_streaming(mut args: QueryArgs) -> Result<(), CliError> {
     let store = load_store(&store_path())?;
     let mut profile = resolve_connection(&store, &args.connection)?;
     profile = apply_database_override(profile, args.database.clone())?;
     apply_max_bytes_billed(&mut profile, args.max_bytes_billed)?;
     let sql = read_sql(&args)?;
     apply_policy_gate(&store, &mut profile, &sql, args.allow_writes)?;
+    keep_spend_cap(&mut profile)?;
+    args.limit = enter_production(&store, &profile, &sql, args.limit)?;
     sqlly_services::cloud_auth::warehouse::refuse_to_wake(&profile)
         .await
         .map_err(CliError::from)?;
@@ -458,6 +475,9 @@ async fn run_streaming(args: QueryArgs) -> Result<(), CliError> {
     .expect("streams_rows admits only streamable formats");
     let drain = stream_events(handle.events, writer, args.limit);
     let server_stats = with_deadline(&services, &task_id, args.timeout, drain).await?;
+    if let Some(stats) = &server_stats {
+        sqlly_services::spend::record_run(&profile, "sqlly-cli", &sql, stats);
+    }
     if let Some(stats) = server_stats
         .as_ref()
         .and_then(|s| WarehouseStats::from_server_statistics(s, bigquery_cents_per_tib(&profile)))
@@ -601,6 +621,51 @@ pub fn apply_policy_gate(
         profile.enforce_read_only = true;
     }
     Ok(())
+}
+
+/// Apply the Production rules to a statement about to run: note it in the
+/// audit log, and hold `limit` (0 = every row) to the row limit. A statement
+/// that cannot be recorded is not run.
+fn enter_production(
+    store: &crate::agent::connections::StoreFile,
+    profile: &sqlly_core::ConnectionProfile,
+    sql: &str,
+    limit: usize,
+) -> Result<usize, CliError> {
+    let production = is_production(store, profile)
+        || crate::agent::connections::inherited_safety(store, profile).0;
+    enter(production, profile, sql, limit)
+}
+
+/// [`enter_production`] for a connection already told apart.
+pub(super) fn enter(
+    production: bool,
+    profile: &sqlly_core::ConnectionProfile,
+    sql: &str,
+    limit: usize,
+) -> Result<usize, CliError> {
+    use sqlly_services::audit_trail::{AuditAction, AuditEntry, record, rules::Rules};
+
+    let rules = Rules::load();
+    if rules.records_statements(production) {
+        let entry = AuditEntry::new(AuditAction::Query)
+            .on(profile)
+            .sql(sql, profile.database_type)
+            .subject("started from the command line");
+        record(entry).map_err(|e| CliError::io(format!("not run, it cannot be recorded: {e}")))?;
+    }
+    let held = held_to(limit, rules.row_limit_for(production));
+    if held != limit {
+        eprintln!("note: results from production stop at {held} rows");
+    }
+    Ok(held)
+}
+
+fn held_to(limit: usize, most: Option<u64>) -> usize {
+    let Some(most) = most.map(|most| usize::try_from(most).unwrap_or(usize::MAX)) else {
+        return limit;
+    };
+    if limit == 0 { most } else { limit.min(most) }
 }
 
 fn read_sql(args: &QueryArgs) -> Result<String, CliError> {
@@ -810,6 +875,16 @@ mod tests {
         (0..n)
             .map(|i| vec![sqlly_core::CellValue::I64(i)])
             .collect()
+    }
+
+    #[test]
+    fn no_limit_means_the_production_limit() {
+        assert_eq!(held_to(0, Some(10)), 10);
+        assert_eq!(held_to(5, Some(10)), 5);
+        assert_eq!(held_to(50, Some(10)), 10);
+        assert_eq!(held_to(0, None), 0);
+        let unsaved = sqlly_services::audit_trail::rules::Rules::default();
+        assert_eq!(held_to(0, unsaved.row_limit_for(true)), 0);
     }
 
     #[test]

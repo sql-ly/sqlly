@@ -110,6 +110,8 @@ pub enum ImportFormat {
     Dbml,
     /// Disconnected metadata catalog ("smart-query") JSON.
     SmartQueryJson,
+    /// `.sqllydesign` text, one line per object.
+    DesignText,
 }
 
 impl ImportFormat {
@@ -121,6 +123,7 @@ impl ImportFormat {
             ImportFormat::Json | ImportFormat::SmartQueryJson => "json",
             ImportFormat::SqlDdl => "sql",
             ImportFormat::Dbml => "dbml",
+            ImportFormat::DesignText => sqlly_diagram_io::design_text::EXTENSION,
         }
     }
 }
@@ -140,6 +143,8 @@ pub enum ExportFormat {
     SqlDdl,
     /// DBML.
     Dbml,
+    /// `.sqllydesign` text, one line per object.
+    DesignText,
 }
 
 impl ExportFormat {
@@ -153,6 +158,7 @@ impl ExportFormat {
             ExportFormat::Png => "png",
             ExportFormat::SqlDdl => "sql",
             ExportFormat::Dbml => "dbml",
+            ExportFormat::DesignText => sqlly_diagram_io::design_text::EXTENSION,
         }
     }
 }
@@ -180,13 +186,15 @@ pub struct ImportPayload {
     pub suggested_name: String,
 }
 
-/// The hook the host installs so imports can ask for a file. Returns
-/// `Ok(None)` when the user cancels.
-pub type ImportSource = Arc<dyn Fn(ImportFormat) -> Result<Option<ImportPayload>, String>>;
+/// The hook the host installs so imports can ask for a file. The answer comes
+/// later: a dialog must not hold the app. `Ok(None)` when the user cancels.
+pub type ImportSource =
+    Arc<dyn Fn(ImportFormat, &mut gpui::App) -> gpui::Task<Result<Option<ImportPayload>, String>>>;
 
 /// The hook the host installs so exports reach a file. The studio calls it
-/// with the finished artifact; the host shows the save dialog and writes.
-pub type ExportSink = Arc<dyn Fn(ExportArtifact)>;
+/// with the finished artifact; the host shows the save dialog and writes. The
+/// task ends when the file is written or the user cancels.
+pub type ExportSink = Arc<dyn Fn(ExportArtifact, &mut gpui::App) -> gpui::Task<()>>;
 
 /// A localized catalog string; falls back to the key when a host override or
 /// a newer catalog dropped it (mirrors the app's never-empty policy).

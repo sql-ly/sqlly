@@ -121,7 +121,7 @@ fn connection_engine_note(database_type: DatabaseType) -> Option<String> {
         Oracle => "connections.editor.engine_note_oracle",
         Kusto => "connections.editor.engine_note_kusto",
         Snowflake | BigQuery | Databricks | Redshift => "warehouse.form.engine_note",
-        _ => return None,
+        _ => return crate::engine_form::store_note(database_type),
     };
     Some(crate::localization::text(key))
 }
@@ -241,6 +241,36 @@ pub(crate) fn cluster_uri_error() -> String {
 /// Host validation for the server field: a Redis-family server may list
 /// several seed hosts (`h1:7000, h2:7001`), each validated on its own;
 /// every other engine validates the field as one host.
+/// A document store takes a host, a comma list of them, or a whole URI. A
+/// sign-in inside a URI is refused: this field is saved as plain text, and
+/// the password belongs in its own.
+fn validate_store_server(text: &str) -> HostValidationResult {
+    let text = text.trim();
+    if let Some((scheme, rest)) = text.split_once("://") {
+        let authority = rest.split(['/', '?']).next().unwrap_or_default();
+        let plain = scheme
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '+');
+        return if plain && !authority.is_empty() && !authority.contains('@') {
+            HostValidationResult::Valid
+        } else {
+            HostValidationResult::InvalidHost
+        };
+    }
+    let mut result = HostValidationResult::Empty;
+    for entry in text.split(',').map(str::trim).filter(|e| !e.is_empty()) {
+        let host = match entry.rsplit_once(':') {
+            Some((host, port)) if !host.contains(':') && port.parse::<u16>().is_ok() => host,
+            _ => entry,
+        };
+        result = validate_host(host);
+        if !matches!(result, HostValidationResult::Valid) {
+            return result;
+        }
+    }
+    result
+}
+
 pub(crate) fn validate_server_text(engine: DatabaseType, text: &str) -> HostValidationResult {
     if engine.is_dax() {
         return if text.trim().is_empty() {
@@ -274,6 +304,9 @@ pub(crate) fn validate_server_text(engine: DatabaseType, text: &str) -> HostVali
     }
     if engine == DatabaseType::Oracle {
         return validate_oracle_server(text);
+    }
+    if engine.is_document_store() {
+        return validate_store_server(text);
     }
     if !crate::engine_form::uses_key_delimiter(engine) || !text.contains(',') {
         return validate_host(text);
@@ -491,6 +524,7 @@ pub struct ConnectionEditor {
     /// Settings and sign-in for the cloud warehouses (empty for every other
     /// engine).
     warehouse_form: Entity<crate::connection_editor_warehouse::WarehouseForm>,
+    vault_form: Entity<crate::connection_editor_vault::VaultForm>,
     /// Azure identity sign-ins, the proxy and the cluster note for Azure Data
     /// Explorer (empty for every other engine).
     kusto_form: Entity<crate::connection_editor_kusto::KustoForm>,
@@ -1017,6 +1051,15 @@ impl ConnectionEditor {
              _,
              _: &crate::connection_editor_warehouse::WarehouseFormChanged,
              cx| {
+                this.clear_test_outcome();
+                this.error = None;
+                cx.notify();
+            },
+        ));
+        let vault_form = cx.new(|cx| crate::connection_editor_vault::VaultForm::new(window, cx));
+        subscriptions.push(cx.subscribe(
+            &vault_form,
+            |this: &mut Self, _, _: &crate::connection_editor_vault::VaultFormChanged, cx| {
                 this.clear_test_outcome();
                 this.error = None;
                 cx.notify();
@@ -1895,6 +1938,7 @@ impl ConnectionEditor {
             display_time_zone: None,
             lance_cloud,
             warehouse_form,
+            vault_form,
             kusto_form,
             oracle_form,
             clickhouse_native_port: String::new(),
@@ -2076,6 +2120,9 @@ impl ConnectionEditor {
             .update(cx, |form, cx| form.load(&profile, window, cx));
         editor
             .warehouse_form
+            .update(cx, |form, cx| form.load(&profile, window, cx));
+        editor
+            .vault_form
             .update(cx, |form, cx| form.load(&profile, window, cx));
         editor
             .kusto_form
@@ -2716,23 +2763,22 @@ impl ConnectionEditor {
 
     #[cfg(not(target_arch = "wasm32"))]
     fn handle_browse_ssh_key(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let file = rfd::FileDialog::new()
-            .add_filter(
-                crate::localization::text("connections.editor.private_key_file_filter"),
-                &["pem", "key", "ppk", ""],
-            )
-            .set_title(crate::localization::text(
+        crate::file_prompt::pick(
+            false,
+            Some(crate::localization::text(
                 "connections.editor.select_private_key_title",
-            ))
-            .pick_file();
-        if let Some(path) = file {
-            crate::sandbox_access::remember(&path);
-            self.ssh_key_path = path.to_string_lossy().to_string();
-            self.ssh_key_path_input.update(cx, |state, cx| {
-                state.set_value(self.ssh_key_path.clone(), window, cx);
-            });
-            cx.notify();
-        }
+            )),
+            window,
+            cx,
+            move |this, path, window, cx| {
+                crate::sandbox_access::remember(&path);
+                this.ssh_key_path = path.to_string_lossy().to_string();
+                this.ssh_key_path_input.update(cx, |state, cx| {
+                    state.set_value(this.ssh_key_path.clone(), window, cx);
+                });
+                cx.notify();
+            },
+        );
     }
 
     fn toggle_ssh(&mut self, checked: bool, _: &mut Window, cx: &mut Context<Self>) {
@@ -2758,9 +2804,32 @@ impl ConnectionEditor {
         cx.notify();
     }
 
-    fn toggle_kube(&mut self, checked: bool, _: &mut Window, cx: &mut Context<Self>) {
+    /// The port in the cluster starts at the engine's own and follows it until
+    /// another one is typed.
+    fn kube_port_follows_engine(
+        &mut self,
+        previous: DatabaseType,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let port = crate::engine_form::port_after_engine_change(
+            &self.kube_remote_port,
+            previous,
+            self.database_type,
+        );
+        if port != self.kube_remote_port {
+            self.kube_remote_port = port.clone();
+            self.kube_remote_port_input
+                .update(cx, |state, cx| state.set_value(port, window, cx));
+        }
+    }
+
+    fn toggle_kube(&mut self, checked: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.kube_enabled = checked;
         if checked {
+            // The field of a saved connection still holds what a new form
+            // starts with.
+            self.kube_port_follows_engine(DatabaseType::SqlServer, window, cx);
             self.ssh_enabled = false;
             self.proxy_enabled = false;
             self.ssm_enabled = false;
@@ -3084,12 +3153,7 @@ impl ConnectionEditor {
                 .map(|id| ConnectionStore::global().preferred_auth_secret_id(id))
         });
         let (server, port) = self.sentinel_host_fallback(cx);
-        // A blank Name saves under the suggestion its placeholder shows
-        // (engine-aware, e.g. a Kusto cluster URI), else the generic one.
-        let name = match self.name_suggestion.clone() {
-            Some(suggestion) if self.name.trim().is_empty() => suggestion,
-            _ => self.effective_name(),
-        };
+        let name = self.effective_name();
         let profile = assemble_profile(ProfileInputs {
             database_type: self.database_type,
             engine_auto_detect: self.engine_auto_detect,
@@ -3187,6 +3251,11 @@ impl ConnectionEditor {
     ) -> Result<ConnectionProfile, String> {
         if !self.database_type.is_lance() {
             profile.redis_sentinel = self.sentinel.config(self.database_type, persistable, cx)?;
+        }
+        if !self.oracle_form.read(cx).external_auth() {
+            self.vault_form
+                .read(cx)
+                .apply(&mut profile, &self.username)?;
         }
         Ok(profile)
     }
@@ -3365,9 +3434,16 @@ impl ConnectionEditor {
 
     /// The user name for the profile. An external Oracle sign-in has none;
     /// `/` is Oracle's own spelling of that and only passes the required-name
-    /// check here, since the Oracle section clears it.
+    /// check here, since the Oracle section clears it. The secret manager
+    /// section does the same when the name comes from there.
     fn sign_in_username(&self, cx: &gpui::App) -> String {
-        if self.oracle_form.read(cx).external_auth() {
+        if self.oracle_form.read(cx).external_auth()
+            || (self.username.trim().is_empty()
+                && self
+                    .vault_form
+                    .read(cx)
+                    .supplies_username(self.database_type))
+        {
             "/".to_string()
         } else {
             self.username.clone()
@@ -3387,18 +3463,21 @@ impl ConnectionEditor {
         self.host_validation = validate_server_text(self.database_type, &self.server);
     }
 
-    /// The typed name, or the suggestion shown under a blank Name field.
+    /// The name a blank Name field saves under: its placeholder and the hint
+    /// below it show the same one.
+    fn blank_name(&self) -> Option<String> {
+        let database = if self.database_all_effective() {
+            ""
+        } else {
+            &self.database
+        };
+        crate::engine_form::suggested_connection_name(self.database_type, &self.server, database)
+    }
+
+    /// The typed name, or the one a blank Name field stands for.
     fn effective_name(&self) -> String {
         if self.name.trim().is_empty() {
-            sections::suggested_name(
-                &self.server,
-                if self.database_all {
-                    ""
-                } else {
-                    &self.database
-                },
-                crate::engine_form::is_file_engine(self.database_type),
-            )
+            self.blank_name().unwrap_or_default()
         } else {
             self.name.clone()
         }
@@ -3630,6 +3709,11 @@ impl ConnectionEditor {
         }
 
         if let Err(e) = self.sentinel.store_password(&profile, cx) {
+            self.show_error(e, cx);
+            return;
+        }
+
+        if let Err(e) = crate::connection_editor_vault::allow_saved(&profile) {
             self.show_error(e, cx);
             return;
         }
@@ -4122,11 +4206,7 @@ impl ConnectionEditor {
 
     /// Show the name a blank Name would save under as its placeholder.
     fn sync_name_placeholder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let suggestion = crate::engine_form::suggested_connection_name(
-            self.database_type,
-            &self.server,
-            &self.database,
-        );
+        let suggestion = self.blank_name();
         if suggestion == self.name_suggestion {
             return;
         }
@@ -4301,6 +4381,7 @@ impl ConnectionEditor {
             self.port_input
                 .update(cx, |state, cx| state.set_value(port, window, cx));
         }
+        self.kube_port_follows_engine(old, window, cx);
         self.apply_engine_field_placeholders(engine, window, cx);
         let server_placeholder = crate::engine_form::server_placeholder(engine);
         self.server_input.update(cx, |state, cx| {
@@ -4533,25 +4614,24 @@ impl ConnectionEditor {
 
     #[cfg(not(target_arch = "wasm32"))]
     fn handle_browse_lance_directory(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(path) = rfd::FileDialog::new().pick_folder() else {
-            return;
-        };
-        if let Err(error) =
-            ConnectionProfile::lance_local(self.name.as_str(), &path, self.database_type)
-        {
-            self.show_error(error, cx);
-            return;
-        }
-        crate::sandbox_access::remember(&path);
-        self.server = path.to_string_lossy().into_owned();
-        self.host_validation = HostValidationResult::Valid;
-        let value = self.server.clone();
-        self.server_input
-            .update(cx, |state, cx| state.set_value(value, window, cx));
-        self.test_result = None;
-        self.server_info = None;
-        self.error = None;
-        cx.notify();
+        crate::file_prompt::pick(true, None, window, cx, |this, path, window, cx| {
+            if let Err(error) =
+                ConnectionProfile::lance_local(this.name.as_str(), &path, this.database_type)
+            {
+                this.show_error(error, cx);
+                return;
+            }
+            crate::sandbox_access::remember(&path);
+            this.server = path.to_string_lossy().into_owned();
+            this.host_validation = HostValidationResult::Valid;
+            let value = this.server.clone();
+            this.server_input
+                .update(cx, |state, cx| state.set_value(value, window, cx));
+            this.test_result = None;
+            this.server_info = None;
+            this.error = None;
+            cx.notify();
+        });
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -4566,35 +4646,34 @@ impl ConnectionEditor {
             TlsPathField::ClientCert => "connections.editor.select_client_certificate_title",
             TlsPathField::ClientKey => "connections.editor.select_client_key_title",
         });
-        let file = rfd::FileDialog::new()
-            .add_filter(
-                crate::localization::text("connections.editor.certificate_file_filter"),
-                &["pem", "crt", "cer", "key"],
-            )
-            .set_title(title)
-            .pick_file();
-        if let Some(path) = file {
-            crate::sandbox_access::remember(&path);
-            let value = path.to_string_lossy().to_string();
-            let input = match field {
-                TlsPathField::Ca => {
-                    self.tls_ca_file = value.clone();
-                    &self.tls_ca_input
-                }
-                TlsPathField::ClientCert => {
-                    self.tls_client_cert_file = value.clone();
-                    &self.tls_cert_input
-                }
-                TlsPathField::ClientKey => {
-                    self.tls_client_key_file = value.clone();
-                    &self.tls_key_input
-                }
-            };
-            input.update(cx, |state, cx| {
-                state.set_value(value, window, cx);
-            });
-            cx.notify();
-        }
+        crate::file_prompt::pick(
+            false,
+            Some(title),
+            window,
+            cx,
+            move |this, path, window, cx| {
+                crate::sandbox_access::remember(&path);
+                let value = path.to_string_lossy().to_string();
+                let input = match field {
+                    TlsPathField::Ca => {
+                        this.tls_ca_file = value.clone();
+                        &this.tls_ca_input
+                    }
+                    TlsPathField::ClientCert => {
+                        this.tls_client_cert_file = value.clone();
+                        &this.tls_cert_input
+                    }
+                    TlsPathField::ClientKey => {
+                        this.tls_client_key_file = value.clone();
+                        &this.tls_key_input
+                    }
+                };
+                input.update(cx, |state, cx| {
+                    state.set_value(value, window, cx);
+                });
+                cx.notify();
+            },
+        );
     }
 
     fn toggle_trust(&mut self, checked: bool, _: &mut Window, cx: &mut Context<Self>) {
@@ -5040,11 +5119,13 @@ impl ConnectionEditor {
         // A generic `redis://` paste keeps Auto-detect; a flavored scheme
         // (`valkey://`) or any other engine is an explicit choice.
         self.engine_auto_detect &= parsed.engine == DatabaseType::Redis;
+        let old = self.database_type;
         self.database_type = if self.engine_auto_detect {
             crate::engine_form::auto_detect_engine(&parsed.server, self.database_type)
         } else {
             parsed.engine
         };
+        self.kube_port_follows_engine(old, window, cx);
         let engine_label =
             crate::engine_form::picker_label(self.database_type, self.engine_auto_detect);
         self.engine_committed.set(engine_label.clone());
@@ -7580,7 +7661,8 @@ impl ConnectionEditor {
                 self.lance_cloud.read(cx).fingerprint(),
                 (
                     self.warehouse_form.read(cx).fingerprint(),
-                    self.kusto_form.read(cx).fingerprint()
+                    self.vault_form.read(cx).fingerprint(),
+                    self.kusto_form.read(cx).fingerprint(),
                 ),
                 self.oracle_form.read(cx).fingerprint()
             ),
@@ -7736,9 +7818,20 @@ impl Render for ConnectionEditor {
         // and the password lives in the keychain, so neither field is the
         // user's to edit here. Clicking the chosen account again releases them.
         let account_locked = self.sql_account.is_some() && auth_mode == AuthMode::SqlLogin;
+        // Offered where the driver signs in with a password or token that a
+        // secret manager can hold.
+        let vault_form = (cfg!(not(target_arch = "wasm32"))
+            && crate::connection_editor_vault::offered(self.database_type))
+        .then(|| self.vault_form.clone());
+        let vault_password = vault_form.is_some() && self.vault_form.read(cx).is_active();
+        let vault_username = vault_password
+            && self
+                .vault_form
+                .read(cx)
+                .supplies_username(self.database_type);
         let sql_username = Input::new(&self.username_input)
             .font_family(Theme::editor_font_family())
-            .disabled(account_locked);
+            .disabled(account_locked || vault_username);
         let aws_region =
             Input::new(&self.aws_region_input).font_family(Theme::editor_font_family());
         #[cfg(not(target_arch = "wasm32"))]
@@ -7746,7 +7839,7 @@ impl Render for ConnectionEditor {
         let password = Input::new(&self.password_input)
             .font_family(Theme::editor_font_family())
             .mask_toggle()
-            .disabled(account_locked);
+            .disabled(account_locked || vault_password);
         let client = Input::new(&self.client_input);
         let project = Input::new(&self.project_input);
         let timeout = Input::new(&self.timeout_input).font_family(Theme::editor_font_family());
@@ -7813,13 +7906,16 @@ impl Render for ConnectionEditor {
                 // at input height, instead of a full-width bar above it.
                 .child(self.paste_url_button(cx))
                 .into_any_element()
-        } else if auth_mode == AuthMode::EntraBrowser && !redis_entra && !cluster_uri {
+        } else if auth_mode == AuthMode::EntraBrowser
+            && crate::engine_form::offers_azure_sql_servers(database_type)
+        {
             self.render_azure_server_control(server, cx)
         } else {
             server.into_any_element()
         };
         #[cfg(target_arch = "wasm32")]
-        let server_control = if auth_mode == AuthMode::EntraBrowser && !redis_entra && !cluster_uri
+        let server_control = if auth_mode == AuthMode::EntraBrowser
+            && crate::engine_form::offers_azure_sql_servers(database_type)
         {
             self.render_azure_server_control(server, cx)
         } else {
@@ -7876,6 +7972,9 @@ impl Render for ConnectionEditor {
             }
             AuthMode::EntraBrowser if cluster_uri => {
                 crate::localization::text("connections.editor.kusto_entra_hint")
+            }
+            AuthMode::EntraBrowser if database_type == DatabaseType::CosmosDb => {
+                crate::localization::text("connections.editor.cosmos_entra_hint")
             }
             AuthMode::EntraBrowser => {
                 crate::localization::text("connections.editor.entra_auth_hint")
@@ -7944,14 +8043,12 @@ impl Render for ConnectionEditor {
         // scrolled, not clipped.
         let more_below = scrollable && -offset_y < max_scroll - 1.0;
         let signals = self.section_signals(cx);
-        let name_suggestion = self.name.trim().is_empty().then(|| {
-            sections::suggested_name(
-                &self.server,
-                if database_all { "" } else { &self.database },
-                file_engine,
-            )
-        });
-        let name_suggestion = name_suggestion.filter(|n| !n.is_empty());
+        let name_suggestion = self
+            .name
+            .trim()
+            .is_empty()
+            .then(|| self.blank_name())
+            .flatten();
         let safety_body = div()
             .flex()
             .flex_col()
@@ -8635,22 +8732,37 @@ impl Render for ConnectionEditor {
                     })
                     // 5/6. Username / Password (SQL Login) or auth hint
                     .when(!file_engine && auth_mode == AuthMode::SqlLogin && !oracle_external, |d| {
-                        let d = d.child(Self::render_sql_account_picker(self, cx)).child(
-                            div()
-                                .flex()
-                                .flex_row()
-                                .gap(px(s(8.0)))
-                                .child(div().flex_1().min_w(px(0.0)).child(Self::labeled_field(
-                                    &crate::localization::text("connections.editor.username_label"),
+                        let fields = crate::engine_form::sign_in_fields(
+                            database_type,
+                            "connections.editor.username_label",
+                            "connections.editor.password_label",
+                        );
+                        // Firestore: this computer's Google sign-in, no fields.
+                        if fields.secret.is_none() {
+                            return d;
+                        }
+                        let mut row = div().flex().flex_row().gap(px(s(8.0)));
+                        if let Some(label) = fields.user {
+                            row = row.child(div().flex_1().min_w(px(0.0)).child(
+                                Self::labeled_field(
+                                    &crate::localization::text(label),
                                     sql_username,
                                     cx,
-                                )))
-                                .child(div().flex_1().min_w(px(0.0)).child(Self::labeled_field(
-                                    &crate::localization::text("connections.editor.password_label"),
+                                ),
+                            ));
+                        }
+                        if let Some(label) = fields.secret {
+                            row = row.child(div().flex_1().min_w(px(0.0)).child(
+                                Self::labeled_field(
+                                    &crate::localization::text(label),
                                     password,
                                     cx,
-                                ))),
-                        );
+                                ),
+                            ));
+                        }
+                        let d = d
+                            .child(Self::render_sql_account_picker(self, cx))
+                            .child(row);
                         // Browser build only: credentials cannot reach an OS
                         // keychain from a tab, and users deserve to know
                         // exactly where their password goes.
@@ -8663,19 +8775,21 @@ impl Render for ConnectionEditor {
                                     "connections.editor.browser_credential_storage_hint",
                                 )),
                         );
-                        d
+                        d.children(vault_form.clone())
                     })
                     // libSQL / Turso: one masked token field (the same
                     // secret input a password uses) plus where to get one.
                     .when(!file_engine && auth_mode == AuthMode::AuthToken, |d| {
                         let token = Input::new(&self.password_input)
                             .font_family(Theme::editor_font_family())
-                            .mask_toggle();
+                            .mask_toggle()
+                            .disabled(vault_password);
                         d.child(Self::labeled_field(
                             &crate::localization::text("connections.editor.auth_token_label"),
                             token,
                             cx,
                         ))
+                        .children(vault_form.clone())
                         .children(env_token_hint.clone().map(|hint| {
                             let bounds = env_token_hint_bounds.clone();
                             div()
@@ -8752,13 +8866,17 @@ impl Render for ConnectionEditor {
                                 .flex()
                                 .flex_row()
                                 .gap(px(s(8.0)))
-                                .child(div().flex_1().min_w(px(0.0)).child(Self::labeled_field(
-                                    &crate::localization::text(
-                                        "connections.editor.database_user_label",
-                                    ),
-                                    iam_user,
-                                    cx,
-                                )))
+                                .when(!database_type.is_document_store(), |row| {
+                                    row.child(div().flex_1().min_w(px(0.0)).child(
+                                        Self::labeled_field(
+                                            &crate::localization::text(
+                                                "connections.editor.database_user_label",
+                                            ),
+                                            iam_user,
+                                            cx,
+                                        ),
+                                    ))
+                                })
                                 .child(div().flex_1().min_w(px(0.0)).child(Self::labeled_field(
                                     &crate::localization::text(
                                         "connections.editor.aws_region_label",
@@ -8777,9 +8895,11 @@ impl Render for ConnectionEditor {
                             div()
                                 .text_size(px(Theme::font_size()))
                                 .text_color(Theme::text_dim())
-                                .child(crate::localization::text(
-                                    "connections.editor.aws_iam_hint",
-                                )),
+                                .child(if database_type.is_document_store() {
+                                    crate::engine_form::store_aws_hint()
+                                } else {
+                                    crate::localization::text("connections.editor.aws_iam_hint")
+                                }),
                         )
                     })
                     // PostgreSQL 18 OAuth: the role, then the provider
@@ -10879,6 +10999,25 @@ mod tests {
         assert!(note.contains("Apache Cloudberry"), "{note}");
         assert!(note.contains("Greenplum"), "{note}");
         assert!(connection_engine_note(DatabaseType::Postgres).is_none());
+    }
+
+    #[test]
+    fn a_document_store_address_never_holds_a_sign_in() {
+        let check = |text| validate_server_text(DatabaseType::MongoDb, text);
+        for text in [
+            "localhost",
+            "a.example.com:27017, b.example.com",
+            "mongodb+srv://c.example.net/?authSource=admin",
+        ] {
+            assert!(matches!(check(text), HostValidationResult::Valid), "{text}");
+        }
+        for text in ["mongodb://ana:pw@c.example.net/", "mongodb:///x"] {
+            assert!(
+                matches!(check(text), HostValidationResult::InvalidHost),
+                "{text}"
+            );
+        }
+        assert!(matches!(check(" , "), HostValidationResult::Empty));
     }
 
     #[test]
@@ -13581,6 +13720,64 @@ mod tests {
             );
             let built = editor.build_profile(cx).expect("saveable");
             assert_eq!(built.name, "analytics @ db.example.com");
+        });
+    }
+
+    /// With "all" ticked no database is saved, so the name has none either.
+    #[gpui::test]
+    fn a_blank_name_leaves_out_the_database_when_all_is_ticked(cx: &mut gpui::TestAppContext) {
+        keyring::mock::install();
+        let profile = keychain_login_profile("Warehouse", Uuid::new_v4());
+        let (view, cx, _temp) = make_profile_editor(profile, cx);
+        view.update(cx, |editor, cx| {
+            editor.name.clear();
+            editor.database_all = true;
+            let shown = editor.blank_name();
+            assert_eq!(shown.as_deref(), Some("db.example.com"));
+            let built = editor.build_profile(cx).expect("saveable");
+            assert_eq!(Some(built.name), shown);
+        });
+    }
+
+    #[gpui::test]
+    fn the_kubernetes_port_follows_the_engine_until_one_is_typed(cx: &mut gpui::TestAppContext) {
+        keyring::mock::install();
+        let (view, cx, _temp) = make_editor(cx);
+        view.update_in(cx, |editor, window, cx| {
+            let field = |editor: &ConnectionEditor, cx: &gpui::App| {
+                editor.kube_remote_port_input.read(cx).value().to_string()
+            };
+            for (engine, port) in [
+                (DatabaseType::Postgres, "5432"),
+                (DatabaseType::MySql, "3306"),
+                (DatabaseType::Sqlite, ""),
+                (DatabaseType::SqlServer, "1433"),
+            ] {
+                editor.apply_engine(engine, window, cx);
+                assert_eq!(editor.kube_remote_port, port, "{engine:?}");
+                assert_eq!(field(editor, cx), port, "{engine:?}");
+            }
+            let parsed = sqlly_core::parse_connection_url("postgres://db.example.com/app");
+            editor.prefill_from_parsed(parsed.expect("url"), window, cx);
+            assert_eq!(field(editor, cx), "5432");
+
+            editor.kube_remote_port = "6432".into();
+            editor.apply_engine(DatabaseType::MySql, window, cx);
+            editor.toggle_kube(true, window, cx);
+            assert_eq!(editor.kube_remote_port, "6432", "a typed port stays");
+        });
+    }
+
+    /// The form of a saved connection without a port-forward.
+    #[gpui::test]
+    fn a_new_port_forward_of_a_saved_connection_uses_its_engine(cx: &mut gpui::TestAppContext) {
+        keyring::mock::install();
+        let profile = keychain_login_profile("Warehouse", Uuid::new_v4());
+        assert_eq!(profile.database_type, DatabaseType::Postgres);
+        let (view, cx, _temp) = make_profile_editor(profile, cx);
+        view.update_in(cx, |editor, window, cx| {
+            editor.toggle_kube(true, window, cx);
+            assert_eq!(editor.kube_remote_port, "5432");
         });
     }
 

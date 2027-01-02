@@ -179,7 +179,7 @@ impl AppView {
 
     /// Run the held text, if its tab is still there and on the connection
     /// that it was meant for.
-    fn start_held_run(&mut self, run: HeldRun, cx: &mut Context<Self>) {
+    fn start_held_kql(&mut self, run: HeldRun, cx: &mut Context<Self>) {
         let same_connection = self
             .active_profile
             .as_ref()
@@ -264,7 +264,7 @@ pub(super) fn plans_are_read(
         let _ = view.update(cx, |this, cx| {
             this.go_on(held, cx, |this, cx| {
                 if current {
-                    this.start_held_run(run, cx);
+                    this.start_held_kql(run, cx);
                 } else {
                     this.report_held_run_dropped(cx);
                 }
@@ -328,7 +328,7 @@ fn ask_before_run(
                         Accept::UnknownPlans(workspace) => ACCEPTED_UNKNOWN
                             .with_borrow_mut(|list| list.push((run.connection, workspace))),
                     }
-                    this.start_held_run(run, cx);
+                    this.start_held_kql(run, cx);
                 });
             })
             .detach();

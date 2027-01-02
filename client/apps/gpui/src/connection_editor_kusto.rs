@@ -583,12 +583,20 @@ impl KustoForm {
     pub(crate) fn set_engine(&mut self, engine: DatabaseType, cx: &mut Context<Self>) {
         let kusto = engine == DatabaseType::Kusto;
         if self.draft.is_some() != kusto {
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                self.file_prompt = None;
+            }
             self.draft = kusto.then(KustoDraft::default);
             self.refresh(cx);
         }
     }
 
     pub(crate) fn load(&mut self, profile: &ConnectionProfile, cx: &mut Context<Self>) {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.file_prompt = None;
+        }
         self.draft =
             (profile.database_type == DatabaseType::Kusto).then(|| KustoDraft::load(profile));
         self.server = profile.server.clone();
@@ -747,8 +755,7 @@ impl KustoForm {
                 this.file_prompt = None;
                 if let Some(path) = path {
                     crate::sandbox_access::remember(&path);
-                    let value = path.to_string_lossy().into_owned();
-                    input.update(cx, |state, cx| state.set_value(value, window, cx));
+                    crate::file_prompt::enter(&path, &input, window, cx);
                 }
             });
         }));
@@ -1059,5 +1066,76 @@ mod tests {
         let hop = draft.proxy(SecretMode::Test).unwrap().unwrap();
         assert_eq!(hop.password, None);
         assert_eq!(draft.proxy_password_write(), None);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[gpui::test]
+    fn a_certificate_goes_only_to_the_connection_it_was_chosen_for(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            if cx.try_global::<gpui_component::Theme>().is_none() {
+                gpui_component::init(cx);
+            }
+        });
+        let mut profile = ConnectionProfile::sql_login(
+            "a",
+            "https://a.kusto.windows.net",
+            "",
+            SecretRef::empty_in_memory(),
+        );
+        profile.database_type = DatabaseType::Kusto;
+        let (form, cx) = cx.add_window_view(KustoForm::new);
+        for (switches, expected) in [(false, "/keys/a.pem"), (true, "")] {
+            form.update_in(cx, |form, window, cx| {
+                form.load(&profile, cx);
+                form.browse_certificate(window, cx);
+                if switches {
+                    form.load(&profile, cx);
+                }
+            });
+            cx.run_until_parked();
+            cx.simulate_path_prompt_response(|_| Some(vec!["/keys/a.pem".into()]));
+            cx.run_until_parked();
+            form.read_with(cx, |form, cx| {
+                let input = &form.inputs[Field::CertificatePath as usize];
+                assert_eq!(input.read(cx).value().as_ref(), expected);
+            });
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[gpui::test]
+    fn a_chosen_certificate_is_still_there_after_saving(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            if cx.try_global::<gpui_component::Theme>().is_none() {
+                gpui_component::init(cx);
+            }
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("connections.json");
+        let mut saved = profile(&filled(Identity::Certificate), SecretMode::Save);
+        let (form, cx) = cx.add_window_view(KustoForm::new);
+        form.update_in(cx, |form, window, cx| {
+            form.load(&saved, cx);
+            form.browse_certificate(window, cx);
+        });
+        cx.run_until_parked();
+        cx.simulate_path_prompt_response(|_| Some(vec!["/keys/new.pem".into()]));
+        cx.run_until_parked();
+        form.read_with(cx, |form, _| {
+            form.apply(&mut saved, AuthMode::AzureIdentity, SecretMode::Save)
+                .unwrap();
+        });
+        let id = saved.id.0;
+        crate::connection::ConnectionStore::from_path(&file).add(saved);
+
+        let again = crate::connection::ConnectionStore::from_path(&file)
+            .get(id)
+            .expect("the saved connection");
+        form.update_in(cx, |form, _, cx| form.load(&again, cx));
+        cx.run_until_parked();
+        form.read_with(cx, |form, cx| {
+            let input = &form.inputs[Field::CertificatePath as usize];
+            assert_eq!(input.read(cx).value().as_ref(), "/keys/new.pem");
+        });
     }
 }

@@ -77,7 +77,7 @@ impl AppView {
         .detach();
     }
 
-    fn continue_with_pg_oauth_token(
+    pub(super) fn continue_with_pg_oauth_token(
         &mut self,
         mut profile: ConnectionProfile,
         token: String,

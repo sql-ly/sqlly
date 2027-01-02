@@ -13,7 +13,7 @@ use crate::notebook::view::CellStatus;
 mod ai_sql;
 
 impl Desk<'_> {
-    fn agent_opens(&mut self, profile: &ConnectionProfile) {
+    pub(super) fn agent_opens(&mut self, profile: &ConnectionProfile) {
         self.ask("open", profile);
     }
 
@@ -1715,7 +1715,7 @@ impl Desk<'_> {
     }
 
     /// Ends every sign-in, those of the runs themselves too.
-    fn all_signed_in(&mut self) {
+    pub(super) fn all_signed_in(&mut self) {
         while waiting(&mut self.tab) > 0 {
             end_sign_in(&mut self.tab, None);
         }

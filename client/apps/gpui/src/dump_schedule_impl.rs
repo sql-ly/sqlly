@@ -381,12 +381,13 @@ pub fn apply_retention(
     }
     // Same prefix for every candidate, so name order is timestamp order.
     entries.sort_by(|a, b| a.0.cmp(&b.0));
-    let (incomplete, complete): (Vec<_>, Vec<_>) = entries.into_iter().partition(|(_, _, shape)| {
-        matches!(
-            shape,
-            OwnedOutput::IncompleteFile | OwnedOutput::IncompleteDirectory
-        )
-    });
+    let (incomplete, complete): (Vec<_>, Vec<_>) =
+        entries.into_iter().partition(|(_, _, shape)| {
+            matches!(
+                shape,
+                OwnedOutput::IncompleteFile | OwnedOutput::IncompleteDirectory
+            )
+        });
     let excess = [complete, incomplete].into_iter().flat_map(|entries| {
         let excess = entries.len().saturating_sub(keep);
         entries.into_iter().take(excess)

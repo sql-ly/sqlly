@@ -1195,6 +1195,7 @@ fn a_long_text_with_every_reading_is_read_in_good_time() {
     assert_eq!(hidden(&own, &sql, &["c"]), [true]);
     assert_eq!(
         settings_columns(
+            None,
             &MaskingRules::default(),
             &own,
             &[sql],
@@ -1865,5 +1866,55 @@ fn a_table_whose_name_is_worked_out_hides_the_whole_result() {
         "logs | project x = city",
     ] {
         assert_eq!(kusto_hidden(&own, sql, &["x"]), [false], "{sql}");
+    }
+}
+
+#[test]
+fn every_column_of_a_document_store_is_hidden() {
+    use sqlly_core::DatabaseType::{Cassandra, MongoDb, Postgres};
+    let (rules, own) = (MaskingRules::default(), email_masked());
+    let columns = names(&["city", "email.work"]);
+    // `x` could be any field.
+    let sql = "db.users.aggregate([{$project: {city: '$email'}}])";
+    for engine in [MongoDb, Cassandra] {
+        for traced in [
+            columns_for_ai_from(Some(engine), &rules, &own, sql, &columns),
+            columns_for_ai_of(Some(engine), &rules, &own, sql, &columns),
+        ] {
+            assert_eq!(traced.named, [false, true], "{engine:?}");
+            assert_eq!(traced.tables, None);
+            assert_eq!(traced.hide(false), [true, true], "{engine:?}");
+        }
+        assert_eq!(what_it_reads(engine, &rules, &own, sql), Reads::Unknown);
+    }
+    // Without a rule there is nothing to hide.
+    let none = MaskingRules {
+        patterns: Vec::new(),
+        ..rules.clone()
+    };
+    let open = columns_for_ai_of(Some(MongoDb), &none, &Default::default(), sql, &columns);
+    assert_eq!(open.hide(true), [false, false]);
+    // On an engine that speaks SQL, `email.id` is column `id` of a table.
+    let sql = r#"SELECT city, id AS "email.id" FROM t"#;
+    let columns = names(&["city", "email.id"]);
+    let before = columns_for_ai(&rules, &own, sql, &columns);
+    assert_eq!(before.hidden, [false, false]);
+    let of = |engine| columns_for_ai_of(engine, &rules, &own, sql, &columns);
+    assert_eq!(of(Some(Postgres)), before);
+    assert_eq!(of(None).hidden, [false, true], "not known");
+    assert_eq!(of(None).named, [false, true]);
+}
+
+#[test]
+fn settings_go_by_the_engine_that_named_the_columns() {
+    let rules = MaskingRules::default();
+    let columns = names(&["email.id", "city"]);
+    for (engine, hidden) in [
+        (Some(DatabaseType::Postgres), [false, false]),
+        (Some(DatabaseType::MongoDb), [true, false]),
+        (None, [true, false]),
+    ] {
+        let found = settings_columns(engine, &rules, &email_masked(), &[], &[], &[], &columns);
+        assert_eq!(found, hidden, "{engine:?}");
     }
 }

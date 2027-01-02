@@ -21,6 +21,35 @@ pub struct Note {
     pub title: String,
     pub text: String,
     pub saved_at: DateTime<Utc>,
+    /// The agent key that wrote it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_key: Option<Uuid>,
+}
+
+/// Whose notes a session works with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Author {
+    /// Every note. New ones are signed with the key, when there is one.
+    Any(Option<Uuid>),
+    /// Only the notes of this key: what others wrote may tell about tables
+    /// it cannot see.
+    Only(Uuid),
+}
+
+impl Author {
+    fn key(self) -> Option<Uuid> {
+        match self {
+            Self::Any(key) => key,
+            Self::Only(key) => Some(key),
+        }
+    }
+
+    fn sees(self, note: &Note) -> bool {
+        match self {
+            Self::Any(_) => true,
+            Self::Only(key) => note.agent_key == Some(key),
+        }
+    }
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -62,6 +91,7 @@ pub fn remember(
     database: &str,
     title: &str,
     text: &str,
+    author: Author,
 ) -> Result<Note, String> {
     let (title, text) = (title.trim(), text.trim());
     if title.is_empty() || text.is_empty() {
@@ -76,7 +106,8 @@ pub fn remember(
     file.notes.retain(|note| {
         !(note.connection == connection
             && note.database.eq_ignore_ascii_case(database)
-            && note.title.eq_ignore_ascii_case(title))
+            && note.title.eq_ignore_ascii_case(title)
+            && author.sees(note))
     });
     if file.notes.len() >= MAX_NOTES {
         return Err(format!("{MAX_NOTES} notes are saved; forget some first"));
@@ -88,6 +119,7 @@ pub fn remember(
         title: title.to_string(),
         text: text.to_string(),
         saved_at: Utc::now(),
+        agent_key: author.key(),
     };
     file.notes.push(note.clone());
     save(path, &file)?;
@@ -101,13 +133,16 @@ pub fn recall(
     connection: Uuid,
     database: &str,
     about: Option<&str>,
+    author: Author,
 ) -> Result<Vec<Note>, String> {
     let about = about.map(str::to_lowercase);
     let mut notes: Vec<Note> = load(path)?
         .notes
         .into_iter()
         .filter(|note| {
-            note.connection == connection && note.database.eq_ignore_ascii_case(database)
+            note.connection == connection
+                && note.database.eq_ignore_ascii_case(database)
+                && author.sees(note)
         })
         .filter(|note| {
             about.as_deref().is_none_or(|about| {
@@ -121,11 +156,11 @@ pub fn recall(
 }
 
 /// Remove one note. Only notes on `connection` can be removed.
-pub fn forget(path: &Path, connection: Uuid, id: Uuid) -> Result<bool, String> {
+pub fn forget(path: &Path, connection: Uuid, id: Uuid, author: Author) -> Result<bool, String> {
     let mut file = load(path)?;
     let before = file.notes.len();
     file.notes
-        .retain(|note| !(note.id == id && note.connection == connection));
+        .retain(|note| !(note.id == id && note.connection == connection && author.sees(note)));
     if file.notes.len() == before {
         return Ok(false);
     }
@@ -137,23 +172,29 @@ pub fn forget(path: &Path, connection: Uuid, id: Uuid) -> Result<bool, String> {
 mod tests {
     use super::*;
 
+    const ANY: Author = Author::Any(None);
+
     #[test]
     fn notes_are_kept_per_database_and_replaced_by_title() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("memory.json");
         let (a, b) = (Uuid::new_v4(), Uuid::new_v4());
-        remember(&path, a, "shop", "Churned", "no order in 90 days").unwrap();
-        remember(&path, a, "shop", "churned", "no order in 60 days").unwrap();
-        remember(&path, b, "shop", "Churned", "other server").unwrap();
-        let notes = recall(&path, a, "SHOP", None).unwrap();
+        remember(&path, a, "shop", "Churned", "no order in 90 days", ANY).unwrap();
+        remember(&path, a, "shop", "churned", "no order in 60 days", ANY).unwrap();
+        remember(&path, b, "shop", "Churned", "other server", ANY).unwrap();
+        let notes = recall(&path, a, "SHOP", None, ANY).unwrap();
         assert_eq!(notes.len(), 1);
         assert_eq!(notes[0].text, "no order in 60 days");
-        assert!(recall(&path, a, "other", None).unwrap().is_empty());
-        assert!(recall(&path, a, "shop", Some("refund")).unwrap().is_empty());
+        assert!(recall(&path, a, "other", None, ANY).unwrap().is_empty());
+        assert!(
+            recall(&path, a, "shop", Some("refund"), ANY)
+                .unwrap()
+                .is_empty()
+        );
 
-        assert!(!forget(&path, b, notes[0].id).unwrap());
-        assert!(forget(&path, a, notes[0].id).unwrap());
-        assert_eq!(recall(&path, b, "shop", None).unwrap().len(), 1);
+        assert!(!forget(&path, b, notes[0].id, ANY).unwrap());
+        assert!(forget(&path, a, notes[0].id, ANY).unwrap());
+        assert_eq!(recall(&path, b, "shop", None, ANY).unwrap().len(), 1);
     }
 
     #[test]
@@ -161,7 +202,31 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("memory.json");
         std::fs::write(&path, "{broken").unwrap();
-        assert!(remember(&path, Uuid::new_v4(), "", "t", "x").is_err());
+        assert!(remember(&path, Uuid::new_v4(), "", "t", "x", ANY).is_err());
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "{broken");
+    }
+
+    #[test]
+    fn a_limited_key_neither_reads_nor_replaces_the_notes_of_others() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("memory.json");
+        let (connection, key) = (Uuid::new_v4(), Uuid::new_v4());
+        let other = remember(&path, connection, "shop", "Pay", "see salaries", ANY).unwrap();
+        let own = Author::Only(key);
+        assert!(
+            recall(&path, connection, "shop", None, own)
+                .unwrap()
+                .is_empty()
+        );
+        remember(&path, connection, "shop", "pay", "mine", own).unwrap();
+        assert!(!forget(&path, connection, other.id, own).unwrap());
+        assert_eq!(
+            recall(&path, connection, "shop", None, own).unwrap().len(),
+            1
+        );
+        assert_eq!(
+            recall(&path, connection, "shop", None, ANY).unwrap().len(),
+            2
+        );
     }
 }

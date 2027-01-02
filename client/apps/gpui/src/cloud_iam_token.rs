@@ -86,7 +86,7 @@ pub fn aws_region_from_host(host: &str) -> Option<String> {
     let host = host.trim().trim_end_matches('.').to_ascii_lowercase();
     let region = if let Some(before) = host.strip_suffix(".amazonaws.com")
         && let Some((head, region)) = before.rsplit_once('.')
-        && head.ends_with(".memorydb")
+        && (head.ends_with(".memorydb") || head == "dynamodb")
     {
         region
     } else {
@@ -237,5 +237,9 @@ mod tests {
             None
         );
         assert_eq!(aws_region_from_host("redis.memorydb.example.com"), None);
+        assert_eq!(
+            aws_region_from_host("dynamodb.us-east-1.amazonaws.com").as_deref(),
+            Some("us-east-1")
+        );
     }
 }

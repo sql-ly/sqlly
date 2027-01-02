@@ -9,7 +9,7 @@ const ALLOWED: &str = include_str!("raw_cells_allowed.txt");
 
 /// Names that hand out values: of a result on screen, of the file of a large
 /// one, or of a query's own events.
-const READERS: [&str; 48] = [
+const READERS: [&str; 51] = [
     "QueryEvent::Rows",
     "ResultCache::default_store",
     "SpillReader::open",
@@ -18,6 +18,7 @@ const READERS: [&str; 48] = [
     "cell_output",
     "completed_run",
     "display_row_source",
+    "embedding_map",
     "execute_collect",
     "execute_collect_cancellable",
     "execute_collect_whole",
@@ -32,6 +33,7 @@ const READERS: [&str; 48] = [
     "hold_cell",
     "hold_grid_cell",
     "inputs_with",
+    "measure_recall",
     "parse_sqlly_export_snapshot",
     "previous_output",
     "raw_cell",
@@ -47,6 +49,7 @@ const READERS: [&str; 48] = [
     "rows_from_grid_state",
     "run_query_whole",
     "run_query_with_cap",
+    "run_read",
     "snapshot_output",
     "snapshot_sets",
     "snapshot_sets_for_move",
@@ -76,7 +79,7 @@ fn has_field(line: &str, field: &str) -> bool {
         .any(|(at, _)| !line[at + field.len()..].starts_with(|c: char| in_name(c) || c == '('))
 }
 
-/// A free function of `tool_dialog`, not a method of the same name.
+/// A free function, not a method of the same name.
 fn calls(line: &str, function: &str) -> bool {
     line.match_indices(function)
         .any(|(at, _)| !line[..at].ends_with(|c: char| in_name(c) || c == '.'))
@@ -86,8 +89,12 @@ fn reads_values(path: &str, line: &str) -> bool {
     READERS.iter().any(|name| has_word(line, name))
         || has_field(line, ".pager")
         || has_field(line, ".data.rows")
-        || calls(line, "run_query(")
-        || (path.starts_with("results/") || path.starts_with("result_grid_menu"))
+        || ["run_query(", "read_table(", "read_table_within("]
+            .iter()
+            .any(|name| calls(line, name))
+        || ["results/", "result_grid_menu", "workbench/"]
+            .iter()
+            .any(|start| path.starts_with(start))
             && has_field(line, ".rows")
         || path.starts_with("notebook/") && line.contains("outputs.get(")
 }
@@ -243,6 +250,11 @@ fn last() {
     );
     assert_eq!(found("other.rs"), ["other.rs asks", "other.rs last"]);
     assert!(!reads_values("other.rs", "let raw_cells = my_raw_cell(1);"));
+    assert!(reads_values(
+        "workbench/kit.rs",
+        "read_table(executor, &sql)"
+    ));
+    assert!(!reads_values("workbench/kit.rs", "text(\"no_read_table\")"));
     assert!(reads_values("notebook/x.rs", "self.outputs.get(&id)"));
     let split = "fn a(&self) {\n    self\n        .outputs\n        .get(id)\n}\n";
     let found = readers_in("notebook/x.rs", split);

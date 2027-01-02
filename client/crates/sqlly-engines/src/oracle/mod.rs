@@ -222,6 +222,16 @@ async fn open_client_with_autocommit(
     profile: &ConnectionProfile,
     autocommit: bool,
 ) -> StudioResult<OracleClient> {
+    if sqlly_core::external_secret::is_wanted(profile)? {
+        tunnelled_endpoint(profile).await?;
+    }
+    sqlly_core::external_secret::open(profile, move |ready| {
+        Box::pin(open_ready(ready, autocommit))
+    })
+    .await
+}
+
+async fn open_ready(profile: &ConnectionProfile, autocommit: bool) -> StudioResult<OracleClient> {
     let endpoint = tunnelled_endpoint(profile).await?;
     let (params, password) =
         connect::connect_params_at(profile, endpoint.as_ref().map(|(h, p)| (h.as_str(), *p)))?;

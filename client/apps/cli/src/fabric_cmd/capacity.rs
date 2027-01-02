@@ -8,6 +8,7 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 use clap::{Args, Subcommand, ValueEnum};
 use serde_json::{Map, Value, json};
+use sqlly_ai::outbound::{Client, Feature, error_text};
 use sqlly_fabric::capacity::arm::{self, ArmCapacity, PowerAction};
 use sqlly_fabric::capacity::chargeback::{self, GroupBy, Usage};
 use sqlly_fabric::capacity::cost::{self, Committed};
@@ -273,17 +274,18 @@ pub struct PowerArgs {
 }
 
 /// Reads the public price list. Its requests carry no token.
-struct PriceFetch(reqwest::Client);
+struct PriceFetch(Client);
 
 impl PriceFetch {
     fn new() -> Result<Self, String> {
-        reqwest::Client::builder()
-            .user_agent("sqlly-cli")
-            .timeout(PRICE_TIMEOUT)
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .map(Self)
-            .map_err(|e| format!("failed to build HTTP client: {e}"))
+        Client::new(Feature::CloudDiscovery, |builder| {
+            builder
+                .user_agent("sqlly-cli")
+                .timeout(PRICE_TIMEOUT)
+                .redirect(reqwest::redirect::Policy::none())
+        })
+        .map(Self)
+        .map_err(|e| format!("failed to build HTTP client: {e}"))
     }
 }
 
@@ -296,7 +298,7 @@ impl PublicFetch for PriceFetch {
             .header("Accept", "application/json")
             .send()
             .await
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| error_text(&e))?;
         let status = resp.status().as_u16();
         let headers = resp
             .headers()

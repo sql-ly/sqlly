@@ -1,6 +1,6 @@
 [package]
 name = "sqlly-services"
-version = "1.85.0"
+version = "1.87.0"
 edition.workspace = true
 license.workspace = true
 publish = false
@@ -57,10 +57,20 @@ roxmltree = "0.21"
 sqlly-remote = { workspace = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+# WebSocket framing for a team server; the same version the relay uses.
+tokio-tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
+# Mail delivery: STARTTLS and TLS with the system's certificates.
+tokio-rustls = { workspace = true }
+rustls-platform-verifier = "0.7"
+# Staged import: workbooks, and text in an old encoding.
+calamine = { workspace = true }
+encoding_rs = "0.8"
+chardetng = "1"
 chrono = { workspace = true }
 rusqlite = { workspace = true }
 sqlly-engines = { workspace = true }
 sqlly-lance = { workspace = true }
+sqlly-docstore = { workspace = true }
 # Fragment statistics read through Lance's public dataset API (index lab).
 lance = { version = "=15.0.0", default-features = false }
 arrow-array = "=59.3.3"
@@ -142,7 +152,6 @@ filetime = "0.2"
 proptest = { workspace = true }
 tokio = { workspace = true }
 uuid = { workspace = true }
-calamine = { workspace = true }
 lopdf = { workspace = true }
 
 [target.'cfg(unix)'.dev-dependencies]

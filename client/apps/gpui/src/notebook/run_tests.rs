@@ -853,6 +853,49 @@ fn cached_output() -> sqlly_services::notebook::CellOutput {
     )
 }
 
+/// The cell is edited between the restore and the moment its grid opens.
+#[gpui::test]
+fn a_restored_result_is_masked_by_the_text_that_made_it(cx: &mut TestAppContext) {
+    use sqlly_core::DatabaseType::{MongoDb, Postgres};
+    let _root = Root::new();
+    let (view, cx) = open(cx, cached_model());
+    view.update(cx, |nb, cx| {
+        nb.encrypted_cache = Some(Rc::new(OneCached(cached_output())));
+        nb.restore_cached_outputs(cx);
+    });
+    let restored = view.read_with(cx, |nb, _| (*nb.outputs.get("a").unwrap()).clone());
+    let renames = "db.big.aggregate([{$project: {x: '$password'}}])";
+    let plain = "db.big.find()";
+    let mut shown = |engine, made_by: Option<&str>, now: &str| {
+        let mut output = restored.clone();
+        output.provenance.engine = Some(engine);
+        let origin = output.provenance.origin.take();
+        output.provenance.origin = made_by.map(|source| {
+            let mut origin = (*origin.unwrap()).clone();
+            origin.source = source.into();
+            std::sync::Arc::new(origin)
+        });
+        view.update(cx, |nb, _| {
+            nb.outputs.publish("a", output);
+            nb.doc.set_source("a", now);
+        });
+        let results = attach(&view, &["a"], cx).remove(0);
+        results.read_with(cx, |r, _| {
+            (r.query_sql().map(str::to_string), r.is_hidden_whole())
+        })
+    };
+    assert_eq!(
+        shown(MongoDb, Some(renames), plain),
+        (Some(renames.into()), true)
+    );
+    assert_eq!(
+        shown(MongoDb, Some(plain), renames),
+        (Some(plain.into()), false)
+    );
+    assert_eq!(shown(MongoDb, None, plain), (None, true));
+    assert_eq!(shown(Postgres, None, plain), (None, false));
+}
+
 #[gpui::test]
 fn cached_results_come_back_when_a_trusted_notebook_opens(cx: &mut TestAppContext) {
     let _root = Root::new();

@@ -45,11 +45,41 @@ pub struct CachedResultMeta {
     /// versions could save another run's query, and `query` is cut short.
     #[serde(default)]
     pub query_known: bool,
+    /// Every engine of the run, as in `engine`, which is empty for a run on
+    /// several. Empty in entries of earlier versions.
+    #[serde(default)]
+    pub engines: Vec<String>,
+    /// Whether `query` is what ran to the letter: nothing was redacted or cut.
+    #[serde(default)]
+    pub query_exact: bool,
+}
+
+impl CachedResultMeta {
+    /// The engines the results came from; empty when unknown.
+    pub fn ran_on(&self) -> Vec<sqlly_lang::sqlmodel::DatabaseType> {
+        if self.engines.is_empty() {
+            engine_from_name(&self.engine).into_iter().collect()
+        } else {
+            self.engines
+                .iter()
+                .filter_map(|name| engine_from_name(name))
+                .collect()
+        }
+    }
+
+    /// The query the results are masked by, `None` when it does not tell. A
+    /// document store has names of fields in the texts that are redacted.
+    pub fn statement(&self) -> Option<String> {
+        let on_store = self.ran_on().iter().any(|db| db.is_document_store());
+        (self.query_known && (self.query_exact || !on_store)).then(|| self.query.clone())
+    }
 }
 
 #[derive(Debug, Clone)]
 pub struct CacheInput {
     pub engine: String,
+    /// See [`CachedResultMeta::engines`].
+    pub engines: Vec<String>,
     pub query: String,
     pub completed_unix_ms: i64,
     pub connections: Vec<uuid::Uuid>,
@@ -154,12 +184,15 @@ impl ResultCache {
             && names(&meta_input.query)
                 .iter()
                 .all(|name| kept.contains(name));
+        let query_exact = query == meta_input.query;
         let meta = CachedResultMeta {
             key: key.to_string(),
             completed_unix_ms: meta_input.completed_unix_ms,
             engine: meta_input.engine,
             query,
             query_known,
+            engines: meta_input.engines,
+            query_exact,
             result_sets: sets.len(),
             rows,
             bytes: gz.len() as u64,
@@ -405,6 +438,7 @@ mod tests {
         let key = uuid::Uuid::new_v4().to_string();
         let input = CacheInput {
             engine: "PostgreSQL".into(),
+            engines: vec![],
             query: "SELECT 1".into(),
             completed_unix_ms: 1_000,
             connections: vec![],
@@ -445,6 +479,7 @@ mod tests {
                 &key,
                 CacheInput {
                     engine: "PostgreSQL".into(),
+                    engines: vec![],
                     query: "SELECT 1".into(),
                     completed_unix_ms: 1_000,
                     connections: vec![],
@@ -473,6 +508,7 @@ mod tests {
                 &key,
                 CacheInput {
                     engine: "SQLite".into(),
+                    engines: vec![],
                     query: "SELECT password = 'secret'".into(),
                     completed_unix_ms: 1,
                     connections: vec![],
@@ -493,6 +529,7 @@ mod tests {
                 &key2,
                 CacheInput {
                     engine: "SQLite".into(),
+                    engines: vec![],
                     query: long_query,
                     completed_unix_ms: 2,
                     connections: vec![],
@@ -516,6 +553,7 @@ mod tests {
                 &key,
                 CacheInput {
                     engine: "SQLite".into(),
+                    engines: vec![],
                     query: "SELECT 1".into(),
                     completed_unix_ms: 1,
                     connections: vec![],
@@ -532,6 +570,7 @@ mod tests {
                     &key,
                     CacheInput {
                         engine: "SQLite".into(),
+                        engines: vec![],
                         query: "SELECT 1".into(),
                         completed_unix_ms: 2,
                         connections: vec![],
@@ -557,6 +596,7 @@ mod tests {
                     &key,
                     CacheInput {
                         engine: "SQLite".into(),
+                        engines: vec![],
                         query: "SELECT 1".into(),
                         completed_unix_ms: 1,
                         connections: vec![],
@@ -582,6 +622,7 @@ mod tests {
                 &kept,
                 CacheInput {
                     engine: "SQLite".into(),
+                    engines: vec![],
                     query: "SELECT 1".into(),
                     completed_unix_ms: 1,
                     connections: vec![],
@@ -596,6 +637,7 @@ mod tests {
                 &orphan,
                 CacheInput {
                     engine: "SQLite".into(),
+                    engines: vec![],
                     query: "SELECT 2".into(),
                     completed_unix_ms: 2,
                     connections: vec![],
@@ -630,6 +672,7 @@ mod tests {
                 &key,
                 CacheInput {
                     engine: "SQLite".into(),
+                    engines: vec![],
                     query: "SELECT 1".into(),
                     completed_unix_ms: 1,
                     connections: vec![],
@@ -664,6 +707,7 @@ mod tests {
                 &key,
                 CacheInput {
                     engine: "SQLite".into(),
+                    engines: vec![],
                     query: "SELECT 1".into(),
                     completed_unix_ms: 1,
                     connections: vec![],
@@ -688,6 +732,7 @@ mod tests {
         sets[0].masked = vec![0];
         let input = CacheInput {
             engine: "SQLite".into(),
+            engines: vec![],
             query: "SELECT 1".into(),
             completed_unix_ms: 1,
             connections: vec![connection],
@@ -700,5 +745,49 @@ mod tests {
         let (meta, sets) = store.load(&key).unwrap().expect("loaded");
         assert_eq!(meta.connections, [connection]);
         assert_eq!(sets[0].masked, [0]);
+    }
+
+    #[test]
+    fn a_cached_result_remembers_every_engine_and_whether_its_query_is_whole() {
+        use sqlly_lang::sqlmodel::DatabaseType::{MongoDb, Postgres};
+        let dir = tempfile::tempdir().unwrap();
+        let store = ResultCache::new(dir.path().to_path_buf());
+        let cached = |engines: &[sqlly_lang::sqlmodel::DatabaseType], query: &str| {
+            let input = CacheInput {
+                engine: String::new(),
+                engines: engines
+                    .iter()
+                    .map(|db| db.display_name().to_string())
+                    .collect(),
+                query: query.into(),
+                completed_unix_ms: 1,
+                connections: vec![],
+            };
+            let key = uuid::Uuid::new_v4().to_string();
+            store
+                .store(&key, input, &sample_sets(), 10_000, 32 * 1024 * 1024)
+                .unwrap()
+                .expect("stored");
+            store.load(&key).unwrap().expect("loaded").0
+        };
+        let plain = "db.people.find()";
+        let quoted = "db.people.find({name: 'Ann'})";
+        let meta = cached(&[Postgres, MongoDb], plain);
+        assert_eq!(meta.ran_on(), [Postgres, MongoDb]);
+        assert_eq!(meta.statement().as_deref(), Some(plain));
+        assert_eq!(cached(&[Postgres, MongoDb], quoted).statement(), None);
+        assert!(cached(&[Postgres], quoted).statement().is_some());
+
+        // An entry of an earlier version has neither.
+        let mut old = serde_json::to_value(cached(&[Postgres], plain)).unwrap();
+        let entry = old.as_object_mut().unwrap();
+        entry.remove("engines").unwrap();
+        entry.remove("queryExact").unwrap();
+        for (engine, known) in [(Postgres, true), (MongoDb, false)] {
+            old["engine"] = engine.display_name().into();
+            let meta: CachedResultMeta = serde_json::from_value(old.clone()).unwrap();
+            assert_eq!(meta.ran_on(), [engine]);
+            assert_eq!(meta.statement().is_some(), known);
+        }
     }
 }

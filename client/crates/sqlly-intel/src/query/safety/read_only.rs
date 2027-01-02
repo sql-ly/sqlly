@@ -122,7 +122,7 @@ impl ReadOnlyViolation {
 /// ClickHouse has no transactions to wrap in, so it too runs the SQL as-is
 /// behind the SELECT-only parser gate.
 pub fn read_only_wrap_for(db: DatabaseType, sql: &str) -> String {
-    if db.is_http_warehouse() {
+    if db.is_http_warehouse() || db.is_document_store() {
         return sql.trim().to_string();
     }
     // The user's last statement is terminated first so the closing ROLLBACK
@@ -286,6 +286,26 @@ pub fn read_only_violation(db: DatabaseType, sql: &str) -> Option<ReadOnlyViolat
                 end: found.end,
             },
         });
+    }
+    if kind == ConnectionKind::DocStore {
+        let refused = |name: String, span| ReadOnlyViolation {
+            name,
+            reason: "it is not known to be a read (only read-only requests may run)",
+            span,
+        };
+        return match super::docstore::judge(db, sql) {
+            super::docstore::Judgement::Read => None,
+            super::docstore::Judgement::Write { line, name, span } => {
+                Some(refused(format!("line {line}: {name}"), span))
+            }
+            super::docstore::Judgement::Unjudged => Some(refused(
+                format!("a {} request", db.display_name()),
+                BlockedSpan {
+                    start: 0,
+                    end: sql.len(),
+                },
+            )),
+        };
     }
     if kind == ConnectionKind::Resp {
         // Redis commands are judged by name against the read-only allowlist.

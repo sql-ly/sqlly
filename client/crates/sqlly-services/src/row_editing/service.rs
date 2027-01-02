@@ -435,6 +435,7 @@ fn rowversion_column_of(columns: &[RowEditColumn]) -> Option<String> {
 
 impl DefaultRowEditingService {
     pub fn new(pool: crate::tds_pool::TdsPool) -> Self {
+        crate::vault::install();
         pool.spawn_reaper();
         let pg_pool = crate::tds_pool::PgPool::new();
         pg_pool.spawn_reaper();

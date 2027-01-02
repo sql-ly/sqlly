@@ -2242,6 +2242,7 @@ fn bare_results_view() -> ResultsView {
         masking_applied: Default::default(),
         revealed: Vec::new(),
         revealed_cells: Vec::new(),
+        unmask: Default::default(),
         mask_revision: 0,
         column_profiles: Vec::new(),
         column_profile_requested: Vec::new(),
@@ -2300,9 +2301,9 @@ fn bare_results_view() -> ResultsView {
         command_clock: None,
         collapsed_cards: vec![],
         source_db_type: None,
+        other_engines: Vec::new(),
         source_model: None,
         source_fabric: None,
-        several_engines: false,
         layout_scope: None,
         saved_filter_store_for_test: None,
         layout_store: Some(crate::column_layout::ColumnLayoutStore::default()),
@@ -8439,6 +8440,51 @@ fn reveal_cell_only_affects_that_cell(cx: &mut gpui::TestAppContext) {
 }
 
 #[gpui::test]
+fn unmasking_waits_for_a_reason_and_ends_again(cx: &mut gpui::TestAppContext) {
+    if !sqlly_services::audit_trail::is_on() {
+        return;
+    }
+    ensure_components_initialized(cx);
+    let (view, cx) = cx.add_window_view(|_window, cx| ResultsView::new(cx));
+    let cell = |row| Unmask::Cell { row, col: 1 };
+    view.update(cx, |view, cx| {
+        pin_default_masking(view);
+        view.handle_event(password_result_set(), cx);
+        view.handle_event(password_rows(), cx);
+        view.handle_event(QueryEvent::Completed { elapsed_ms: 1 }, cx);
+        view.request_unmask(0, cell(0), cx);
+        assert_eq!(grid_cell_text(view, cx, 0, 1), "••••abcd");
+        view.unmask_recorded(cx);
+        assert_eq!(grid_cell_text(view, cx, 0, 1), "xxxxabcd");
+        view.request_unmask(0, cell(1), cx);
+        view.unmask_recorded(cx);
+        view.end_unmask(1, cx);
+        assert_eq!(grid_cell_text(view, cx, 0, 1), "••••abcd");
+        assert_ne!(grid_cell_text(view, cx, 1, 1), "••••efgh");
+        view.end_unmask(2, cx);
+        assert_eq!(grid_cell_text(view, cx, 1, 1), "••••efgh");
+    });
+}
+
+#[gpui::test]
+fn without_the_audit_trail_a_masked_cell_shows_at_once(cx: &mut gpui::TestAppContext) {
+    if sqlly_services::audit_trail::is_on() {
+        return;
+    }
+    ensure_components_initialized(cx);
+    let (view, cx) = cx.add_window_view(|_window, cx| ResultsView::new(cx));
+    view.update(cx, |view, cx| {
+        pin_default_masking(view);
+        view.handle_event(password_result_set(), cx);
+        view.handle_event(password_rows(), cx);
+        view.handle_event(QueryEvent::Completed { elapsed_ms: 1 }, cx);
+        view.request_unmask(0, Unmask::Cell { row: 0, col: 1 }, cx);
+        assert_eq!(grid_cell_text(view, cx, 0, 1), "xxxxabcd");
+        assert_eq!(grid_cell_text(view, cx, 1, 1), "••••efgh");
+    });
+}
+
+#[gpui::test]
 fn copy_of_masked_cell_is_masked(cx: &mut gpui::TestAppContext) {
     ensure_components_initialized(cx);
     let (view, cx) = cx.add_window_view(|_window, cx| ResultsView::new(cx));
@@ -10484,23 +10530,24 @@ fn toolbar_export_reports_when_there_is_nothing_to_export(cx: &mut gpui::TestApp
 }
 
 #[gpui::test]
-fn save_chart_to_library_emits_the_live_layout_and_query_sql(cx: &mut gpui::TestAppContext) {
+fn pinning_hands_over_the_live_chart_the_rows_and_the_sql(cx: &mut gpui::TestAppContext) {
     ensure_components_initialized(cx);
     let (view, cx) = cx.add_window_view(|_window, cx| ResultsView::new(cx));
-    let events: std::rc::Rc<
-        std::cell::RefCell<Vec<(crate::result_chart::ResultChartSpec, String)>>,
-    > = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    type Asked = (Option<crate::result_chart::ResultChartSpec>, String, usize);
+    let events: std::rc::Rc<std::cell::RefCell<Vec<Asked>>> = Default::default();
     let seen = events.clone();
     cx.update(|_window, cx| {
         cx.subscribe(&view, move |_view, event: &ResultsViewEvent, _cx| {
-            if let ResultsViewEvent::SaveChartToLibraryRequested { spec, sql } = event {
-                seen.borrow_mut().push((spec.clone(), sql.clone()));
+            if let ResultsViewEvent::PinToBoardRequested(asked) = event {
+                assert_eq!(asked.columns.len(), 2);
+                seen.borrow_mut()
+                    .push((asked.chart.clone(), asked.sql.clone(), asked.rows.len()));
             }
         })
         .detach();
     });
-    // No result set yet: nothing to save, no event.
-    view.update(cx, |view, cx| view.request_save_chart_to_library(0, cx));
+    // No result set yet: nothing to pin, no event.
+    view.update(cx, |view, cx| view.request_pin_to_board(0, cx));
     assert!(events.borrow().is_empty());
 
     view.update(cx, |view, cx| {
@@ -10509,9 +10556,11 @@ fn save_chart_to_library_emits_the_live_layout_and_query_sql(cx: &mut gpui::Test
         view.handle_event(two_column_result_set(), cx);
         view.handle_event(rows_batch(0..5), cx);
         view.handle_event(QueryEvent::Completed { elapsed_ms: 1 }, cx);
+        // From the grid itself no chart is chosen yet.
+        view.request_pin_to_board(0, cx);
         view.open_result_chart_tab(0, cx);
     });
-    // Tweak the live chart the way the sidebar would (unsaved), then save.
+    // Tweak the live chart the way the sidebar would (unsaved), then pin.
     let grid = view.read_with(cx, |v, _cx| {
         v.grid_views[0].as_ref().expect("grid exists").clone()
     });
@@ -10529,12 +10578,15 @@ fn save_chart_to_library_emits_the_live_layout_and_query_sql(cx: &mut gpui::Test
     });
     view.update(cx, |view, cx| {
         assert!(view.chart_tab_in_front(0, cx), "chart tab is in front");
-        view.request_save_chart_to_library(0, cx);
+        view.request_pin_to_board(0, cx);
     });
     let recorded = events.borrow();
-    assert_eq!(recorded.len(), 1, "one save request expected");
-    let (spec, sql) = &recorded[0];
-    assert_eq!(sql, "SELECT id, name FROM t");
+    assert_eq!(recorded.len(), 2);
+    let sql = "SELECT id, name FROM t".to_string();
+    assert_eq!(recorded[0], (None, sql.clone(), 5));
+    let (spec, asked, rows) = &recorded[1];
+    assert_eq!((asked, *rows), (&sql, 5));
+    let spec = spec.as_ref().expect("the chart on screen");
     assert_eq!(spec.kind, sqlly_datatable::ChartKind::Donut);
     assert_eq!(spec.label_name.as_deref(), Some("name"));
     assert_eq!(spec.value_names, vec!["id".to_string()]);
@@ -14585,6 +14637,12 @@ fn revealing_a_cell_of_a_scrolled_result_reveals_that_cell(cx: &mut gpui::TestAp
         provider.on_action(action, &request, state, cx);
     });
     cx.run_until_parked();
+    // A result of no known connection asks for a reason first.
+    view.update(cx, |view, cx| {
+        let waits = sqlly_services::audit_trail::is_on();
+        assert_eq!(view.source_cell_is_hidden(0, 1_005, 1), waits);
+        view.unmask_recorded(cx);
+    });
     view.read_with(cx, |view, _| {
         assert!(!view.source_cell_is_hidden(0, 1_005, 1));
         assert!(view.source_cell_is_hidden(0, 5, 1));

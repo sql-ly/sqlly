@@ -186,7 +186,7 @@ fn verify_public_key_against(
             let fp = fingerprint_sha256(public_key);
             let decider = decider.ok_or_else(|| {
                 HostKeyError::PromptUnavailable(format!(
-                    "SSH host key for {host}:{port} is not trusted yet (SHA256:{fp}); \
+                    "SSH host key for {host}:{port} is not trusted yet ({fp}); \
                      open the connection once in the desktop app to review and trust it"
                 ))
             })?;

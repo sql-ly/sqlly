@@ -963,14 +963,6 @@ impl Platform for MacPlatform {
                                 .filter(|url| url.isFileURL())
                                 .and_then(|url| url.to_file_path())
                                 .map(|mut path| {
-                                    let Some(filename) = path.file_name() else {
-                                        return path;
-                                    };
-                                    let chunks = filename
-                                        .as_bytes()
-                                        .split(|&b| b == b'.')
-                                        .collect::<Vec<_>>();
-
                                     // https://github.com/zed-industries/zed/issues/16969
                                     // Workaround a bug in macOS Sequoia that adds an extra file-extension
                                     // sometimes. e.g. `a.sql` becomes `a.sql.s` or `a.txtx` becomes `a.txtx.txt`
@@ -978,9 +970,10 @@ impl Platform for MacPlatform {
                                     // This is conditional on OS version because I'd like to get rid of it, so that
                                     // you can manually create a file called `a.sql.s`. That said it seems better
                                     // to break that use-case than breaking `a.sql`.
-                                    if let &[_, second, third] = chunks.as_slice()
-                                        && second.starts_with(third)
-                                        && Self::os_version() >= Version::new(15, 0, 0)
+                                    if Self::os_version() >= Version::new(15, 0, 0)
+                                        && path.file_name().is_some_and(|name| {
+                                            crate::repeated_extension::has_repeated_extension(name.as_bytes())
+                                        })
                                     {
                                         path.set_extension("");
                                     }

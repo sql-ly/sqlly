@@ -385,7 +385,7 @@ impl rustls::client::danger::ServerCertVerifier for VerifyChainSkipName {
 /// Build the rustls client config for an encrypted mode. Roots are the
 /// bundled webpki set plus the profile's CA file when one is set; a client
 /// certificate/key pair enables mutual TLS.
-pub(crate) fn rustls_config(
+pub fn rustls_config(
     profile: &ConnectionProfile,
     mode: TlsMode,
 ) -> StudioResult<rustls::ClientConfig> {
@@ -574,6 +574,11 @@ pub fn config_from_profile(
 /// `trust_server_certificate`) the connection errors instead of silently
 /// downgrading to plaintext.
 pub async fn open_client(profile: &ConnectionProfile) -> StudioResult<PgClient> {
+    crate::ssh::open_before_secret(profile).await?;
+    sqlly_core::external_secret::open(profile, |ready| Box::pin(open_ready(ready))).await
+}
+
+async fn open_ready(profile: &ConnectionProfile) -> StudioResult<PgClient> {
     let client = connect(profile).await.map_err(|error| match error {
         ConnectError::Studio(error) => error,
         ConnectError::Driver(error) => {

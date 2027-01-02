@@ -12,6 +12,7 @@
 //! [`commands`] (Spec §1: the UI never mutates canonical state); the camera,
 //! selection, minimap visibility, and filters are local `PersonalView` state.
 
+mod marks;
 mod paint;
 
 use std::cell::Cell;
@@ -53,6 +54,7 @@ use sqlly_diagram_scene::{
 };
 use uuid::Uuid;
 
+pub use crate::canvas::marks::{CanvasMarks, EntityMark, MarkKind};
 use crate::canvas::paint::{MinimapSnapshot, ShapedLineCache, paint_draw_list, paint_minimap};
 use crate::panels::{InspectorTarget, StagedSubmission, commands, fmt};
 
@@ -181,6 +183,8 @@ pub struct DiagramCanvas {
     /// Active right-click context menu and its window anchor position.
     context_menu: Option<(gpui::Entity<PopupMenu>, Point<Pixels>)>,
     context_menu_dismiss: Option<Subscription>,
+    /// What the last comparison with the database found, drawn over the cards.
+    marks: Option<Arc<CanvasMarks>>,
 }
 
 impl EventEmitter<CanvasEvent> for DiagramCanvas {}
@@ -232,6 +236,7 @@ impl DiagramCanvas {
             copied_entities: Vec::new(),
             context_menu: None,
             context_menu_dismiss: None,
+            marks: None,
         }
     }
 
@@ -914,9 +919,19 @@ impl DiagramCanvas {
                 }
             }
             CanvasAction::ConnectPorts { source, target } => {
-                let (kind, column_pairs) = match (source.column, target.column) {
-                    (Some(s), Some(t)) => (RelationshipKind::ForeignKey, vec![(s, t)]),
-                    _ => (RelationshipKind::Logical, Vec::new()),
+                // The line starts at the table that holds the foreign key, so
+                // its end is the one parent row.
+                let (kind, column_pairs, cardinality) = match (source.column, target.column) {
+                    (Some(s), Some(t)) => (
+                        RelationshipKind::ForeignKey,
+                        vec![(s, t)],
+                        Cardinality::ManyToOne,
+                    ),
+                    _ => (
+                        RelationshipKind::Logical,
+                        Vec::new(),
+                        Cardinality::OneToMany,
+                    ),
                 };
                 let relationship = Relationship {
                     id: RelationshipId::new(Uuid::new_v4()),
@@ -924,7 +939,7 @@ impl DiagramCanvas {
                     target_entity: target.entity,
                     column_pairs,
                     kind,
-                    cardinality: Cardinality::OneToMany,
+                    cardinality,
                     on_delete: None,
                     on_update: None,
                     provenance: Provenance::UserCreated,
@@ -2116,6 +2131,7 @@ impl Render for DiagramCanvas {
         let bounds_entity = cx.entity();
         let paint_entity = cx.entity();
         let text_cache = Arc::clone(&self.text_cache);
+        let marks = self.marks.clone();
         let surface = div().size_full().child(
             gpui::canvas(
                 move |bounds, _window, cx| {
@@ -2155,6 +2171,9 @@ impl Render for DiagramCanvas {
                     });
                     if let Ok(mut cache) = text_cache.lock() {
                         paint_draw_list(&paint_list, bounds, &mut cache, window, cx);
+                    }
+                    if let Some(marks) = &marks {
+                        marks::paint_marks(marks, &paint_list, bounds, window, cx);
                     }
                 },
             )
@@ -2210,6 +2229,10 @@ impl Render for DiagramCanvas {
 
         if show_minimap && !canvas_empty {
             root = root.child(self.render_minimap(opt_gen, sel_hash, flt_hash, cx));
+        }
+
+        if let Some(marks) = self.marks.clone() {
+            root = root.child(self.render_marks_legend(&marks, cx));
         }
 
         let fit_label = sqlly_i18n::text("diagram_studio.canvas.fit_to_content");

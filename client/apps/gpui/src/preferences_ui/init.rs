@@ -892,14 +892,6 @@ impl PreferencesWindow {
                 cx,
                 move |this: &mut Self, event: &InputEvent, _window, cx| {
                     if let InputEvent::Change = event {
-                        // Programmatic re-seeds echo a Change too; consume the
-                        // reserved echoes instead of re-running `apply`.
-                        if let Some(n) = this.suppressed_input_changes.get_mut(id)
-                            && *n > 0
-                        {
-                            *n -= 1;
-                            return;
-                        }
                         let text = this
                             .inputs
                             .get(id)
@@ -939,12 +931,6 @@ impl PreferencesWindow {
                 cx,
                 move |this: &mut Self, event: &InputEvent, _window, cx| {
                     if let InputEvent::Change = event {
-                        if let Some(n) = this.suppressed_input_changes.get_mut(id)
-                            && *n > 0
-                        {
-                            *n -= 1;
-                            return;
-                        }
                         let text = this
                             .inputs
                             .get(id)
@@ -1051,7 +1037,6 @@ impl PreferencesWindow {
             override_kind: ResultKind::Date,
             masking_new_scope: sqlly_core::RuleScope::ColumnName,
             inputs,
-            suppressed_input_changes: std::collections::HashMap::new(),
             ddl_popup_x_slider,
             ddl_popup_y_slider,
             _subscriptions: subscriptions,

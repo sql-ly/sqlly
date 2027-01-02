@@ -156,6 +156,13 @@ pub fn engine_label(database_type: DatabaseType) -> &'static str {
         DatabaseType::BigQuery => return "BigQuery",
         DatabaseType::Databricks => return "Databricks",
         DatabaseType::Redshift => return "Redshift",
+        DatabaseType::MongoDb => return "MongoDB",
+        DatabaseType::DynamoDb => return "DynamoDB",
+        DatabaseType::Firestore => return "Firestore",
+        DatabaseType::CosmosDb => return "Cosmos DB",
+        DatabaseType::Cassandra => return "Cassandra",
+        DatabaseType::Qdrant => return "Qdrant",
+        DatabaseType::Pinecone => return "Pinecone",
         _ => {}
     }
     // Redis borrows a parser family only for highlighting; its badge says

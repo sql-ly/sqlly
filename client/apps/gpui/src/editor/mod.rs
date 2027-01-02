@@ -182,6 +182,7 @@ pub(crate) mod kql;
 mod kql_symbols;
 mod markdown;
 mod markdown_syntax;
+pub(crate) mod migration_lint;
 pub(crate) mod oracle_lint;
 #[cfg(test)]
 pub(crate) mod perf_fixture;
@@ -193,6 +194,7 @@ mod render;
 mod shaping;
 mod sql_text;
 pub mod statements;
+pub(crate) mod style_lint;
 #[cfg(test)]
 mod tests;
 mod text;
@@ -210,6 +212,7 @@ pub(crate) use markdown_syntax::{
 // only `EditorElement`'s own machinery uses them today.
 #[allow(unused_imports)]
 pub use element::{EditorPrepaintState, PaintLine};
+pub use style_lint::StyleContext;
 pub use types::{DiagnosticFix, DiagnosticSeverity, DiagnosticSource, ValidationDiagnostic};
 
 use bars::*;
@@ -570,6 +573,8 @@ pub struct SqlEditor {
     /// analyzers then read a same-length plain-SQL view of the Jinja, and
     /// `ref('…')` / `source('…')` arguments complete from the project.
     dbt: Option<std::sync::Arc<crate::dbt_support::DbtEditorContext>>,
+    /// The team style file that applies to the open file, if there is one.
+    style: Option<std::sync::Arc<StyleContext>>,
     /// SQLCMD mode: `:setvar` lines and `$(Name)` are client commands, so the
     /// analysers read a same-length masked copy instead of the text.
     sqlcmd_mode: bool,
@@ -683,6 +688,11 @@ pub struct ResultSource {
 
 pub enum SqlEditorEvent {
     Change,
+    /// Rename the table or column at `offset` in every place that uses it.
+    #[cfg(not(target_arch = "wasm32"))]
+    RenameEverywhere {
+        offset: usize,
+    },
     /// Redis completion needs a lookup it cannot run itself (the keys behind
     /// a typed prefix, a stream's consumer groups); the app runs it and
     /// pushes the answer back into the completion context.
@@ -841,6 +851,10 @@ type GraphLintInput = (
     usize,
 );
 
+/// Whether only the Oracle, Fabric and team style checks are wanted, and the
+/// style check to run.
+type StyleLintInput = (bool, Option<style_lint::StyleWork>);
+
 type FabricLintTarget = Option<std::sync::Arc<crate::app::FabricConnection>>;
 
 /// What the debounced lint pass computes for a buffer: SQL INSERT hints and
@@ -855,9 +869,8 @@ enum LintWork {
             std::sync::Arc<sqlly_lang::sqlmodel::ModelSnapshot>,
             bool,
             GraphLintInput,
+            StyleLintInput,
             FabricLintTarget,
-            // Only the Oracle or Fabric checks are wanted.
-            bool,
         ),
     ),
     Redis(RedisLintWork),
@@ -879,6 +892,12 @@ enum Lints {
     Sql(
         Vec<ValidationDiagnostic>,
         Vec<sqlly_intel::oracle::lint::OracleLintDiagnostic>,
+        // The team style's findings, worded there too.
+        Option<(
+            std::sync::Arc<StyleContext>,
+            Box<sqlly_intel::style_rules::LintReport>,
+        )>,
+        migration_lint::Findings,
         Vec<sqlly_intel::fabric_tsql::FabricTsqlDiagnostic>,
     ),
     Redis(
@@ -1004,6 +1023,7 @@ impl SqlEditor {
             editor_prefs,
             ddl_nav_prefs: DdlNavigationPreferences::default(),
             dbt: None,
+            style: None,
             sqlcmd_mode: false,
             database_type: sqlly_lang::sqlmodel::DatabaseType::SqlServer,
             database_type_known: false,
@@ -1156,6 +1176,7 @@ impl SqlEditor {
                 };
                 view.ddl_nav_prefs = src.ddl_nav_prefs.clone();
                 view.dbt = src.dbt.clone();
+                view.style = src.style.clone();
                 view.font = src.font.clone();
                 view.font_size = src.font_size;
                 view.line_height = src.line_height;
@@ -1779,6 +1800,37 @@ impl SqlEditor {
         self.forward_to_shared_view(cx, move |view, cx| view.set_dbt_context(context, cx));
     }
 
+    /// Attach (or clear) the team style and check the buffer against it.
+    pub fn set_style_context(
+        &mut self,
+        context: Option<std::sync::Arc<StyleContext>>,
+        cx: &mut Context<Self>,
+    ) {
+        self.style = context.clone();
+        self.schedule_insert_hints(cx);
+        self.forward_to_shared_view(cx, move |view, cx| view.set_style_context(context, cx));
+    }
+
+    pub fn style_context(&self) -> Option<&std::sync::Arc<StyleContext>> {
+        self.style.as_ref()
+    }
+
+    /// The settings saving this buffer formats it with, or `None` when it is
+    /// saved as written.
+    pub fn formatting_for_save(&self) -> Option<sqlly_lang::sqlformat::SqlFormattingPreferences> {
+        let personal = crate::preferences::load_sql_formatting_preferences();
+        let on = self
+            .style
+            .as_ref()
+            .and_then(|style| style.format_on_save())
+            .unwrap_or(personal.format_on_save);
+        on.then(|| match &self.style {
+            Some(_) => self.sql_formatting_preferences(),
+            None => personal,
+        })
+        .filter(|prefs| !sqlly_intel::style_rules::format_ignored(&self.content, prefs.dialect))
+    }
+
     pub fn dbt_context(&self) -> Option<&std::sync::Arc<crate::dbt_support::DbtEditorContext>> {
         self.dbt.as_ref()
     }
@@ -1896,12 +1948,25 @@ impl SqlEditor {
     /// tab and leaves `add` and `bit` in the typed case.
     fn sql_formatting_preferences(&self) -> sqlly_lang::sqlformat::SqlFormattingPreferences {
         use sqlly_lang::sqlformat::SqlDialect;
-        use sqlly_lang::sqlmodel::{DatabaseType, Dialect};
         let mut prefs = crate::preferences::load_sql_formatting_preferences();
-        if prefs.dialect != SqlDialect::AutoDetect || !self.database_type_known {
-            return prefs;
+        if let Some(team) = self.style.as_ref().and_then(|s| s.formatting(&prefs)) {
+            prefs = team;
         }
-        prefs.dialect = match (self.database_type, self.database_type.family()) {
+        if prefs.dialect == SqlDialect::AutoDetect {
+            prefs.dialect = self.connection_dialect();
+        }
+        prefs
+    }
+
+    /// The tab's connection as a formatter dialect; Auto Detect when there is
+    /// none, or for an engine that has no dialect of its own.
+    fn connection_dialect(&self) -> sqlly_lang::sqlformat::SqlDialect {
+        use sqlly_lang::sqlformat::SqlDialect;
+        use sqlly_lang::sqlmodel::{DatabaseType, Dialect};
+        if !self.database_type_known {
+            return SqlDialect::AutoDetect;
+        }
+        match (self.database_type, self.database_type.family()) {
             // Engines that only borrow a family's grammar keep sniffing.
             (DatabaseType::Access | DatabaseType::DuckDb | DatabaseType::Spanner, _) => {
                 SqlDialect::AutoDetect
@@ -1917,8 +1982,7 @@ impl SqlEditor {
             (_, Dialect::MySql) => SqlDialect::Mysql,
             (_, Dialect::Sqlite) => SqlDialect::Sqlite,
             _ => SqlDialect::AutoDetect,
-        };
-        prefs
+        }
     }
 
     /// Number of runnable statements in the buffer (dialect-aware).
@@ -2505,6 +2569,9 @@ impl SqlEditor {
 
     /// The hover card for the text at `offset`, for this editor's language.
     fn hover_at(&self, offset: usize) -> Option<(HoverInfo, (usize, usize))> {
+        if self.database_type.is_document_store() {
+            return None;
+        }
         if self.database_type.is_command_engine() {
             // Redis tabs hold commands: the card is the command's docs and
             // safety badges, not a schema object.
@@ -2581,6 +2648,7 @@ impl SqlEditor {
         self.reapply_caret_lints(cx);
         if !self.editor_prefs.show_signature_help
             || self.is_markdown()
+            || self.database_type.is_document_store()
             || self.completions_suppressed
         {
             if self.signature_help.is_some() {
@@ -2742,7 +2810,7 @@ impl SqlEditor {
         manual: bool,
         cx: &mut Context<Self>,
     ) {
-        if self.completions_suppressed {
+        if self.completions_suppressed || self.database_type.is_document_store() {
             return;
         }
         if self.database_type.is_command_engine() {
@@ -3190,6 +3258,7 @@ impl SqlEditor {
         insert: String,
     ) -> String {
         if self.database_type.is_command_engine()
+            || self.database_type.is_document_store()
             || self.database_type.is_kql()
             || self.database_type.is_dax()
             || self.is_markdown()
@@ -3714,6 +3783,9 @@ impl SqlEditor {
                         editor.refresh_markdown_diagnostics(cx);
                         return None;
                     }
+                    if editor.database_type.is_document_store() {
+                        return None;
+                    }
                     if editor.database_type.is_kql() {
                         // The KQL lint is fast enough to run inline. The
                         // finding under the caret is held back, and caret
@@ -3747,6 +3819,8 @@ impl SqlEditor {
                         !insert_hints::may_contain_insert(&editor.content) && !graph_text;
                     if dialect_only
                         && editor.database_type != sqlly_lang::sqlmodel::DatabaseType::Oracle
+                        && editor.style.is_none()
+                        && !migration_lint::applies(&editor.content, editor.database_type)
                         && !fabric_lint::wants_fabric_lint(
                             &editor.content,
                             editor.database_type,
@@ -3775,8 +3849,15 @@ impl SqlEditor {
                             editor.graph_context.clone(),
                             editor.cursor,
                         ),
+                        (
+                            dialect_only,
+                            editor.style.clone().map(|context| style_lint::StyleWork {
+                                content: editor.content.clone(),
+                                context,
+                                dialect: editor.connection_dialect(),
+                            }),
+                        ),
                         editor.fabric.clone(),
-                        dialect_only,
                     )))
                 })
                 .ok()
@@ -3794,13 +3875,18 @@ impl SqlEditor {
                         snapshot,
                         hints_enabled,
                         (database_type, graph_context, caret),
+                        (dialect_only, style),
                         fabric,
-                        dialect_only,
                     ) = work;
-                    let (hints, lints, oracle, fabric) = async_cx
+                    let (hints, lints, oracle, style, migration, fabric) = async_cx
                         .background_executor()
                         .spawn(async move {
                             let oracle = oracle_lint::oracle_findings(&content, database_type);
+                            let migration = migration_lint::findings(&content, database_type);
+                            let style = style.map(|work| {
+                                let found = work.run();
+                                (work.context, found)
+                            });
                             let fabric = fabric_lint::fabric_findings(
                                 &content,
                                 database_type,
@@ -3808,7 +3894,7 @@ impl SqlEditor {
                                 &catalog,
                             );
                             if dialect_only {
-                                return (Vec::new(), Vec::new(), oracle, fabric);
+                                return (Vec::new(), Vec::new(), oracle, style, migration, fabric);
                             }
                             // Graph grammar errors and pattern lint.
                             let graph_lints = crate::graph::editor_intel::diagnostics(
@@ -3843,10 +3929,22 @@ impl SqlEditor {
                                 !sqlserver_lints.iter().any(|s| diagnostics_overlap(d, s))
                             }));
                             lints.extend(sqlserver_lints);
-                            (hints, lints, oracle, fabric)
+                            (hints, lints, oracle, style, migration, fabric)
                         })
                         .await;
-                    ((hints, Lints::Sql(lints, oracle, fabric)), revision)
+                    (
+                        (
+                            hints,
+                            Lints::Sql(
+                                lints,
+                                oracle,
+                                style.map(|(context, found)| (context, Box::new(found))),
+                                migration,
+                                fabric,
+                            ),
+                        ),
+                        revision,
+                    )
                 }
                 LintWork::Redis(work) => {
                     async_cx
@@ -3896,13 +3994,33 @@ impl SqlEditor {
                     editor.insert_hints = std::rc::Rc::new(hints);
                     editor.insert_hints_version = editor.insert_hints_version.wrapping_add(1);
                     match lints {
-                        Lints::Sql(mut lints, oracle, fabric) => {
+                        Lints::Sql(mut lints, oracle, style, migration, fabric) => {
                             lints.extend(fabric_lint::fabric_lint_diagnostics(fabric));
                             // The same revision, so the offsets fit.
                             lints.extend(oracle_lint::oracle_lint_diagnostics(
                                 &editor.content,
                                 oracle,
                             ));
+                            lints.extend(migration_lint::diagnostics(migration));
+                            if let Some((context, found)) = style {
+                                let style = style_lint::style_diagnostics(
+                                    &editor.content,
+                                    &context,
+                                    *found,
+                                );
+                                // One problem gets one mark, the editor's own.
+                                // A note on the whole file names no rule and stays.
+                                let own = lints.len();
+                                for diag in style {
+                                    if diag.identifier.is_none()
+                                        || !lints[..own]
+                                            .iter()
+                                            .any(|l| diagnostics_overlap(l, &diag))
+                                    {
+                                        lints.push(diag);
+                                    }
+                                }
+                            }
                             editor.insert_hints_revision = Some(revision);
                             editor.apply_lint_diagnostics(lints, cx);
                         }
@@ -3931,6 +4049,15 @@ impl SqlEditor {
             Some(DiagnosticFix::KqlEdits { edits, .. }) => {
                 crate::kql_productivity::apply_edits(&self.content, edits)
             }
+            Some(DiagnosticFix::Style { rule, .. }) => self.style.as_ref().and_then(|style| {
+                style_lint::style_fix_at(
+                    &self.content,
+                    style,
+                    self.connection_dialect(),
+                    *rule,
+                    diag.start_byte,
+                )
+            }),
             None => None,
         };
         self.hovered_diagnostic = None;
@@ -4003,6 +4130,10 @@ impl SqlEditor {
             &self.content,
             oracle_lint::oracle_findings(&self.content, self.database_type),
         ));
+        lints.extend(migration_lint::diagnostics(migration_lint::findings(
+            &self.content,
+            self.database_type,
+        )));
         self.apply_lint_diagnostics(lints, cx);
     }
 
@@ -5260,6 +5391,11 @@ impl SqlEditor {
         } else if database_type.is_command_engine() {
             // One command per line.
             crate::mutation_review::command_line_spans(content)
+                .into_iter()
+                .map(|(start, end)| statements::StatementSpan { start, end })
+                .collect()
+        } else if database_type.is_document_store() {
+            sqlly_lang::docstore::statement_spans(database_type, content)
                 .into_iter()
                 .map(|(start, end)| statements::StatementSpan { start, end })
                 .collect()
@@ -7278,6 +7414,7 @@ impl SqlEditor {
         // Document still uses `FormatLimits::DEFAULT`).
         if self.completions_suppressed
             || self.database_type.is_command_engine()
+            || self.database_type.is_document_store()
             || self.database_type.is_kql()
             || self.database_type.is_dax()
             || self.is_markdown()
@@ -8317,6 +8454,7 @@ impl SqlEditor {
         let has_selection = self.has_selection();
         let has_text = !self.content.is_empty();
         let sql_engine = !self.database_type.is_command_engine()
+            && !self.database_type.is_document_store()
             && !self.database_type.is_kql()
             && !self.database_type.is_dax()
             && !self.is_markdown();
@@ -8346,7 +8484,8 @@ impl SqlEditor {
         } else {
             ("Cut Line", "Copy Line")
         };
-        vec![
+        #[cfg_attr(target_arch = "wasm32", allow(unused_mut))]
+        let mut items = vec![
             act(
                 "Go to Definition",
                 sql_engine,
@@ -8475,7 +8614,17 @@ impl SqlEditor {
                     }),
                 ],
             },
-        ]
+        ];
+        #[cfg(not(target_arch = "wasm32"))]
+        if crate::workbench::Surface::Refactor.is_released() {
+            items.insert(
+                1,
+                cmd("Rename Everywhere…", sql_engine, |e, _w, cx| {
+                    cx.emit(SqlEditorEvent::RenameEverywhere { offset: e.cursor });
+                }),
+            );
+        }
+        items
     }
 
     fn handle_trigger_completions(
@@ -8622,6 +8771,7 @@ impl SqlEditor {
     /// selected, the whole buffer otherwise — as one undoable edit.
     pub fn minify_sql_buffer(&mut self, cx: &mut Context<Self>) {
         if self.database_type.is_command_engine()
+            || self.database_type.is_document_store()
             || self.database_type.is_kql()
             || self.database_type.is_dax()
             || self.is_markdown()
@@ -8663,6 +8813,7 @@ impl SqlEditor {
     /// re-flow.
     fn format_as_you_go(&mut self, cx: &mut Context<Self>) -> bool {
         if self.database_type.is_command_engine()
+            || self.database_type.is_document_store()
             || self.database_type.is_kql()
             || self.database_type.is_dax()
             || self.is_markdown()
@@ -8779,7 +8930,10 @@ impl SqlEditor {
             return None;
         }
         // The SQL formatter would mangle Redis command lines and Markdown.
-        if self.database_type.is_command_engine() || self.is_markdown() {
+        if self.database_type.is_command_engine()
+            || self.database_type.is_document_store()
+            || self.is_markdown()
+        {
             return None;
         }
         self.clear_extra_cursors();

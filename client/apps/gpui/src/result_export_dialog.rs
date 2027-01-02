@@ -563,7 +563,10 @@ impl ResultExportDialog {
             };
             let outcome = cx
                 .background_executor()
-                .spawn(async move { job.write_to_path_deferred(&path, false) })
+                .spawn(async move {
+                    job.write_to_path_deferred(&path, false)?;
+                    crate::app::production_rules::record_saved(&path)
+                })
                 .await;
             let _ = results.update(cx, |view, cx| match (outcome, left_out) {
                 (Err(message), _) => {

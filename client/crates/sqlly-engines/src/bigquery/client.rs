@@ -356,6 +356,8 @@ pub async fn open_client_with(
             .with_arg("expected", DEFAULT_HOST),
         ));
     }
+    let ready = sqlly_core::external_secret::ready(profile).await?;
+    let profile = ready.as_ref();
     let http = http_client(profile)?;
     let base_url = format!("https://{}/bigquery/v2/", host.to_ascii_lowercase());
     build_client(profile, http, base_url, source, false)

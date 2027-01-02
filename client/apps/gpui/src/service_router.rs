@@ -12,6 +12,9 @@
 //!   engine-backed call fails with [`RELAY_SESSION_NOT_OPEN_MESSAGE`] — never
 //!   to a silent direct-TCP attempt, which is unreachable by definition for a
 //!   relay-routed profile.
+//! * A proxied profile ([`ConnectionProvenance::Proxied`]) resolves to the
+//!   session it came from: a team server's, installed under its id, or else
+//!   the browser build's one proxy.
 //!
 //! The session map is shared (`Arc`) so dialogs the app spawns (the connection
 //! editor's Test Connection / database probe) resolve against the app's LIVE
@@ -39,6 +42,11 @@ pub use crate::remote_session::relay_session_not_open_message;
 /// The relay device and the pair. The hint is only advice.
 type RelayWay = (String, String);
 
+/// The way a session was opened for, none for a team server's, and its
+/// services.
+#[cfg(not(target_arch = "wasm32"))]
+type RemoteSession = (Option<RelayWay>, Services);
+
 pub(crate) fn relay_way(profile: &ConnectionProfile) -> Option<RelayWay> {
     match &profile.route {
         ConnectionRoute::Direct => None,
@@ -55,13 +63,13 @@ pub struct ServiceRouter {
     /// The in-process services every Direct profile (and all client-side
     /// ports) use.
     in_process: Services,
-    /// Remote-backed `Services` for established Via-Relay sessions, keyed by
-    /// connection id. Each serves only the relay device and pair it was
-    /// opened with, which an edit of the connection can change. Shared with
-    /// spawned dialogs so resolution is live.
+    /// Remote-backed `Services` for established Via-Relay and team server
+    /// sessions, keyed by connection id. Each serves only the relay device and
+    /// pair it was opened with, which an edit of the connection can change.
+    /// Shared with spawned dialogs so resolution is live.
     /// Native only — the browser build has no relay client.
     #[cfg(not(target_arch = "wasm32"))]
-    remote_sessions: Arc<StdMutex<HashMap<ConnectionId, (RelayWay, Services)>>>,
+    remote_sessions: Arc<StdMutex<HashMap<ConnectionId, RemoteSession>>>,
     /// The one relay-proxy session's services (browser build): every profile
     /// the proxy handed over ([`ConnectionProvenance::Proxied`]) runs through
     /// it. Shared with spawned dialogs like the relay map.
@@ -85,6 +93,10 @@ impl ServiceRouter {
         // that can open it is the proxy session it came from, so it never
         // falls through to the in-process services.
         if profile.provenance == ConnectionProvenance::Proxied {
+            #[cfg(not(target_arch = "wasm32"))]
+            if let Some(session) = self.session(profile) {
+                return session;
+            }
             return self
                 .proxy
                 .lock()
@@ -119,7 +131,7 @@ impl ServiceRouter {
     /// The session of `profile`, if it was opened for the way it takes now.
     #[cfg(not(target_arch = "wasm32"))]
     fn session(&self, profile: &ConnectionProfile) -> Option<Services> {
-        let way = relay_way(profile)?;
+        let way = relay_way(profile);
         let sessions = self
             .remote_sessions
             .lock()
@@ -128,13 +140,14 @@ impl ServiceRouter {
         (*opened_for == way).then(|| services.clone())
     }
 
-    /// Install the remote-backed [`Services`] for an established Via-Relay
-    /// session. It replaces an earlier one of the same connection.
+    /// Install the remote-backed [`Services`] for an established Via-Relay or
+    /// team server session. It replaces an earlier one of the same connection.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn install(&self, profile: &ConnectionProfile, services: Services) {
-        let Some(way) = relay_way(profile) else {
+        let way = relay_way(profile);
+        if way.is_none() && profile.provenance != ConnectionProvenance::Proxied {
             return;
-        };
+        }
         self.remote_sessions
             .lock()
             .expect("remote session map poisoned")
@@ -234,6 +247,26 @@ mod tests {
 
         router.clear_proxy();
         assert!(!same_services(&router.services_for(&proxied), &in_process));
+    }
+
+    /// Two team servers at once: each connection keeps to its own session,
+    /// and to none at all once that is over.
+    #[test]
+    fn a_team_servers_connection_runs_through_its_own_session() {
+        let in_process = Services::new();
+        let router = ServiceRouter::new(in_process.clone());
+        let mut one = profile(ConnectionRoute::Direct);
+        one.provenance = ConnectionProvenance::Proxied;
+        let mut other = one.clone();
+        other.id = ConnectionId::new();
+        let session = Services::new();
+        router.install(&one, session.clone());
+        assert!(same_services(&router.services_for(&one), &session));
+        let unopened = router.services_for(&other);
+        assert!(!same_services(&unopened, &session));
+        assert!(!same_services(&unopened, &in_process));
+        router.remove(&one.id);
+        assert!(!same_services(&router.services_for(&one), &in_process));
     }
 
     #[test]

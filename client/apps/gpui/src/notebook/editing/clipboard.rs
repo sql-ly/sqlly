@@ -40,9 +40,8 @@ pub fn fragment_from_clipboard(
     if let Some(fragment) = Fragment::from_json(&text) {
         return Some(fragment);
     }
-    let family = db.family();
     let split = move |sql: &str| -> Vec<String> {
-        crate::editor::statements::statement_spans_for(sql, family)
+        crate::docstore_review::statement_spans(db, sql)
             .into_iter()
             .map(|span| sql[span.start..span.end].to_string())
             .collect()

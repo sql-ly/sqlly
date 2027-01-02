@@ -18,6 +18,7 @@ mod bypass_tests;
 mod classify;
 pub mod databricks;
 pub mod dax;
+pub mod docstore;
 pub mod kusto;
 mod outside;
 mod plain_write;

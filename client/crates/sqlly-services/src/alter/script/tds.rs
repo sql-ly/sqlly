@@ -74,8 +74,11 @@ pub fn render(
     }
     for c in collect_changes(set, is_replace_pk) {
         if let Change::ReplacePrimaryKey {
-            constraint_name, ..
+            from,
+            constraint_name,
+            ..
         } = c
+            && !from.is_empty()
         {
             let pk_name = constraint_name
                 .clone()

@@ -80,7 +80,7 @@ fn followed_key_is_not_in_a_question_about_its_error(cx: &mut TestAppContext) {
                         true,
                         false,
                     ),
-                    source: RunSource::default(),
+                    source: RunSource::on_engine_for_test(DatabaseType::Postgres),
                 });
                 app.handle_explain_last_error(cx);
             })

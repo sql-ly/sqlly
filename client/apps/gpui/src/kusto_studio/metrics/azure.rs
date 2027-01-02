@@ -45,13 +45,7 @@ pub enum Problem {
 
 #[cfg(not(target_arch = "wasm32"))]
 pub fn transport() -> Result<ReqwestHttpTransport, Problem> {
-    let _ = rustls::crypto::ring::default_provider().install_default();
-    reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(30))
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .map(ReqwestHttpTransport::new)
-        .map_err(|e| Problem::Failed(e.to_string()))
+    ReqwestHttpTransport::without_redirects().map_err(|e| Problem::Failed(e.to_string()))
 }
 
 /// The browser build has no way to call Azure; its transport says so.

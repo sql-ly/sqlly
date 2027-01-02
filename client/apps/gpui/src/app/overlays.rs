@@ -26,6 +26,8 @@ pub(super) struct RenameDialogState {
     pub(super) input: Option<Entity<gpui_component::input::InputState>>,
     pub(super) value: String,
     pub(super) error: Option<String>,
+    /// The connection as it was when the prompt opened.
+    pub(super) made_for: Option<sqlly_core::ConnectionProfile>,
     pub(super) _subscription: Option<gpui::Subscription>,
 }
 
@@ -59,16 +61,9 @@ pub(super) enum PendingViewDesign {
 pub(super) struct OverlayHost {
     /// Result snapshot browser overlay, when open.
     pub(super) snapshot_browser: Option<Entity<crate::result_snapshots::SnapshotBrowser>>,
-    /// Saved Charts library panel, when open.
+    /// "Pin to board…", when open.
     #[cfg(not(target_arch = "wasm32"))]
-    pub(super) saved_charts_panel: Option<Entity<crate::saved_charts_panel::SavedChartsPanel>>,
-    /// "Save chart to library…" naming prompt, when open.
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(super) save_chart_dialog: Option<Entity<crate::saved_charts_panel::SaveChartDialog>>,
-    /// Chart Dashboard (inline card; cleared on pop-out, when the standalone
-    /// window owns the entity).
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(super) chart_dashboard: Option<Entity<crate::chart_dashboard::ChartDashboard>>,
+    pub(super) pin_dialog: Option<Entity<crate::board_pin::PinDialog>>,
     /// Connection health dashboard overlay, when open.
     pub(super) connection_health_dialog:
         Option<Entity<crate::connection_health::ConnectionHealthDashboard>>,
@@ -184,11 +179,13 @@ pub(super) struct OverlayHost {
     pub(super) template_explorer_dialog:
         Option<Entity<crate::template_explorer::TemplateExplorerDialog>>,
     /// A custom explorer action's parameter prompt, with the clicked
-    /// object's context and the template name the answer runs.
+    /// object's context, the template name the answer runs, and the connection
+    /// as it was then.
     pub(super) template_params_dialog: Option<(
         Entity<crate::template_explorer::TemplateParamsDialog>,
         ExplorerActionContext,
         String,
+        Option<sqlly_core::ConnectionProfile>,
     )>,
     pub(super) query_store_pane: Option<Entity<crate::query_store::QueryStorePane>>,
     pub(super) disk_usage_pane: Option<Entity<crate::database_disk_usage::DiskUsagePane>>,

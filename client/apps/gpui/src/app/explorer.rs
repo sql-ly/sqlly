@@ -567,28 +567,14 @@ impl AppView {
             cx.background_spawn(async move {
                 crate::tokio_handle()
                     .spawn(async move {
-                        let tables_res = services
-                            .metadata
-                            .list_tables(&profile, &database, None)
-                            .await
-                            .map_err(|e| e.to_string());
-                        let outcome = match tables_res {
-                            Ok(mut tables) => {
-                                let columns = services
-                                    .metadata
-                                    .list_all_columns(&profile, &database)
-                                    .await
-                                    .unwrap_or_default();
-                                let primary_keys = services
-                                    .metadata
-                                    .list_primary_keys(&profile, &database)
-                                    .await
-                                    .unwrap_or_default();
-                                let foreign_keys = services
-                                    .metadata
-                                    .list_foreign_keys(&profile, &database)
-                                    .await
-                                    .unwrap_or_default();
+                        let catalog =
+                            super::diagram_host::read_catalog(&services, &profile, &database).await;
+                        let outcome = match catalog {
+                            Ok(catalog) => {
+                                let mut tables = catalog.tables;
+                                let columns = catalog.columns;
+                                let primary_keys = catalog.primary_keys;
+                                let foreign_keys = catalog.foreign_keys;
                                 if !only.is_empty() {
                                     let mut wanted = only;
                                     if include_related {
@@ -1614,6 +1600,19 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let is_about_the_connection = matches!(
+            action,
+            ExplorerMenuAction::Connect
+                | ExplorerMenuAction::Disconnect
+                | ExplorerMenuAction::Refresh
+                | ExplorerMenuAction::EditConnection
+                | ExplorerMenuAction::DuplicateConnection
+                | ExplorerMenuAction::DeleteConnection
+                | ExplorerMenuAction::CopyName
+        );
+        if !is_about_the_connection && self.refuses_old_listing(context.server_id, cx) {
+            return;
+        }
         match &action {
             ExplorerMenuAction::Lance(lance_action) => {
                 #[cfg(not(target_arch = "wasm32"))]
@@ -2072,6 +2071,10 @@ impl AppView {
             }
             #[cfg(target_arch = "wasm32")]
             ExplorerMenuAction::ExtentXray => {}
+            #[cfg(not(target_arch = "wasm32"))]
+            ExplorerMenuAction::RenameEverywhere => {
+                self.rename_column_everywhere(&context, cx);
+            }
             ExplorerMenuAction::InsertKqlReference => {
                 self.insert_kql_reference(&context, false, cx);
             }
@@ -2303,6 +2306,20 @@ impl AppView {
             | ExplorerMenuAction::NewPinGroup
             | ExplorerMenuAction::RenamePinGroup
             | ExplorerMenuAction::DeletePinGroup => {}
+            ExplorerMenuAction::StoreBrowse => self.browse_store_container(&context, cx),
+            ExplorerMenuAction::StoreDocuments => {
+                let target = self.resolve_explorer_target(
+                    context.server_id.as_ref(),
+                    context.database.as_deref(),
+                    cx,
+                );
+                #[cfg(not(target_arch = "wasm32"))]
+                self.with_explorer_target_active(target, cx, |app, cx| {
+                    app.open_workbench(crate::workbench::Surface::Documents, cx);
+                });
+                #[cfg(target_arch = "wasm32")]
+                let _ = target;
+            }
             // Redis key browser. Open Value and Open in Query Tab never
             // reach here (the tree turns them into OpenRedisKey /
             // RunCommandInNewTab); the rest copy, prompt, or reload.
@@ -2355,6 +2372,26 @@ impl AppView {
                 #[cfg(not(target_arch = "wasm32"))]
                 self.with_explorer_target_active(target, cx, |app, cx| {
                     app.open_redis_cluster_topology(cx);
+                });
+                #[cfg(target_arch = "wasm32")]
+                let _ = target;
+            }
+            ExplorerMenuAction::RedisQueues => {
+                let target = self.resolve_explorer_target(
+                    context.server_id.as_ref(),
+                    context.database.as_deref(),
+                    cx,
+                );
+                // Never the active connection in place of a server that is gone.
+                if target.is_none() {
+                    return;
+                }
+                #[cfg(not(target_arch = "wasm32"))]
+                self.with_explorer_target_active(target, cx, |app, cx| {
+                    if let Some(profile) = app.active_profile.clone() {
+                        crate::workbench::queues::open_on(profile, cx);
+                    }
+                    app.open_workbench(crate::workbench::Surface::Queues, cx);
                 });
                 #[cfg(target_arch = "wasm32")]
                 let _ = target;
@@ -2643,7 +2680,13 @@ impl AppView {
                 let db = self.active_db_type();
                 let kind = crate::schema_tree::script_object_kind_public(&context.kind)
                     .unwrap_or(crate::table_actions::ScriptObjectKind::Table);
+                let made_for = self.resolve_explorer_target(
+                    context.server_id.as_ref(),
+                    context.database.as_deref(),
+                    cx,
+                );
                 self.overlays.rename_dialog = Some(overlays::RenameDialogState {
+                    made_for,
                     server_id: context.server_id,
                     database: context.database.clone(),
                     schema: context.schema.clone().unwrap_or_default(),
@@ -3744,10 +3787,13 @@ impl AppView {
         let id = *server_id?;
         // The sidebar's list is only as new as its last refresh; an older copy
         // would bring back masks and settings changed since.
-        let mut profile = ConnectionStore::global().get(id).or_else(|| {
+        let store = ConnectionStore::global();
+        let mut profile = store.get(id).or_else(|| {
             let listed = self.sidebar.read(cx).connections();
             listed.iter().find(|p| p.id.0 == id).cloned()
         })?;
+        // With the hops of its saved tunnel, to notice when that is edited.
+        profile = store.with_its_tunnel(profile);
         if let Some(db) = database.filter(|d| !d.is_empty()) {
             profile.database = Some(db.to_string());
         }
@@ -3912,6 +3958,22 @@ impl AppView {
         cx: &mut Context<Self>,
         then: impl FnOnce(&mut Self, &mut Context<Self>) + 'static,
     ) {
+        if let Some(target) = &target
+            && self.refuses_other_server(target, cx)
+        {
+            return;
+        }
+        let made_for = target.clone();
+        // A dialog's copy no longer names its saved tunnel. What connects here
+        // stays, so it goes by the name again.
+        let target = target.map(|mut target| {
+            if target.tunnel_profile.is_none()
+                && let Some(saved) = ConnectionStore::global().get(target.id.0)
+            {
+                target.tunnel_profile = saved.tunnel_profile;
+            }
+            target
+        });
         let left = target
             .as_ref()
             .and_then(|_| self.tabs.get(self.active_tab))
@@ -3923,7 +3985,10 @@ impl AppView {
                 )
             });
         let then = move |app: &mut Self, cx: &mut Context<Self>| {
-            then(app, cx);
+            // Connecting takes time, and the connection can change meanwhile.
+            if made_for.is_none_or(|target| !app.refuses_other_server(&target, cx)) {
+                then(app, cx);
+            }
             if let Some((id, pin, inert)) = left {
                 app.restore_left_tab_pin(&id, pin, inert);
             }

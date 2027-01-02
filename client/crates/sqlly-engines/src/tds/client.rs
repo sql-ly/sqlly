@@ -262,6 +262,11 @@ async fn set(client: &mut TdsClient, sql: &str) -> Result<(), tiberius::error::E
 }
 
 pub(crate) async fn connect(profile: &ConnectionProfile) -> StudioResult<TdsClient> {
+    crate::ssh::open_before_secret(profile).await?;
+    sqlly_core::external_secret::open(profile, |ready| Box::pin(connect_ready(ready))).await
+}
+
+async fn connect_ready(profile: &ConnectionProfile) -> StudioResult<TdsClient> {
     let dial = crate::ssh::TunnelManager::global().dial(profile).await?;
     connect_to(&dial, profile, ColdStart::Wait).await
 }
@@ -481,10 +486,15 @@ fn dial_address(host: &str, port: u16) -> String {
 /// falls back to those versions, so the raw rustls text ("peer is
 /// incompatible") would leave the user with nothing to act on.
 fn login_error(server: &str, err: tiberius::error::Error) -> StudioError {
+    // Fabric's own explanation first: there 18456 can also mean a wrong
+    // database name.
     if let Some(message) = server_error_code(&err)
         .and_then(|code| fabric_login_message(server, code, &err.to_string()))
     {
         return StudioError::ConnectionMessage(message);
+    }
+    if err.code().is_some_and(is_refused_login) {
+        return StudioError::Authentication(err.to_string());
     }
     if !is_legacy_tls_only(&err) {
         return StudioError::Connection(err.to_string());
@@ -500,6 +510,11 @@ fn login_error(server: &str, err: tiberius::error::Error) -> StudioError {
         )
         .with_arg("server", server),
     )
+}
+
+/// "Login failed for user": a wrong password, or a login that has ended.
+fn is_refused_login(code: u32) -> bool {
+    code == 18456
 }
 
 /// What a login error means on a Fabric SQL endpoint, added after the
@@ -953,6 +968,14 @@ mod tests {
             login_error("db", err),
             StudioError::ConnectionMessage(_)
         ));
+    }
+
+    #[test]
+    fn only_a_refused_login_reads_the_secret_again() {
+        assert!(is_refused_login(18456));
+        // Cannot open database, and the Azure firewall: the password was fine.
+        assert!(!is_refused_login(4060));
+        assert!(!is_refused_login(40615));
     }
 
     #[test]

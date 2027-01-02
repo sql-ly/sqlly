@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 #[cfg(not(target_arch = "wasm32"))]
 use std::time::Duration;
 
@@ -404,8 +405,14 @@ pub async fn execute_authorized_probe(
     bridge_policy: Option<&BridgeProbePolicy>,
     cancel: &CancelToken,
 ) -> Result<ProbeExecutionResult, ProbeError> {
-    let plan = adapter.plan_probe(snapshot, request, kind)?;
+    let (profile, plan) = fitted_to(profile, adapter.plan_probe(snapshot, request, kind)?);
+    let profile = profile.as_ref();
     validate_probe_safety(snapshot, &plan, approval, bridge_policy)?;
+    // A refusal by the connection's own settings is not an answer of the server.
+    sqlly_intel::query::safety::check_connection_policy_for(profile, &plan.statements.join(";\n"))
+        .map_err(|e| ProbeError::Unsupported {
+            reason: e.to_string(),
+        })?;
 
     let probe_id = Uuid::new_v4().to_string();
     let ephemeral_lane = format!("{PROBE_LANE_PREFIX}{probe_id}");
@@ -446,6 +453,37 @@ pub async fn execute_authorized_probe(
             plan,
         }
     })
+}
+
+/// Opens the transaction of a bounded read on PostgreSQL.
+pub(super) const READ_ONLY_TRANSACTION: &str = "BEGIN READ ONLY";
+
+/// Some connection settings wrap a text in a transaction or let only SELECT
+/// through. Both refuse a text with a transaction of its own, so there the read
+/// gets one from the connection, which is never less strict than it was.
+fn fitted_to(
+    profile: &ConnectionProfile,
+    mut plan: ProbePlan,
+) -> (Cow<'_, ConnectionProfile>, ProbePlan) {
+    let mut profile = Cow::Borrowed(profile);
+    let only_reads = profile.enforces_read_only() || profile.selects_only();
+    if plan.statements.first().map(String::as_str) != Some(READ_ONLY_TRANSACTION)
+        || !(only_reads || profile.auto_wrap_rollback)
+    {
+        return (profile, plan);
+    }
+    plan.statements.pop();
+    plan.cleanup_statements.clear();
+    if only_reads {
+        plan.statements.remove(0);
+        if !profile.enforces_read_only() {
+            profile.to_mut().enforce_read_only = true;
+        }
+    } else {
+        plan.statements[0] =
+            "SELECT pg_catalog.set_config('transaction_read_only', 'on', true)".to_string();
+    }
+    (profile, plan)
 }
 
 /// Lane prefix for probe sessions. It sits under `tds_pool::EPHEMERAL_LANE_PREFIX`, so every
@@ -519,6 +557,21 @@ async fn run_probe_statements(
     let mut observed_rows = 0usize;
     let mut scalar_bool: Option<bool> = None;
     let mut stream_err: Option<String> = None;
+    // Setting a session value with a SELECT returns a row of its own; only
+    // the last SELECT of a bounded read touches the table.
+    let first_counted = match plan.kind {
+        ProbeKind::BoundedRead => plan
+            .statements
+            .iter()
+            .filter(|sql| {
+                sql.trim_start()
+                    .get(..6)
+                    .is_some_and(|word| word.eq_ignore_ascii_case("select"))
+            })
+            .count()
+            .saturating_sub(1),
+        _ => 0,
+    };
 
     let collect_outcome = async {
         while let Some(ev) = handle.events.recv().await {
@@ -527,6 +580,7 @@ async fn run_probe_statements(
                 return Err(ProbeError::Cancelled);
             }
             match ev {
+                QueryEvent::Rows { index, .. } if index < first_counted => {}
                 QueryEvent::Rows { rows, .. } => {
                     for r in &rows {
                         if scalar_bool.is_none()
@@ -599,6 +653,11 @@ async fn run_probe_statements(
 
     if let Some(err_msg) = stream_err {
         let lower = err_msg.to_ascii_lowercase();
+        // The connection may not take on the role or a session setting, which
+        // says nothing about what the role may read.
+        if lower.contains("permission denied to set ") {
+            return Err(ProbeError::ExecutionFailed { detail: err_msg });
+        }
         let is_perm_denial = lower.contains("permission denied")
             || lower.contains("permission was denied")
             || lower.contains("command denied")

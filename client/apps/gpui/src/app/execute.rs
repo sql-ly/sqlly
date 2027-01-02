@@ -326,6 +326,8 @@ pub(super) struct BufferSqlInput<'a> {
     /// The tab's engine runs one command per line (Redis): "current
     /// statement" is the caret's line, never a SQL statement span.
     pub command_lines: bool,
+    /// The tab's engine, when its statements are not SQL either.
+    pub document_store: Option<sqlly_core::DatabaseType>,
     pub origin: &'a ExecuteOrigin,
     pub proc_mode_active: bool,
     pub selection_range: Option<Range<usize>>,
@@ -342,9 +344,28 @@ pub(super) struct BufferSqlInput<'a> {
 fn statement_span_for_input(input: &BufferSqlInput<'_>, offset: usize) -> (usize, usize) {
     if input.command_lines {
         crate::mutation_review::command_line_span_at(input.buffer_text, offset)
+    } else if let Some(db) = input.document_store {
+        document_statement_at(db, input.buffer_text, offset)
     } else {
         crate::mutation_review::statement_span_at_for(input.buffer_text, offset, input.dialect)
     }
+}
+
+/// The document-store statement at `offset`: the one it is in, else the one
+/// before it, else the first. Empty text has an empty one.
+fn document_statement_at(
+    db: sqlly_core::DatabaseType,
+    text: &str,
+    offset: usize,
+) -> (usize, usize) {
+    let spans = sqlly_lang::docstore::statement_spans(db, text);
+    spans
+        .iter()
+        .rev()
+        .find(|(start, _)| *start <= offset)
+        .or(spans.first())
+        .copied()
+        .unwrap_or((0, 0))
 }
 
 /// SSMS convention: selection wins, else current statement or whole buffer.
@@ -821,6 +842,9 @@ impl AppView {
             .detach();
         }
         if let Some(multi_run) = multi_run {
+            multi_run
+                .stop
+                .store(true, std::sync::atomic::Ordering::SeqCst);
             let task_ids = multi_run.task_ids;
             let services = multi_run.services;
             cx.background_spawn(async move {
@@ -936,6 +960,7 @@ impl AppView {
             });
             let input = BufferSqlInput {
                 command_lines: editor.database_type().is_command_engine(),
+                document_store: Some(editor.database_type()).filter(|db| db.is_document_store()),
                 origin,
                 proc_mode_active,
                 selection_range: editor.selection_range(),
@@ -1411,6 +1436,7 @@ impl AppView {
             && self.pending.run_statement_selection.is_none()
             && !editor_entity.read(cx).has_selection()
             && !editor_entity.read(cx).database_type().is_command_engine()
+            && !editor_entity.read(cx).database_type().is_document_store()
         {
             editor_entity.update(cx, |ed, cx| ed.format_sql_buffer_before_run(cx));
         }
@@ -1455,6 +1481,11 @@ impl AppView {
         if matches!(origin, ExecuteOrigin::AutoRefresh { .. })
             && self.refuse_paid_model_refresh(tab_idx, &profile, &user_sql, cx)
         {
+            return;
+        }
+        // A warehouse run is checked against the connection's spend caps.
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.hold_for_spend(tab_idx, &profile, &user_sql, region_start, &origin, cx) {
             return;
         }
         // A query billed by the gigabytes it scans is asked about first.
@@ -1595,6 +1626,7 @@ impl AppView {
                 return;
             }
             RunGateDecision::BlockProductionReadOnly { message } => {
+                self.note_refused_write(&profile, &user_sql, cx);
                 #[cfg(not(target_arch = "wasm32"))]
                 let message = if from_mcp {
                     self.mcp_write_not_sent(
@@ -2133,10 +2165,20 @@ impl AppView {
                 .get_mut(tab_idx)
                 .and_then(|t| t.active_query_id.take()),
         };
-        let caps = notebook_cell
-            .as_ref()
-            .map(|(nb, id)| nb.read(cx).run_caps(id))
-            .and_then(crate::notebook::local::caps::RowCapper::new);
+        let row_limit = super::production_rules::RowLimit::of(
+            &profile,
+            &history_sql,
+            self.tabs
+                .get(tab_idx)
+                .is_some_and(|t| t.transaction_mode == crate::tabs::TransactionMode::Manual),
+        );
+        let caps = row_limit.capper(
+            notebook_cell
+                .as_ref()
+                .map(|(nb, id)| nb.read(cx).run_caps(id)),
+        );
+        let statement = super::production_rules::Statement::new(&profile, &history_sql);
+        let started = statement.clone();
         let cap_services = self.services_for_profile(&profile);
 
         // A superseded run's producer would otherwise keep streaming from the
@@ -2179,6 +2221,12 @@ impl AppView {
         // in-process services exactly as before.
         let services = self.services_for_profile(&profile);
         let route_services = services.clone();
+        #[cfg(not(target_arch = "wasm32"))]
+        let spend_log = super::spend_gate::RunRecorder::new(
+            &profile,
+            self.tabs.get(tab_idx).map(|tab| tab.name.as_str()),
+            &run_sql,
+        );
         let history_engine = Some(profile.database_type);
         let history_server = profile.server.clone();
         let history_database = profile.database.clone();
@@ -2194,6 +2242,8 @@ impl AppView {
         let kql_engine = profile.database_type.is_kql() || profile.database_type.is_dax();
         let statement_count = if command_engine {
             crate::mutation_review::command_line_spans(&sql).len()
+        } else if profile.database_type.is_document_store() {
+            sqlly_lang::docstore::statement_spans(profile.database_type, &sql).len()
         } else if profile.database_type.is_dax() {
             sqlly_lang::dax::queries(&sql).len()
         } else if kql_engine {
@@ -2251,11 +2301,13 @@ impl AppView {
         cx.background_spawn(async move {
             crate::tokio_handle()
                 .spawn(async move {
-                    match services
-                        .queries
-                        .execute_for_grid(&profile, tab_lane.as_deref(), &sql, row_buffer)
-                        .await
-                    {
+                    let run = services.queries.execute_for_grid(
+                        &profile,
+                        tab_lane.as_deref(),
+                        &sql,
+                        row_buffer,
+                    );
+                    match started.run(run).await {
                         Ok(handle) => {
                             let _ = id_tx.send(handle.task_id.clone());
                             let mut events = handle.events;
@@ -2290,8 +2342,14 @@ impl AppView {
                         }
                         Err(e) => {
                             #[cfg(not(target_arch = "wasm32"))]
-                            let _ = failure_tx
-                                .send(Some(sqlly_services::RunFailure::of(&e, engine_kind)));
+                            let _ = failure_tx.send(Some(match &e {
+                                super::production_rules::NotRun::NotRecorded(_) => {
+                                    sqlly_services::RunFailure::NotSent
+                                }
+                                super::production_rules::NotRun::Failed(e) => {
+                                    sqlly_services::RunFailure::of(e, engine_kind)
+                                }
+                            }));
                             let _ = tx
                                 .send(sqlly_services::QueryEvent::Error {
                                     message: e.to_string(),
@@ -2366,6 +2424,7 @@ impl AppView {
             }
             let pump_started = chrono::Utc::now();
             let mut capper = caps;
+            let mut hold = row_limit.hold();
             // A row cap hit by a result set past the spill threshold: the
             // query is canceled and its end reported as cut short.
             let mut spill_cap: Option<crate::notebook::local::Truncation> = None;
@@ -2418,6 +2477,15 @@ impl AppView {
                 let mut stop_pump = false;
 
                 for mut event in raw_batch.drain(..) {
+                    // A run the production limit may not stop: only its rows
+                    // past the limit are dropped.
+                    if let Some(hold) = hold.as_mut()
+                        && let Some(text) = hold.pass(&mut event)
+                    {
+                        row_limit.held(&text);
+                        mark_truncated = Some(hold.truncation());
+                        ui_events.push(sqlly_services::QueryEvent::Message { text });
+                    }
                     // A cell's row or download cap: rows past it never reach the
                     // grid, and the run stops there as cut short.
                     let mut capped = None;
@@ -2467,7 +2535,7 @@ impl AppView {
                         let elapsed = (chrono::Utc::now() - pump_started)
                             .num_milliseconds()
                             .max(0) as u128;
-                        let note = crate::notebook::local::caps_message(truncation);
+                        let note = row_limit.note(truncation);
                         ui_events.push(sqlly_services::QueryEvent::Message { text: note });
                         event = sqlly_services::QueryEvent::Completed {
                             elapsed_ms: elapsed,
@@ -2514,6 +2582,10 @@ impl AppView {
                             logged_any = true;
                             db_changed = Some(name.clone());
                         }
+                        #[cfg(not(target_arch = "wasm32"))]
+                        sqlly_services::QueryEvent::ServerStatistics { statistics } => {
+                            spend_log.note(statistics);
+                        }
                         sqlly_services::QueryEvent::RowCount { rows_affected, .. } => {
                             affected_rows =
                                 Some(affected_rows.unwrap_or(0).saturating_add(*rows_affected));
@@ -2550,7 +2622,7 @@ impl AppView {
                             .num_milliseconds()
                             .max(0) as u128;
                         completed_ms = Some(elapsed as u64);
-                        let note = crate::notebook::local::caps_message(truncation);
+                        let note = row_limit.note(truncation);
                         mark_truncated = Some(truncation);
                         ui_events.push(sqlly_services::QueryEvent::Message { text: note });
                         ui_events.push(sqlly_services::QueryEvent::Completed {
@@ -2710,6 +2782,9 @@ impl AppView {
                             affected_rows,
                             rollback_sql: None,
                         });
+                    let rows = affected_rows
+                        .unwrap_or_else(|| results_entity.read(cx).total_rows() as u64);
+                    this.statement_finished(statement, history_outcome, rows, cx);
                     // Even a failed or cancelled batch may have committed
                     // its DDL before stopping, so refresh regardless.
                     if changes_schema {
@@ -2818,7 +2893,8 @@ impl AppView {
                                     );
                                 }
                             }
-                            this.set_run_status(&tab_id_for_pump, StatusLevel::Success, message);
+                            let (level, message) = row_limit.status(message);
+                            this.set_run_status(&tab_id_for_pump, level, message);
                         }
                         // MCP pending-write bookkeeping is a native-only feature
                         // (the `mcp_proposals` module is not built for wasm).
@@ -2885,6 +2961,7 @@ impl AppView {
             tab.sql_to_kql.is_some()
                 || tab.is_extent_xray()
                 || tab.is_kusto_studio()
+                || tab.is_workbench()
                 || tab.model_explorer.is_some()
         }) {
             self.pending.run_statement_offset = None;
@@ -2952,7 +3029,16 @@ impl AppView {
             self.report_kql_tab_needs_kusto_connection(cx);
             return;
         }
-        // One question cannot speak for several warehouses.
+        // One question cannot speak for several warehouses or their caps.
+        #[cfg(not(target_arch = "wasm32"))]
+        if targets.iter().any(super::spend_gate::is_guarded) {
+            self.set_status(
+                StatusLevel::Info,
+                crate::localization::text("workbench.spend.gate.multi_target_refused"),
+            );
+            cx.notify();
+            return;
+        }
         if targets.iter().any(crate::warehouse_start::needs_check) {
             self.set_status(
                 StatusLevel::Info,
@@ -3208,6 +3294,7 @@ impl AppView {
             .get_mut(tab_idx)
             .and_then(|t| t.active_multi_run.take())
         {
+            prior.stop.store(true, std::sync::atomic::Ordering::SeqCst);
             let task_ids = prior.task_ids;
             let services = prior.services;
             cx.background_spawn(async move {
@@ -3243,14 +3330,23 @@ impl AppView {
                 )
             })
             .collect();
+        let only_reads: Vec<bool> = specs
+            .iter()
+            .map(|s| {
+                sqlly_intel::query::safety::classify_select_only_for(s.profile.database_type, &sql)
+                    .select_only
+            })
+            .collect();
         let target_profiles: Vec<ConnectionProfile> =
             specs.iter().map(|spec| spec.profile.clone()).collect();
-        let (handle, driver) = sqlly_services::run_multi_target(specs, sql.clone(), row_buffer, 4);
+        let (handle, driver, was_cut) =
+            super::production_rules::run_targets(specs, sql.clone(), row_buffer, 4);
         let task_ids = handle.task_ids.clone();
         if let Some(tab) = self.tabs.get_mut(tab_idx) {
             tab.active_multi_run = Some(crate::tabs::ActiveMultiRun {
                 task_ids: task_ids.clone(),
                 services: services_list.clone(),
+                stop: handle.stop.clone(),
             });
         }
 
@@ -3391,14 +3487,28 @@ impl AppView {
                             sqlly_services::TargetOutcome::Cancelled => {
                                 saw_cancel = true;
                                 crate::localization::format(
-                                    "shell.execute.target_cancelled",
+                                    if only_reads.get(target_index).copied().unwrap_or_default() {
+                                        "shell.execute.target_cancelled"
+                                    } else {
+                                        "shell.execute.target_outcome_unknown"
+                                    },
+                                    &[("name", &name)],
+                                )
+                            }
+                            sqlly_services::TargetOutcome::NotRun => {
+                                saw_cancel = true;
+                                crate::localization::format(
+                                    "shell.execute.target_not_run",
                                     &[("name", &name)],
                                 )
                             }
                         };
                         let mut cx = async_cx.clone();
                         results_entity.update(&mut cx, |r, cx| r.push_message(msg.clone(), cx));
-                        if let Some((server, database, engine)) = history_targets.get(target_index)
+                        // What was never sent is not in the history.
+                        if outcome != sqlly_services::TargetOutcome::NotRun
+                            && let Some((server, database, engine)) =
+                                history_targets.get(target_index)
                         {
                             let engine = Some(*engine);
                             let history_outcome = match &outcome {
@@ -3408,8 +3518,17 @@ impl AppView {
                                 sqlly_services::TargetOutcome::Failed { .. } => {
                                     crate::query_history::HistoryOutcome::Failed
                                 }
-                                sqlly_services::TargetOutcome::Cancelled => {
+                                sqlly_services::TargetOutcome::Cancelled
+                                    if only_reads
+                                        .get(target_index)
+                                        .copied()
+                                        .unwrap_or_default() =>
+                                {
                                     crate::query_history::HistoryOutcome::Cancelled
+                                }
+                                sqlly_services::TargetOutcome::Cancelled
+                                | sqlly_services::TargetOutcome::NotRun => {
+                                    crate::query_history::HistoryOutcome::Unknown
                                 }
                             };
                             let _ = weak_self.update(&mut cx, |this, cx| {
@@ -3539,6 +3658,11 @@ impl AppView {
                         });
                     }
                 }
+                // Results cut by the production limit must not read as complete.
+                let (status, message) = match was_cut.get() {
+                    Some(note) if failures == 0 => (StatusLevel::Warning, note.clone()),
+                    _ => (status, message),
+                };
                 this.set_status(status, message);
                 cx.notify();
             });
@@ -5043,6 +5167,7 @@ mod execute_sql_resolution_tests {
         let start = buffer.find("SELECT 2").unwrap();
         let (sql, region_start) = resolve_buffer_sql(&BufferSqlInput {
             command_lines: false,
+            document_store: None,
             origin: &ExecuteOrigin::UserRun,
             proc_mode_active: false,
             selection_range: Some(start..buffer.len()),
@@ -5069,6 +5194,7 @@ mod execute_sql_resolution_tests {
         let cursor = buffer.find("INSERT").unwrap();
         let (sql, start) = resolve_buffer_sql(&BufferSqlInput {
             command_lines: false,
+            document_store: None,
             origin: &ExecuteOrigin::UserRun,
             proc_mode_active: false,
             selection_range: None,
@@ -5088,6 +5214,7 @@ mod execute_sql_resolution_tests {
         let buffer = "SELECT 1;\nSELECT 2;";
         let (whole, whole_start) = resolve_buffer_sql(&BufferSqlInput {
             command_lines: false,
+            document_store: None,
             origin: &ExecuteOrigin::UserRun,
             proc_mode_active: false,
             selection_range: Some(0..0),
@@ -5104,6 +5231,7 @@ mod execute_sql_resolution_tests {
         let cursor = buffer.find("SELECT 2").unwrap();
         let (statement, statement_start) = resolve_buffer_sql(&BufferSqlInput {
             command_lines: false,
+            document_store: None,
             origin: &ExecuteOrigin::UserRun,
             proc_mode_active: false,
             selection_range: None,
@@ -5133,6 +5261,7 @@ mod execute_sql_resolution_tests {
             for (option, forced) in [(true, None), (false, Some(at))] {
                 let input = BufferSqlInput {
                     command_lines: false,
+                    document_store: None,
                     origin: &ExecuteOrigin::UserRun,
                     proc_mode_active: false,
                     selection_range: None,
@@ -5155,6 +5284,7 @@ mod execute_sql_resolution_tests {
         let start = buffer.find("SELECT 2").unwrap();
         let (sql, region_start) = resolve_buffer_sql(&BufferSqlInput {
             command_lines: false,
+            document_store: None,
             origin: &ExecuteOrigin::UserRun,
             proc_mode_active: false,
             selection_range: Some(0..buffer.len()),
@@ -5179,6 +5309,7 @@ mod execute_sql_resolution_tests {
         let sel_start = buffer.find("SELECT 2").unwrap();
         let selection = executed_buffer_span(&BufferSqlInput {
             command_lines: false,
+            document_store: None,
             origin: &ExecuteOrigin::UserRun,
             proc_mode_active: false,
             selection_range: Some(sel_start..buffer.len()),
@@ -5194,6 +5325,7 @@ mod execute_sql_resolution_tests {
         let cursor = sel_start;
         let statement = executed_buffer_span(&BufferSqlInput {
             command_lines: false,
+            document_store: None,
             origin: &ExecuteOrigin::UserRun,
             proc_mode_active: false,
             selection_range: None,
@@ -5211,6 +5343,7 @@ mod execute_sql_resolution_tests {
 
         let whole = executed_buffer_span(&BufferSqlInput {
             command_lines: false,
+            document_store: None,
             origin: &ExecuteOrigin::UserRun,
             proc_mode_active: false,
             selection_range: None,
@@ -5225,6 +5358,7 @@ mod execute_sql_resolution_tests {
 
         let confirm = executed_buffer_span(&BufferSqlInput {
             command_lines: false,
+            document_store: None,
             origin: &ExecuteOrigin::MutationConfirm {
                 sql: "SELECT 1".into(),
             },
@@ -5244,6 +5378,7 @@ mod execute_sql_resolution_tests {
     fn notebook_cell_resolve_buffer_sql_is_empty() {
         let (sql, start) = resolve_buffer_sql(&BufferSqlInput {
             command_lines: false,
+            document_store: None,
             origin: &ExecuteOrigin::NotebookCell {
                 cell_id: "cell_1".into(),
                 sql: "SELECT 1".into(),
@@ -5273,6 +5408,7 @@ mod execute_sql_resolution_tests {
         let start = buffer.find("SELECT 1").unwrap();
         let (sql, region_start) = resolve_buffer_sql(&BufferSqlInput {
             command_lines: false,
+            document_store: None,
             origin: &ExecuteOrigin::UserRun,
             proc_mode_active: true,
             selection_range: Some(start..buffer.len()),
@@ -5292,6 +5428,7 @@ mod execute_sql_resolution_tests {
         let buffer = "DELETE FROM edited";
         let (resolved, region_start) = resolve_buffer_sql(&BufferSqlInput {
             command_lines: false,
+            document_store: None,
             origin: &ExecuteOrigin::MutationConfirm {
                 sql: "DELETE FROM snapshotted".to_string(),
             },
@@ -5323,6 +5460,7 @@ mod execute_sql_resolution_tests {
         let remembered = "SELECT 'from last run'";
         let (resolved, region_start) = resolve_buffer_sql(&BufferSqlInput {
             command_lines: false,
+            document_store: None,
             origin: &ExecuteOrigin::AutoRefresh {
                 sql: remembered.to_string(),
             },
@@ -5555,6 +5693,7 @@ mod execute_sql_resolution_tests {
         let start = buffer.find(batch).unwrap();
         let (sql, region_start) = resolve_buffer_sql(&BufferSqlInput {
             command_lines: false,
+            document_store: None,
             origin: &ExecuteOrigin::UserRun,
             proc_mode_active: false,
             selection_range: Some(0..buffer.len()),

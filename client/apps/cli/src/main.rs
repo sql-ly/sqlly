@@ -19,6 +19,7 @@ mod reset_guard;
 mod retrieval_project_cmd;
 mod retrieval_qrels_cmd;
 mod ssrs_cmd;
+mod workbench_cmd;
 
 use sqlly_cli::{fabric_cmd, mcp};
 
@@ -156,6 +157,8 @@ enum Commands {
     Fabric(Box<fabric_cmd::FabricArgs>),
     /// Report servers (SSRS and Power BI Report Server): inventory, impact, export, copy, import and deploy.
     Ssrs(Box<ssrs_cmd::SsrsArgs>),
+    #[command(flatten)]
+    Workbench(workbench_cmd::WorkbenchCommand),
     /// Run a Lance ingestion pipeline config (dry run unless --write).
     Ingest(ingest_cmd::IngestArgs),
     /// Inspect, search, explain, and compact Lance datasets and LanceDB directories.
@@ -1073,6 +1076,13 @@ struct ConnectionArgs {
 
 #[tokio::main]
 async fn main() -> std::process::ExitCode {
+    let code = run_main().await;
+    // Temporary database logins from a vault end with this process.
+    sqlly_services::vault::shutdown(std::time::Duration::from_secs(3));
+    code
+}
+
+async fn run_main() -> std::process::ExitCode {
     // reqwest is built with `rustls-no-provider`; install ring as the process
     // default before any AI-provider HTTPS client is constructed.
     let _ = rustls::crypto::ring::default_provider().install_default();
@@ -1082,6 +1092,7 @@ async fn main() -> std::process::ExitCode {
     // ($SQLLY_CRASH_LOG or $TMPDIR/sqlly-crash.log) with a backtrace, then the
     // default stderr handler runs as usual.
     sqlly_core::install_panic_hook();
+    sqlly_services::ai_privacy::trail::keep_model_sends();
 
     // Logs MUST go to stderr: the `engine` subcommand uses stdout as a binary
     // length-prefixed frame channel. Writing logs to stdout would both corrupt
@@ -1092,6 +1103,9 @@ async fn main() -> std::process::ExitCode {
         .with_writer(std::io::stderr)
         .init();
     sqlly_core::raise_open_file_limit();
+    // AWS and Google sign-in for the document stores.
+    sqlly_services::cloud_auth::docstore::install();
+    sqlly_services::vault::install();
     agent::connections::install_tunnel_resolver();
     let cli = Cli::parse();
 
@@ -1145,6 +1159,10 @@ async fn run_legacy(command: Commands, json: bool) -> anyhow::Result<std::proces
             return Ok(std::process::ExitCode::from(
                 u8::try_from(code).unwrap_or(1),
             ));
+        }
+        Commands::Workbench(command) => {
+            let code = workbench_cmd::run(command, json).await;
+            return Ok(std::process::ExitCode::from(code as u8));
         }
         Commands::Ssrs(args) => {
             let code = ssrs_cmd::run(args.action, json).await;
@@ -2159,7 +2177,7 @@ fn profile_from_args(args: ConnectionArgs) -> ConnectionProfile {
 
 #[cfg(not(target_arch = "wasm32"))]
 async fn mint_cloud_iam_token_if_needed(profile: &mut ConnectionProfile) -> anyhow::Result<()> {
-    if !profile.authentication.is_cloud_iam() || profile.runtime_cloud_iam_token.is_some() {
+    if !profile.needs_cloud_iam_token() || profile.runtime_cloud_iam_token.is_some() {
         return Ok(());
     }
     let token = sqlly_services::cloud_auth::token_for_profile(profile)

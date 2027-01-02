@@ -1612,6 +1612,7 @@ pub fn preview_to_bundle(
             client: None,
             project,
             authentication,
+            external_secret: None,
             encrypt: conn.encrypts(),
             trust_server_certificate: conn.parsed.trust_server_certificate.unwrap_or(false),
             timeout_seconds: 30,

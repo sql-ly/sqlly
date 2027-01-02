@@ -494,7 +494,7 @@ fn check_lexical_agreement(
     use sqlly_lang::tokenizer::TokenKind;
     use std::collections::HashMap;
     let Some(db) = options.engine else { return };
-    if db.is_command_engine() {
+    if db.is_command_engine() || db.is_document_store() {
         return;
     }
     let keyword_counts = |view: &seclex::View| {

@@ -543,6 +543,7 @@ pub(crate) fn store_error_message(err: crate::store::StoreError) -> sqlly_core::
     use crate::store::StoreError;
     crate::localization::deferred_text(match err {
         StoreError::Network => "connections.relay.account_unreachable",
+        StoreError::Offline => "workbench.privacy.stopped_offline",
         StoreError::Server { status, .. } if status == 401 || status == 403 => {
             "connections.relay.account_not_authorized"
         }

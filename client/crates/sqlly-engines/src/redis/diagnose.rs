@@ -291,6 +291,11 @@ pub async fn trace_connection(
         stages: Vec::new(),
         sink,
     };
+    let ready = match sqlly_core::external_secret::ready(profile).await {
+        Ok(ready) => ready,
+        Err(error) => return rec.fail(Stage::Resolve, error, Instant::now()),
+    };
+    let profile = ready.as_ref();
     // A Sentinel profile's server field names a sentinel, not the data
     // server: the Resolve stage asks the sentinels for the master, and the
     // other stages trace that master.
@@ -451,6 +456,11 @@ pub async fn trace_cluster_node(
         stages: Vec::new(),
         sink,
     };
+    let ready = match sqlly_core::external_secret::ready(node).await {
+        Ok(ready) => ready,
+        Err(error) => return rec.fail(Stage::Resolve, error, Instant::now()),
+    };
+    let node = ready.as_ref();
     let limit = node.timeout();
     let (advertised_host, advertised_port) = advertised;
     let (dial_host, dial_port) = dial;

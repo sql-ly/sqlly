@@ -57,8 +57,7 @@ impl LanceCloudForm {
                     return;
                 };
                 crate::sandbox_access::remember(&path);
-                let value = path.to_string_lossy().into_owned();
-                input.update(cx, |state, cx| state.set_value(value, window, cx));
+                crate::file_prompt::enter(&path, &input, window, cx);
             });
         }));
     }

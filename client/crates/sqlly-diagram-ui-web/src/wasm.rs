@@ -499,7 +499,7 @@ fn demo_diagram() -> Diagram {
             target_entity: users_id,
             column_pairs: vec![(orders_user, users_col)],
             kind: RelationshipKind::ForeignKey,
-            cardinality: Cardinality::OneToMany,
+            cardinality: Cardinality::ManyToOne,
             on_delete: None,
             on_update: None,
             provenance: Provenance::UserCreated,

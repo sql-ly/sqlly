@@ -358,6 +358,9 @@ pub(crate) struct WarehouseDraft {
     /// The keyring entry the profile was loaded with and the sign-in it
     /// belongs to; useless to any other sign-in.
     stored: Option<(WarehouseSignIn, Uuid)>,
+    /// A secret manager reference the profile was loaded with. This section
+    /// has no control for it; it stays until a secret is typed.
+    external: Option<(WarehouseSignIn, SecretRef)>,
     fresh: Uuid,
     duplicated: bool,
 }
@@ -378,6 +381,7 @@ impl WarehouseDraft {
             use_session: false,
             start_without_asking: false,
             stored: None,
+            external: None,
             fresh: Uuid::new_v4(),
             duplicated: false,
         };
@@ -516,6 +520,7 @@ impl WarehouseDraft {
         if let Some(secret) = auth.secret_ref() {
             match secret.provider {
                 SecretProvider::InMemory => self.set(Field::Secret, secret.key.clone()),
+                SecretProvider::External => self.external = Some((sign_in, secret.clone())),
                 _ => {
                     self.stored = Uuid::parse_str(&secret.key).ok().map(|id| (sign_in, id));
                 }
@@ -597,9 +602,12 @@ impl WarehouseDraft {
                 provider: SecretProvider::InMemory,
                 key: typed,
             },
-            (None, _) => self
-                .stored_id()
-                .map_or_else(SecretRef::empty_in_memory, keyring),
+            (None, _) => match &self.external {
+                Some((sign_in, reference)) if *sign_in == self.sign_in => reference.clone(),
+                _ => self
+                    .stored_id()
+                    .map_or_else(SecretRef::empty_in_memory, keyring),
+            },
         }
     }
 
@@ -1054,6 +1062,10 @@ impl WarehouseForm {
         {
             return;
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.file_prompt = None;
+        }
         self.draft = WarehouseDraft::new(engine);
         self.reset_live_pickers();
         self.push_fields(window, cx);
@@ -1066,6 +1078,10 @@ impl WarehouseForm {
         cx: &mut Context<Self>,
     ) {
         self.server_host = profile.server.clone();
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.file_prompt = None;
+        }
         self.draft = WarehouseDraft::load(profile);
         self.reset_live_pickers();
         self.push_fields(window, cx);
@@ -1161,6 +1177,9 @@ impl WarehouseForm {
             eprintln!("warning: could not remove an unused warehouse secret: {error}");
         }
         draft.stored = kept.map(|id| (draft.sign_in, id));
+        if written.is_some() {
+            draft.external = None;
+        }
         draft.fresh = Uuid::new_v4();
         draft.duplicated = false;
         draft.set(Field::Secret, "");
@@ -1239,8 +1258,7 @@ impl WarehouseForm {
                 this.file_prompt = None;
                 if let Some(path) = path {
                     crate::sandbox_access::remember(&path);
-                    let value = path.to_string_lossy().into_owned();
-                    input.update(cx, |state, cx| state.set_value(value, window, cx));
+                    crate::file_prompt::enter(&path, &input, window, cx);
                 }
             });
         }));
@@ -2373,6 +2391,89 @@ mod tests {
     fn other_engines_have_no_warehouse_section() {
         for engine in DatabaseType::ALL {
             assert_eq!(WarehouseDraft::new(engine).is_some(), is_warehouse(engine));
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[gpui::test]
+    fn a_key_file_goes_only_to_the_connection_it_was_chosen_for(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            if cx.try_global::<gpui_component::Theme>().is_none() {
+                gpui_component::init(cx);
+            }
+        });
+        let profile = profile(DatabaseType::Snowflake, "org-acct.snowflakecomputing.com");
+        let (form, cx) = cx.add_window_view(WarehouseForm::new);
+        for (switches, expected) in [(false, "/keys/a.p8"), (true, "")] {
+            form.update_in(cx, |form, window, cx| {
+                form.load(&profile, window, cx);
+                form.browse_key_file(window, cx);
+                if switches {
+                    form.load(&profile, window, cx);
+                }
+            });
+            cx.run_until_parked();
+            cx.simulate_path_prompt_response(|_| Some(vec!["/keys/a.p8".into()]));
+            cx.run_until_parked();
+            form.read_with(cx, |form, cx| {
+                let input = &form.inputs[Field::KeyPath as usize];
+                assert_eq!(input.read(cx).value().as_ref(), expected);
+            });
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[gpui::test]
+    fn a_chosen_key_file_is_still_there_after_saving(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            if cx.try_global::<gpui_component::Theme>().is_none() {
+                gpui_component::init(cx);
+            }
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let (form, cx) = cx.add_window_view(WarehouseForm::new);
+        for (engine, server, sign_in) in [
+            (
+                DatabaseType::Snowflake,
+                "org-acct.snowflakecomputing.com",
+                WarehouseSignIn::KeyPair,
+            ),
+            (
+                DatabaseType::BigQuery,
+                "bigquery.googleapis.com",
+                WarehouseSignIn::GoogleKeyFile,
+            ),
+        ] {
+            let file = dir.path().join(format!("{engine:?}.json"));
+            let mut draft = filled(engine, sign_in);
+            draft.set(Field::KeyPath, "/keys/old.key");
+            let mut saved = profile(engine, server);
+            draft.apply(&mut saved, SecretMode::Save).unwrap();
+            form.update_in(cx, |form, window, cx| {
+                form.load(&saved, window, cx);
+                form.browse_key_file(window, cx);
+            });
+            cx.run_until_parked();
+            cx.simulate_path_prompt_response(|_| Some(vec!["/keys/new.key".into()]));
+            cx.run_until_parked();
+            form.read_with(cx, |form, _| {
+                form.apply(&mut saved, SecretMode::Save).unwrap();
+            });
+            let id = saved.id.0;
+            crate::connection::ConnectionStore::from_path(&file).add(saved);
+
+            let again = crate::connection::ConnectionStore::from_path(&file)
+                .get(id)
+                .expect("the saved connection");
+            form.update_in(cx, |form, window, cx| form.load(&again, window, cx));
+            form.read_with(cx, |form, cx| {
+                let input = &form.inputs[Field::KeyPath as usize];
+                assert_eq!(
+                    input.read(cx).value().as_ref(),
+                    "/keys/new.key",
+                    "{engine:?}"
+                );
+            });
         }
     }
 }

@@ -114,6 +114,8 @@ pub fn probe_sql(db: DatabaseType) -> Option<&'static str> {
         ),
         // Redis: the driver composes the row from INFO server + ACL WHOAMI.
         ConnectionKind::Resp => Some("SQLLY.SERVERINFO"),
+        // Document stores: the adapter lists what the sign-in may see.
+        ConnectionKind::DocStore => Some("SQLLY.SERVERINFO"),
         // Azure Data Explorer: the signed-in identity from the token, the
         // request's database; KQL names are case-sensitive and the REST
         // endpoint is always HTTPS (the local emulator excepted). The cluster
@@ -212,6 +214,7 @@ fn probe_sql_minimal(db: DatabaseType) -> Option<&'static str> {
         | ConnectionKind::ClickHouseHttp
         | ConnectionKind::OracleNet
         | ConnectionKind::Resp
+        | ConnectionKind::DocStore
         | ConnectionKind::KustoHttp
         | ConnectionKind::AnalysisServicesHttp
         | ConnectionKind::SnowflakeHttp
@@ -295,8 +298,8 @@ async fn execute_probe_rows(
     let mut events = handle.events;
     let mut collected: Vec<Vec<CellValue>> = Vec::new();
 
-    while let Some(event) = events.recv().await {
-        match event {
+    loop {
+        match events.recv().await.unwrap_or(QueryEvent::Cancelled) {
             QueryEvent::Rows { index: 0, rows } if !rows.is_empty() => {
                 collected.extend(rows);
                 if first_only {
@@ -306,7 +309,10 @@ async fn execute_probe_rows(
             QueryEvent::Error { message } => {
                 return Err(StudioError::QueryExecution(message));
             }
-            QueryEvent::Completed { .. } | QueryEvent::Cancelled => break,
+            QueryEvent::Completed { .. } => break,
+            QueryEvent::Cancelled => {
+                return Err(StudioError::Connection(crate::query::STOPPED_EARLY.into()));
+            }
             _ => {}
         }
     }

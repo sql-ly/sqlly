@@ -2022,6 +2022,30 @@ impl Render for SchemaTree {
                                         return;
                                     }
 
+                                    // Double-clicking a collection reads its
+                                    // first documents.
+                                    if is_double
+                                        && let NodeKind::StoreContainer { name, .. } =
+                                            &kind_for_click
+                                        && let server = server_uuid_from_id(&node_id_for_click)
+                                        && let Some(sql) = sqlly_lang::docstore::browse_statement(
+                                            this.database_type_for(server),
+                                            super::docstore::parent_of(&node_id_for_click)
+                                                .as_deref(),
+                                            name,
+                                            true,
+                                        )
+                                    {
+                                        cx.emit(SchemaTreeEvent::RunCommandInNewTab {
+                                            sql,
+                                            title: None,
+                                            server_id: server,
+                                            database: Some(extract_db_from_id(&node_id_for_click))
+                                                .filter(|d| !d.is_empty()),
+                                        });
+                                        return;
+                                    }
+
                                     // Double-clicking a FalkorDB label or
                                     // relationship type runs a sample of it
                                     // (a graph node expands instead).

@@ -225,6 +225,14 @@ pub async fn open_client_found_rows(profile: &ConnectionProfile) -> StudioResult
 }
 
 async fn open_with(profile: &ConnectionProfile, found_rows: bool) -> StudioResult<MySqlClient> {
+    crate::ssh::open_before_secret(profile).await?;
+    sqlly_core::external_secret::open(profile, move |ready| {
+        Box::pin(open_ready(ready, found_rows))
+    })
+    .await
+}
+
+async fn open_ready(profile: &ConnectionProfile, found_rows: bool) -> StudioResult<MySqlClient> {
     let dial = crate::ssh::TunnelManager::global().dial(profile).await?;
     let mut opts = opts_from_profile(profile, &dial.host, dial.port)?;
     if found_rows {
@@ -277,7 +285,7 @@ async fn apply_startup_sql(client: &MySqlClient, profile: &ConnectionProfile) ->
 /// statement without terminating the session. MySQL allows killing queries on
 /// connections owned by the same user, so no extra privilege is required.
 pub struct MySqlCancelHandle {
-    opts: mysql_async::Opts,
+    profile: ConnectionProfile,
     /// The same number is somebody else's session on another server.
     dial: crate::ssh::DialPoint,
     connection_id: u32,
@@ -288,9 +296,17 @@ impl MySqlCancelHandle {
     /// a failure means the statement runs to completion server-side.
     pub async fn cancel(self) -> StudioResult<()> {
         let _open = self.dial.hold()?;
-        let mut side = mysql_async::Conn::new(self.opts)
-            .await
-            .map_err(to_connection_error)?;
+        let (host, port) = (self.dial.host.clone(), self.dial.port);
+        // A password kept in a secret manager is read only now, when it is needed.
+        let mut side = sqlly_core::external_secret::open(&self.profile, move |ready| {
+            let opts = opts_from_profile(ready, &host, port);
+            Box::pin(async move {
+                mysql_async::Conn::new(opts?)
+                    .await
+                    .map_err(to_connection_error)
+            })
+        })
+        .await?;
         let result = side
             .query_drop(format!("KILL QUERY {}", self.connection_id))
             .await
@@ -310,7 +326,7 @@ pub async fn cancel_handle(
     let connection_id = client.conn.lock().await.id();
     let dial = client.dial.clone();
     Ok(MySqlCancelHandle {
-        opts: opts_from_profile(profile, &dial.host, dial.port)?,
+        profile: profile.clone(),
         dial,
         connection_id,
     })
@@ -1122,6 +1138,27 @@ mod tests {
             .with_name(b"b")
             .with_character_set(63)
             .with_flags(ColumnFlags::BINARY_FLAG)
+    }
+
+    /// A cancel opens a second connection, and that one needs the password too.
+    #[tokio::test]
+    async fn a_cancel_reads_a_password_kept_in_a_secret_manager() {
+        let (port, seen) = crate::test_secret::silent_server().await;
+        let mut profile = crate::test_secret::profile("mysql-cancel");
+        profile.port = port;
+        profile.timeout_seconds = 5;
+        let dial = crate::ssh::TunnelManager::global()
+            .dial(&profile)
+            .await
+            .unwrap();
+        let handle = MySqlCancelHandle {
+            profile,
+            dial,
+            connection_id: 57,
+        };
+        assert!(handle.cancel().await.is_err(), "nobody answers the login");
+        assert_eq!(crate::test_secret::reads("mysql-cancel"), 1);
+        assert_eq!(seen.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 
     #[test]

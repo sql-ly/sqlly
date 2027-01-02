@@ -6,6 +6,10 @@ Commands:
   query            Run SQL against a saved connection and print the results
   fabric           Inspect Microsoft Fabric workspaces, capacities, folders, Git status, shortcuts, OneLake files, table health, runs, schedules, lineage, and Query Insights
   ssrs             Report servers (SSRS and Power BI Report Server): inventory, impact, export, copy, import and deploy
+  drift            Compare a database with its committed baseline
+  check            Check migrations before they run, for use in CI
+  boards           Refresh and export result boards
+  lint             Check and format SQL with the team's style file
   ingest           Run a Lance ingestion pipeline config (dry run unless --write)
   lance            Inspect, search, explain, and compact Lance datasets and LanceDB directories
   kusto            Query, inspect, check and format against Azure Data Explorer and Fabric Eventhouse

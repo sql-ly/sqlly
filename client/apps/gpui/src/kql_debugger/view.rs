@@ -179,11 +179,12 @@ impl KqlDebuggerPanel {
             .as_ref()
             .or(self.profile.as_ref().map(|p| &p.masking))
             .unwrap_or(&none);
+        let engine = self.profile.as_ref().map(|p| p.database_type);
         let words = sqlly_services::masking::identifiers_on(
             Some(sqlly_core::DatabaseType::Kusto),
             self.model.source(),
         );
-        crate::tool_dialog::masked_column_indices(columns, rules, overrides, &words)
+        crate::tool_dialog::masked_column_indices(engine, columns, rules, overrides, &words)
     }
 
     /// Model upkeep that must not happen in render: after the plan or the

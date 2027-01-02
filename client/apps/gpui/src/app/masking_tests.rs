@@ -693,3 +693,99 @@ fn every_plan_preset_refuses_a_second_statement(cx: &mut TestAppContext) {
         assert!(!capturing, "{preset:?}");
     }
 }
+
+/// `holder.number` is a field in `holder` on MongoDB, and column `number` of a
+/// table on PostgreSQL. The masks worked out for one are not used for the other.
+#[gpui::test]
+fn a_field_of_a_masked_document_is_masked_in_the_grid(cx: &mut TestAppContext) {
+    use sqlly_core::DatabaseType::{Cassandra, CosmosDb, MongoDb, Postgres, SqlServer};
+    use sqlly_services::QueryEvent;
+    let dir = tempfile::tempdir().unwrap();
+    let (_store, x, _) = two_connections(&dir);
+    ConnectionStore::global()
+        .override_masking(x.id.0, "holder", true)
+        .unwrap();
+    let _session = SessionFileGuard::with(&WorkspaceSession::new());
+    let (app, cx) = open_app(cx);
+    let results = new_tab(&app, cx);
+    let run_text = |sql: &str, engines: &[_], cx: &mut VisualTestContext| {
+        results.update(cx, |r, cx| {
+            r.set_query_sql(sql, cx);
+            r.set_source_db_types(engines.iter().copied());
+            r.set_masking_sources([&x]);
+            r.start_query(cx);
+            let columns = ["holder.number", "city"].map(|name| ResultColumn {
+                name: name.into(),
+                data_type: "text".into(),
+                nullable: true,
+            });
+            let columns = columns.to_vec();
+            r.handle_event(QueryEvent::ResultSet { index: 0, columns }, cx);
+            let row = vec![CellValue::String("n".into()), CellValue::String("c".into())];
+            let rows = vec![row];
+            r.handle_event(QueryEvent::Rows { index: 0, rows }, cx);
+            r.handle_event(QueryEvent::Completed { elapsed_ms: 1 }, cx);
+        });
+        masked(&results, cx)
+    };
+    // The same text on each, so that only the engine differs.
+    let run = |engines: &[_], cx: &mut VisualTestContext| run_text("db.people.find()", engines, cx);
+    assert_eq!(run(&[Postgres], cx), [0; 0]);
+    assert_eq!(run(&[MongoDb], cx), [0], "after a result of PostgreSQL");
+    assert_eq!(run(&[Postgres], cx), [0; 0], "and back");
+    assert_eq!(run(&[Postgres, MongoDb], cx), [0], "one of several engines");
+    let none = [0; 0];
+    assert_eq!(
+        run(&[Postgres, SqlServer], cx),
+        none,
+        "all of them speak SQL"
+    );
+    // A statement that can return the field under another name.
+    let renamed = "SELECT holder.number AS city FROM people";
+    let says_why = |cx: &mut VisualTestContext| results.read_with(cx, |r, _| r.is_hidden_whole());
+    assert_eq!(run_text(renamed, &[Cassandra], cx), [0, 1]);
+    assert!(says_why(cx));
+    assert_eq!(run_text(renamed, &[Postgres], cx), none);
+    assert!(!says_why(cx));
+    assert_eq!(run_text(renamed, &[Postgres, CosmosDb], cx), [0, 1]);
+    let whole_row = "SELECT JSON * FROM people";
+    assert_eq!(run_text(whole_row, &[Cassandra], cx), [0, 1]);
+    assert_eq!(run_text(whole_row, &[Postgres], cx), none);
+    // A rule for a table is met by the container, not by its name in FROM.
+    let mut other = x.clone();
+    other.masking.include.push(sqlly_core::MaskRule {
+        pattern: "people.city".into(),
+        scope: sqlly_core::RuleScope::TableDotColumn,
+    });
+    ConnectionStore::global().update(x.id.0, other);
+    let container = "-- container: people\n-- cross partition\nSELECT * FROM c";
+    assert_eq!(run_text(container, &[CosmosDb], cx), [1]);
+    assert!(!says_why(cx));
+}
+
+/// A restored result is masked for every engine it came from.
+#[gpui::test]
+fn a_cached_result_of_several_engines_is_masked_as_it_was(cx: &mut TestAppContext) {
+    use sqlly_core::DatabaseType::{Cassandra, Postgres};
+    let dir = tempfile::tempdir().unwrap();
+    let (_store, x, _) = two_connections(&dir);
+    ConnectionStore::global()
+        .override_masking(x.id.0, "holder", true)
+        .unwrap();
+    let _session = SessionFileGuard::with(&WorkspaceSession::new());
+    let (app, cx) = open_app(cx);
+    let results = new_tab(&app, cx);
+    let sql = "SELECT holder.number AS email, phone FROM people";
+    results.update(cx, |r, cx| {
+        r.set_query_sql(sql, cx);
+        r.set_source_db_types([Postgres, Cassandra]);
+        r.set_masking_sources([&x]);
+        r.start_query(cx);
+        finish(r, "n", cx);
+    });
+    assert_eq!(masked(&results, cx), [0, 1]);
+    let results = restored(&app, cx);
+    assert_eq!(masked(&results, cx), [0, 1]);
+    let engines = results.read_with(cx, |r, _| r.results_engines());
+    assert_eq!(engines, [Postgres, Cassandra]);
+}

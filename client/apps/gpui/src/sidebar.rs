@@ -40,6 +40,17 @@ pub(crate) fn focus_active_filter(window: &mut Window, cx: &mut App) {
     sidebar.update(cx, |this, cx| this.focus_filter(window, cx));
 }
 
+/// Read the saved connections again in the frontmost sidebar.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn refresh_active(cx: &mut App) {
+    let sidebar = cx
+        .try_global::<ActiveSidebarHandle>()
+        .and_then(|h| h.0.upgrade());
+    if let Some(sidebar) = sidebar {
+        sidebar.update(cx, |this, cx| this.refresh_connections(cx));
+    }
+}
+
 pub enum SidebarEvent {
     ConnectRequested(Uuid),
     #[allow(dead_code)]
@@ -183,6 +194,11 @@ impl Sidebar {
     /// rather than from its frame cache.
     pub fn needs_live_frames(&self, cx: &gpui::App) -> bool {
         self.schema_tree.read(cx).any_server_loading()
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn table_column(&self, node_id: &str, cx: &App) -> Option<(String, String, String)> {
+        self.schema_tree.read(cx).table_column(node_id)
     }
 
     pub(crate) fn explorer_action_context_for_selection(
@@ -373,6 +389,12 @@ impl Sidebar {
     /// All saved connection profiles, for the query-bar server dropdown.
     pub fn connections(&self) -> &[ConnectionProfile] {
         &self.connections
+    }
+
+    /// The connection as it was when the explorer last read its list, with the
+    /// saved tunnel it had then.
+    pub fn listed(&self, id: uuid::Uuid, cx: &gpui::App) -> Option<ConnectionProfile> {
+        self.schema_tree.read(cx).listed(id).cloned()
     }
 
     pub fn panel_persist_key(&self) -> &'static str {

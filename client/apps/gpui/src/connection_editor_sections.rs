@@ -320,25 +320,6 @@ impl SectionState {
     }
 }
 
-/// Name used when the Name field is left blank: `server/database`, the
-/// server alone, or a file engine's file name. Symbol-joined rather than
-/// worded so the persisted name carries no translated text.
-pub(super) fn suggested_name(server: &str, database: &str, file_engine: bool) -> String {
-    let server = server.trim();
-    if file_engine {
-        return std::path::Path::new(server)
-            .file_name()
-            .map(|f| f.to_string_lossy().into_owned())
-            .unwrap_or_else(|| server.to_string());
-    }
-    let database = database.trim();
-    match (server.is_empty(), database.is_empty()) {
-        (true, _) => String::new(),
-        (false, true) => server.to_string(),
-        (false, false) => format!("{server}/{database}"),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -532,16 +513,5 @@ mod tests {
                 "connections.editor.summary_rollback"
             ]
         );
-    }
-
-    #[test]
-    fn suggested_name_uses_database_and_server() {
-        assert_eq!(
-            suggested_name("db.acme.io", "sales", false),
-            "db.acme.io/sales"
-        );
-        assert_eq!(suggested_name("db.acme.io", "", false), "db.acme.io");
-        assert_eq!(suggested_name("", "sales", false), "");
-        assert_eq!(suggested_name("/data/app.sqlite", "", true), "app.sqlite");
     }
 }

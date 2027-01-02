@@ -112,6 +112,10 @@ pub struct ImportProfile {
     /// saved before this existed and in clipboard-sourced profiles.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_pattern: Option<String>,
+    /// The staged import's rules and answers. Absent in profiles the wizard
+    /// saved; the wizard keeps it out of its own form.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub staged: Option<sqlly_services::staged_import::template::Template>,
 }
 
 impl ImportProfile {
@@ -485,6 +489,7 @@ mod tests {
             source_columns: vec!["id".into(), "name".into(), "legacy".into()],
             is_default: false,
             source_pattern: None,
+            staged: None,
         }
     }
 

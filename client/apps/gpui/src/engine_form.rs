@@ -3,7 +3,7 @@ use sqlly_core::{AuthenticationType, DatabaseType};
 /// Engines the desktop app can connect to with its bundled native drivers. The
 /// first thirteen are first-party; the rest are wire-compatible labels grouped
 /// by family (see `DatabaseType::compatible_with`).
-pub const SELECTABLE_ENGINES: [DatabaseType; 39] = [
+pub const SELECTABLE_ENGINES: [DatabaseType; 46] = [
     DatabaseType::SqlServer,
     DatabaseType::AzureSqlDatabase,
     DatabaseType::Postgres,
@@ -23,6 +23,13 @@ pub const SELECTABLE_ENGINES: [DatabaseType; 39] = [
     DatabaseType::BigQuery,
     DatabaseType::Databricks,
     DatabaseType::Redshift,
+    DatabaseType::MongoDb,
+    DatabaseType::DynamoDb,
+    DatabaseType::Firestore,
+    DatabaseType::CosmosDb,
+    DatabaseType::Cassandra,
+    DatabaseType::Qdrant,
+    DatabaseType::Pinecone,
     DatabaseType::CockroachDb,
     DatabaseType::YugabyteDb,
     DatabaseType::AmazonAuroraPostgres,
@@ -57,7 +64,8 @@ pub fn label_for(engine: DatabaseType) -> String {
 
 pub fn connection_engine_supported(engine: DatabaseType) -> bool {
     SELECTABLE_ENGINES.contains(&engine)
-        && (cfg!(not(target_arch = "wasm32")) || !engine.is_lance())
+        && sqlly_core::release::is_engine_released(engine)
+        && (cfg!(not(target_arch = "wasm32")) || !(engine.is_lance() || engine.is_document_store()))
 }
 
 fn selectable_engines() -> impl Iterator<Item = DatabaseType> {
@@ -185,6 +193,14 @@ pub fn default_port(engine: DatabaseType) -> u16 {
         | DatabaseType::BigQuery
         | DatabaseType::Databricks => 443,
         DatabaseType::Redshift => 5439,
+        DatabaseType::MongoDb => 27017,
+        DatabaseType::Cassandra => 9042,
+        // The REST port; gRPC is 6334.
+        DatabaseType::Qdrant => 6333,
+        DatabaseType::DynamoDb
+        | DatabaseType::Firestore
+        | DatabaseType::CosmosDb
+        | DatabaseType::Pinecone => 443,
         other => match other.compatible_with().unwrap_or(other) {
             DatabaseType::Postgres => 5432,
             DatabaseType::MySql | DatabaseType::MariaDb => 3306,
@@ -292,6 +308,8 @@ pub fn server_placeholder(engine: DatabaseType) -> &'static str {
         "/path/to/dataset.lance"
     } else if engine == DatabaseType::LanceDb {
         "/path/to/lancedb"
+    } else if is_file_engine(engine) {
+        "/path/to/database.db"
     } else if engine.is_dax() {
         "powerbi://api.powerbi.com/v1.0/myorg/My%20Workspace"
     } else if uses_cluster_uri(engine) {
@@ -304,6 +322,13 @@ pub fn server_placeholder(engine: DatabaseType) -> &'static str {
             DatabaseType::BigQuery => BIGQUERY_HOST,
             DatabaseType::Databricks => "dbc-a1b2.cloud.databricks.com",
             DatabaseType::Redshift => "my-cluster.abc123.us-east-1.redshift.amazonaws.com",
+            DatabaseType::MongoDb => "mongodb+srv://cluster0.example.mongodb.net/?authSource=admin",
+            DatabaseType::DynamoDb => "dynamodb.us-east-1.amazonaws.com",
+            DatabaseType::Firestore => FIRESTORE_HOST,
+            DatabaseType::CosmosDb => "https://myaccount.documents.azure.com",
+            DatabaseType::Cassandra => "cassandra1.example.com,cassandra2.example.com",
+            DatabaseType::Qdrant => "https://my-cluster.cloud.qdrant.io",
+            DatabaseType::Pinecone => PINECONE_HOST,
             _ => "server.example.com",
         }
     }
@@ -312,15 +337,81 @@ pub fn server_placeholder(engine: DatabaseType) -> &'static str {
 /// The one host BigQuery's API has; the forms fill it in.
 pub const BIGQUERY_HOST: &str = "bigquery.googleapis.com";
 
-/// The Server text after the engine changes: BigQuery's only host is filled
-/// in, and cleared again when leaving. `None` keeps the text.
+/// Google's one Firestore host and Pinecone's control plane, which names the
+/// host of every index. A local emulator is typed over them.
+const FIRESTORE_HOST: &str = "firestore.googleapis.com";
+const PINECONE_HOST: &str = "api.pinecone.io";
+
+/// The Server text after the engine changes: the only host a service has is
+/// filled in, and cleared again when leaving. `None` keeps the text.
 pub fn server_after_engine_change(current: &str, next: DatabaseType) -> Option<&'static str> {
     let current = current.trim();
-    if next == DatabaseType::BigQuery {
-        (current != BIGQUERY_HOST).then_some(BIGQUERY_HOST)
-    } else {
-        (current == BIGQUERY_HOST).then_some("")
-    }
+    let host = match next {
+        DatabaseType::BigQuery => BIGQUERY_HOST,
+        DatabaseType::Firestore => FIRESTORE_HOST,
+        DatabaseType::Pinecone => PINECONE_HOST,
+        _ => {
+            return [BIGQUERY_HOST, FIRESTORE_HOST, PINECONE_HOST]
+                .contains(&current)
+                .then_some("");
+        }
+    };
+    (current != host).then_some(host)
+}
+
+/// Whether the Azure server picker belongs beside the Server field of a
+/// Microsoft Entra sign-in. It lists Azure SQL servers only.
+pub fn offers_azure_sql_servers(engine: DatabaseType) -> bool {
+    !uses_cluster_uri(engine) && !engine.is_command_engine() && !engine.is_document_store()
+}
+
+/// Catalog keys of the labels over the two sign-in fields; `None` leaves the
+/// field out because the store has nothing to put there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SignInFields {
+    pub user: Option<&'static str>,
+    pub secret: Option<&'static str>,
+}
+
+/// The sign-in fields of `engine`, with the calling form's own wording for a
+/// user name and password.
+pub fn sign_in_fields(
+    engine: DatabaseType,
+    user: &'static str,
+    password: &'static str,
+) -> SignInFields {
+    let (user, secret) = match engine {
+        DatabaseType::DynamoDb => (
+            Some("connections.editor.access_key_id_label"),
+            Some("connections.editor.secret_access_key_label"),
+        ),
+        DatabaseType::CosmosDb => (None, Some("connections.editor.account_key_label")),
+        DatabaseType::Qdrant | DatabaseType::Pinecone => {
+            (None, Some("connections.editor.api_key_label"))
+        }
+        DatabaseType::Firestore => (None, None),
+        _ => (Some(user), Some(password)),
+    };
+    SignInFields { user, secret }
+}
+
+pub fn store_aws_hint() -> String {
+    crate::localization::text("connections.editor.dynamodb_aws_hint")
+}
+
+/// What a document or vector store wants in its fields, in a sentence or two.
+pub fn store_note(engine: DatabaseType) -> Option<String> {
+    let key = match engine {
+        DatabaseType::MongoDb => "connections.editor.engine_note_mongodb",
+        DatabaseType::DynamoDb => "connections.editor.engine_note_dynamodb",
+        DatabaseType::Firestore => "connections.editor.engine_note_firestore",
+        DatabaseType::CosmosDb => "connections.editor.engine_note_cosmosdb",
+        DatabaseType::Cassandra => "connections.editor.engine_note_cassandra",
+        DatabaseType::Qdrant => "connections.editor.engine_note_qdrant",
+        DatabaseType::Pinecone => "connections.editor.engine_note_pinecone",
+        _ => return None,
+    };
+    Some(crate::localization::text(key))
 }
 
 /// Whether the editor lists the SSH tunnel, Kubernetes and AWS Session
@@ -345,6 +436,7 @@ pub fn offers_all_databases(engine: DatabaseType) -> bool {
 pub fn user_name_optional(engine: DatabaseType) -> bool {
     is_file_engine(engine)
         || engine.is_command_engine()
+        || engine.is_document_store()
         || engine.is_dax()
         || engine == DatabaseType::ClickHouse
 }
@@ -352,6 +444,12 @@ pub fn user_name_optional(engine: DatabaseType) -> bool {
 /// Placeholder for the SQL Login user field: says the field may be left
 /// blank where [`user_name_optional`], else shows a typical login.
 pub fn sql_login_user_placeholder(engine: DatabaseType) -> String {
+    if engine == DatabaseType::DynamoDb {
+        return String::new();
+    }
+    if engine.is_document_store() {
+        return crate::localization::text("connections.editor.optional_database_placeholder");
+    }
     if user_name_optional(engine) {
         crate::localization::text("connections.editor.optional_user_placeholder")
     } else {
@@ -379,6 +477,8 @@ pub fn database_placeholder(engine: DatabaseType) -> String {
         DatabaseType::AnalysisServices => "semantic_model.form.model_placeholder",
         DatabaseType::BigQuery => "warehouse.form.project_placeholder",
         DatabaseType::Databricks => "warehouse.form.catalog_placeholder",
+        DatabaseType::Firestore => "connections.editor.firestore_database_placeholder",
+        DatabaseType::DynamoDb => "connections.editor.dynamodb_database_placeholder",
         _ => "connections.editor.optional_database_placeholder",
     })
 }
@@ -389,6 +489,14 @@ pub fn database_placeholder(engine: DatabaseType) -> String {
 pub fn secret_placeholder_key(engine: DatabaseType, generic: &'static str) -> &'static str {
     if engine.is_kql() {
         "connections.editor.kusto_token_placeholder"
+    } else if matches!(
+        engine,
+        DatabaseType::DynamoDb
+            | DatabaseType::CosmosDb
+            | DatabaseType::Qdrant
+            | DatabaseType::Pinecone
+    ) {
+        "connections.editor.store_key_placeholder"
     } else {
         generic
     }
@@ -402,6 +510,10 @@ pub const KUSTO_PASTE_PLACEHOLDER: &str = "https://dataexplorer.azure.com/cluste
 /// [`GENERIC_PASTE_PLACEHOLDER`] for ClickHouse Cloud and self-hosted HTTP endpoints.
 pub const CLICKHOUSE_PASTE_PLACEHOLDER: &str = "https://default:password@service.region.clickhouse.cloud:8443/default  ·  clickhouse://host:8123/default";
 
+/// [`GENERIC_PASTE_PLACEHOLDER`] for MongoDB.
+pub const MONGODB_PASTE_PLACEHOLDER: &str =
+    "mongodb+srv://user:password@cluster0.example.mongodb.net/shop  ·  mongodb://localhost:27017";
+
 /// [`GENERIC_PASTE_PLACEHOLDER`] for a semantic model.
 pub const SEMANTIC_MODEL_PASTE_PLACEHOLDER: &str = "Data Source=powerbi://api.powerbi.com/v1.0/myorg/Workspace;Initial Catalog=Model  ·  https://app.powerbi.com/groups/…/datasets/…";
 
@@ -413,6 +525,8 @@ pub fn paste_placeholder(engine: DatabaseType) -> &'static str {
         KUSTO_PASTE_PLACEHOLDER
     } else if engine == DatabaseType::ClickHouse {
         CLICKHOUSE_PASTE_PLACEHOLDER
+    } else if engine == DatabaseType::MongoDb {
+        MONGODB_PASTE_PLACEHOLDER
     } else {
         GENERIC_PASTE_PLACEHOLDER
     }
@@ -434,6 +548,7 @@ pub fn uses_tls_modes(engine: DatabaseType) -> bool {
             | ConnectionKind::HranaHttp
             | ConnectionKind::Resp
             | ConnectionKind::RedshiftWire
+            | ConnectionKind::DocStore
     )
 }
 
@@ -529,16 +644,20 @@ pub fn authentication_supported(engine: DatabaseType, auth: &AuthenticationType)
                 | DatabaseType::AzureSqlDatabase
                 | DatabaseType::Redis
                 | DatabaseType::Kusto
+                | DatabaseType::CosmosDb
                 | DatabaseType::AnalysisServices
         ),
-        // AWS IAM: RDS/Aurora (PostgreSQL, MySQL) and ElastiCache / MemoryDB
-        // (Redis). Google IAM: Cloud SQL only.
-        AuthenticationType::AwsRdsIam { .. } => matches!(
-            engine.connection_kind(),
-            sqlly_lang::sqlmodel::ConnectionKind::PostgresWire
-                | sqlly_lang::sqlmodel::ConnectionKind::MySqlWire
-                | sqlly_lang::sqlmodel::ConnectionKind::Resp
-        ),
+        // AWS IAM: RDS/Aurora (PostgreSQL, MySQL), ElastiCache / MemoryDB
+        // (Redis) and DynamoDB. Google IAM: Cloud SQL only.
+        AuthenticationType::AwsRdsIam { .. } => {
+            engine == DatabaseType::DynamoDb
+                || matches!(
+                    engine.connection_kind(),
+                    sqlly_lang::sqlmodel::ConnectionKind::PostgresWire
+                        | sqlly_lang::sqlmodel::ConnectionKind::MySqlWire
+                        | sqlly_lang::sqlmodel::ConnectionKind::Resp
+                )
+        }
         AuthenticationType::GcpCloudSqlIam { .. } => matches!(
             engine.connection_kind(),
             sqlly_lang::sqlmodel::ConnectionKind::PostgresWire
@@ -651,7 +770,7 @@ pub fn starting_engine(
                 .max_by_key(|p| p.status.last_connected_at)
                 .map(|p| p.database_type)
         })
-        .filter(|engine| SELECTABLE_ENGINES.contains(engine))
+        .filter(|engine| connection_engine_supported(*engine))
 }
 
 #[cfg(test)]
@@ -781,6 +900,10 @@ mod tests {
             server_placeholder(DatabaseType::Postgres),
             "server.example.com"
         );
+        assert_eq!(
+            server_placeholder(DatabaseType::Sqlite),
+            "/path/to/database.db"
+        );
         assert!(!shows_transport_sections(DatabaseType::Kusto));
         assert!(shows_transport_sections(DatabaseType::SqlServer));
         assert!(!offers_all_databases(DatabaseType::Kusto));
@@ -860,6 +983,77 @@ mod tests {
             server_after_engine_change("db.example.com", DatabaseType::Postgres),
             None
         );
+    }
+
+    #[test]
+    fn a_held_back_engine_is_not_offered() {
+        for engine in SELECTABLE_ENGINES {
+            assert_eq!(
+                labels().contains(&label_for(engine)),
+                sqlly_core::release::is_engine_released(engine)
+            );
+        }
+    }
+
+    #[test]
+    fn stores_with_one_host_fill_it_in_and_take_it_away_again() {
+        for (engine, host) in [
+            (DatabaseType::Firestore, "firestore.googleapis.com"),
+            (DatabaseType::Pinecone, "api.pinecone.io"),
+        ] {
+            assert_eq!(server_after_engine_change("db", engine), Some(host));
+            assert_eq!(server_after_engine_change(host, engine), None);
+            assert_eq!(
+                server_after_engine_change(host, DatabaseType::Postgres),
+                Some("")
+            );
+        }
+        assert_eq!(
+            server_after_engine_change(BIGQUERY_HOST, DatabaseType::Pinecone),
+            Some("api.pinecone.io")
+        );
+    }
+
+    #[test]
+    fn each_store_asks_for_the_sign_in_it_takes() {
+        let fields = |engine| sign_in_fields(engine, "user", "password");
+        let shown = |engine| {
+            (
+                fields(engine).user.is_some(),
+                fields(engine).secret.is_some(),
+            )
+        };
+        assert_eq!(shown(DatabaseType::DynamoDb), (true, true));
+        assert_eq!(shown(DatabaseType::Firestore), (false, false));
+        for engine in [
+            DatabaseType::CosmosDb,
+            DatabaseType::Qdrant,
+            DatabaseType::Pinecone,
+        ] {
+            assert_eq!(shown(engine), (false, true), "{engine:?}");
+        }
+        for engine in [
+            DatabaseType::MongoDb,
+            DatabaseType::Cassandra,
+            DatabaseType::Postgres,
+        ] {
+            assert_eq!(fields(engine).user, Some("user"), "{engine:?}");
+            assert_eq!(fields(engine).secret, Some("password"), "{engine:?}");
+        }
+        for engine in DatabaseType::ALL {
+            assert_eq!(store_note(engine).is_some(), engine.is_document_store());
+            assert_eq!(
+                authentication_supported(engine, &AuthenticationType::EntraBrowser),
+                crate::connection_management::AuthMode::EntraBrowser.supported_for(engine),
+                "{engine:?}"
+            );
+        }
+        assert!(authentication_supported(
+            DatabaseType::CosmosDb,
+            &AuthenticationType::EntraBrowser
+        ));
+        assert!(!offers_azure_sql_servers(DatabaseType::CosmosDb));
+        assert!(offers_azure_sql_servers(DatabaseType::SqlServer));
     }
 
     #[test]
@@ -1081,8 +1275,9 @@ mod tests {
         );
         let mut labels_seen = std::collections::BTreeSet::new();
         for engine in SELECTABLE_ENGINES {
-            assert_eq!(from_label(&label_for(engine)), Some(engine));
-            assert_eq!(from_label(engine.display_name()), Some(engine));
+            let found = sqlly_core::release::is_engine_released(engine).then_some(engine);
+            assert_eq!(from_label(&label_for(engine)), found);
+            assert_eq!(from_label(engine.display_name()), found);
             assert!(labels_seen.insert(label_for(engine)));
         }
     }

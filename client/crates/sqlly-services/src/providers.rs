@@ -21,6 +21,7 @@ use sqlly_ai::catalog::{
 };
 use sqlly_ai::mlx::{MlxSidecarConfig, MlxSidecarEmbeddingProvider, MlxSidecarLlmProvider};
 use sqlly_ai::ollama::{OllamaConfig, OllamaEmbeddingProvider, OllamaLlmProvider};
+use sqlly_ai::outbound::{Client, Feature, SendError, send_to_model};
 
 /// Env vars selecting the LLM / embedding providers. Each accepts `stub` (the
 /// deterministic default), `ollama`, or `mlx`. When a real provider is
@@ -447,7 +448,7 @@ pub struct CloudProviderSpec {
 /// the machine. Auth headers are supplied in the spec and never logged.
 pub struct CloudLlmProvider {
     spec: CloudProviderSpec,
-    client: reqwest::Client,
+    client: Client,
 }
 
 impl CloudLlmProvider {
@@ -455,11 +456,10 @@ impl CloudLlmProvider {
         if spec.model.trim().is_empty() {
             return Err("No model is selected for the cloud provider".to_string());
         }
-        let _ = rustls::crypto::ring::default_provider().install_default();
-        let client = reqwest::Client::builder()
-            .timeout(std::time::Duration::from_secs(90))
-            .build()
-            .map_err(|error| format!("Could not create the cloud AI client: {error}"))?;
+        let client = Client::new(Feature::AiChat, |builder| {
+            builder.timeout(std::time::Duration::from_secs(90))
+        })
+        .map_err(|error| format!("Could not create the cloud AI client: {error}"))?;
         Ok(Self { spec, client })
     }
 
@@ -643,9 +643,15 @@ impl CloudLlmProvider {
         for (header, value) in &self.spec.headers {
             builder = builder.header(header, value);
         }
-        let response = builder.json(&body).send().await.map_err(|error| {
-            sqlly_ai::catalog::LlmError::Other(format!("cloud provider request failed: {error}"))
-        })?;
+        let model = body["model"].as_str().unwrap_or(&self.spec.model);
+        let response = send_to_model(Feature::AiChat, model, builder.json(&body))
+            .await
+            .map_err(|error| {
+                sqlly_ai::catalog::LlmError::Other(match error {
+                    SendError::NotSent(why) => why.to_string(),
+                    SendError::Http(error) => format!("cloud provider request failed: {error}"),
+                })
+            })?;
         let status = response.status();
         let text = response.text().await.map_err(|error| {
             sqlly_ai::catalog::LlmError::Other(format!(

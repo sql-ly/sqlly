@@ -254,7 +254,8 @@ pub async fn join_with_operational(
     let mut retained: Vec<Vec<Option<String>>> = Vec::new();
     let mut rows_read = 0u64;
     let mut truncated = false;
-    while let Some(event) = handle.events.recv().await {
+    loop {
+        let event = handle.events.recv().await.unwrap_or(QueryEvent::Cancelled);
         if cancel.is_cancelled() {
             let _ = queries.cancel(&handle.task_id).await;
             return Err(IngestionError::Cancelled);
@@ -302,7 +303,16 @@ pub async fn join_with_operational(
                 }
             }
             QueryEvent::Error { message } => return Err(IngestionError::Source(message)),
-            QueryEvent::Completed { .. } | QueryEvent::Cancelled => break,
+            QueryEvent::Completed { .. } => break,
+            QueryEvent::Cancelled => {
+                // This read ends itself at the row limit.
+                if truncated {
+                    break;
+                }
+                return Err(IngestionError::Source(
+                    crate::query::STOPPED_EARLY.to_string(),
+                ));
+            }
             _ => {}
         }
     }

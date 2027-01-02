@@ -58,6 +58,12 @@ pub enum DiagnosticFix {
         label: String,
         edits: Vec<sqlly_intel::kql::KqlEdit>,
     },
+    /// The fix of a team style rule (recomputed from the buffer when
+    /// clicked). `label` says when it can change results.
+    Style {
+        label: String,
+        rule: sqlly_intel::style_rules::Rule,
+    },
 }
 
 impl DiagnosticFix {
@@ -65,7 +71,8 @@ impl DiagnosticFix {
         match self {
             DiagnosticFix::AddToGroupBy { label }
             | DiagnosticFix::Kql { label, .. }
-            | DiagnosticFix::KqlEdits { label, .. } => label,
+            | DiagnosticFix::KqlEdits { label, .. }
+            | DiagnosticFix::Style { label, .. } => label,
         }
     }
 }

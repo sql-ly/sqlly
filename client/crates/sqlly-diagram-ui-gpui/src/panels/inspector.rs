@@ -1398,6 +1398,7 @@ impl InspectorPanel {
             .flex()
             .flex_col()
             .flex_1()
+            .min_w_0()
             .overflow_y_scroll()
             .px(px(8.0))
             .py(px(6.0))
@@ -1764,9 +1765,19 @@ impl InspectorPanel {
                     .flex_row()
                     .items_center()
                     .gap(px(6.0))
-                    .child(div().flex_1().truncate().text_size(px(12.0)).child(title))
+                    .w_full()
+                    .min_w_0()
                     .child(
                         div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(12.0))
+                            .child(title),
+                    )
+                    .child(
+                        div()
+                            .flex_shrink_0()
                             .text_size(px(11.0))
                             .text_color(cx.theme().muted_foreground)
                             .child(summary),
@@ -1940,8 +1951,19 @@ impl InspectorPanel {
                             })
                             .tooltip(text("diagram_studio.panels.inspector.column_move_down")),
                     )
-                    .child(div().flex_1().child(Input::new(name_input).small()))
-                    .child(div().w(px(90.0)).child(Input::new(type_input).small()))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(Input::new(name_input).small()),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .max_w(px(90.0))
+                            .child(Input::new(type_input).small()),
+                    )
                     .child(
                         Button::new(("inspector-delete-column", column_key(column_id)))
                             .icon(IconName::Close)
@@ -1958,6 +1980,7 @@ impl InspectorPanel {
                 div()
                     .flex()
                     .flex_row()
+                    .flex_wrap()
                     .items_center()
                     .gap(px(4.0))
                     .child(

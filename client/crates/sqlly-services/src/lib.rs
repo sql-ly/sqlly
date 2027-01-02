@@ -141,12 +141,55 @@ pub mod services;
 pub mod table_snapshot;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod tds_pool;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod team_client;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod team_server;
 pub mod tool_dialects;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod tool_discovery;
 pub mod transfer;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod vpax_package;
+// Workbench tools. Native only.
+#[cfg(not(target_arch = "wasm32"))]
+pub mod agent_hub;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod ai_privacy;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod audit_trail;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod boards;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod delivery;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod dictionary;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod drift;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod jobs;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod lakehouse;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod pg_cockpit;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod publish;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod redis_queues;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod refactor;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod spend;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod staged_import;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod sync_job;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod tool_read;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod vault;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod workload;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BrowserCapability {
@@ -340,7 +383,7 @@ pub use native_dump::{
 pub use query::DefaultQueryExecutor;
 pub use query::multi_target::{
     INDEX_STRIDE, MultiTargetEvent, MultiTargetHandle, MultiTargetSpec, TargetOutcome,
-    run_multi_target,
+    multi_target_channel, run_multi_target,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use query::{

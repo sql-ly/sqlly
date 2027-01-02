@@ -188,6 +188,19 @@ fn a_synced_connection_carries_no_secret_of_any_kind() {
 }
 
 #[test]
+fn a_secret_manager_reference_stays_on_its_mac_and_survives_a_sync() {
+    let secret = sqlly_core::external_secret::ExternalSecret::parse("op://Prod/Orders/password")
+        .unwrap()
+        .to_secret_ref();
+    let profile = secret_laden_profile("orders", secret);
+    let mut incoming = connection_payload(&profile).unwrap();
+    assert!(!incoming.to_string().contains("op://"));
+    secrets::restore_local(&mut incoming, &serde_json::to_value(&profile).unwrap());
+    let restored: ConnectionProfile = serde_json::from_value(incoming).unwrap();
+    assert_eq!(restored.authentication, profile.authentication);
+}
+
+#[test]
 fn files_for_ai_stay_a_choice_of_each_mac() {
     let cloud = tempfile::tempdir().unwrap();
     let (mac_a, mac_b) = (Mac::new(), Mac::new());

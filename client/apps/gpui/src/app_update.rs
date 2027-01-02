@@ -311,6 +311,16 @@ fn normalize_for_filter(text: &str) -> String {
         .to_lowercase()
 }
 
+/// A line of the changelog as plain text: the marks for code, bold and links go,
+/// the words stay. Text in backticks is left as it is.
+fn without_markdown(line: &str) -> String {
+    static MARKS: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"`([^`]+)`|\*\*([^*]+)\*\*|\[([^\[\]]+)\]\((?:https?://|/)[^()\s]*\)")
+            .expect("valid pattern")
+    });
+    MARKS.replace_all(line, "$1$2$3").into_owned()
+}
+
 /// Combines the two update endpoints into what the UI shows: the latest build
 /// downloadable for THIS machine's OS + architecture (already confirmed newer
 /// than the installed one) plus, when available, the changelog diff for the
@@ -334,6 +344,12 @@ pub fn build_update(download: &LatestVersion, since: Option<ChangelogSince>) -> 
                 .filter(|v| !is_newer(&v.version, &latest))
                 .filter_map(|mut v| {
                     v.sections.retain(|s| !is_internal_build_note(s));
+                    for section in &mut v.sections {
+                        section.title = without_markdown(&section.title);
+                        for detail in &mut section.details {
+                            detail.text = without_markdown(&detail.text);
+                        }
+                    }
                     (!v.sections.is_empty()).then_some(v)
                 })
                 .collect()
@@ -416,6 +432,37 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec!["0.97.1", "0.97.0"]
         );
+    }
+
+    #[test]
+    fn notes_are_shown_without_markdown() {
+        for (note, shown) in [
+            (
+                "Values appear as `<redacted>` now",
+                "Values appear as <redacted> now",
+            ),
+            (
+                "**New:** read [the docs](https://sqlly.app/docs)",
+                "New: read the docs",
+            ),
+            // What stands in backticks is text, whatever it looks like.
+            ("`SELECT **` and `a[0](b)`", "SELECT ** and a[0](b)"),
+            // Not Markdown.
+            (
+                "2 * 3, a ` alone, [x] and rows[1]",
+                "2 * 3, a ` alone, [x] and rows[1]",
+            ),
+            ("", ""),
+        ] {
+            assert_eq!(without_markdown(note), shown);
+        }
+
+        let mut feed = since(&["0.39.0"]);
+        feed.versions[0].sections = vec![section("The `sales` case", &["Run `a`."])];
+        let update = build_update(&latest("0.39.0.0"), Some(feed));
+        let shown = &update.versions[0].sections[0];
+        assert_eq!(shown.title, "The sales case");
+        assert_eq!(shown.details[0].text, "Run a.");
     }
 
     #[test]

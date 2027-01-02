@@ -760,6 +760,7 @@ impl AppView {
         let origin = ExecuteOrigin::UserRun;
         let (sql, start) = super::execute::resolve_buffer_sql(&BufferSqlInput {
             command_lines: false,
+            document_store: None,
             origin: &origin,
             proc_mode_active: false,
             selection_range: editor.selection_range(),

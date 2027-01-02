@@ -135,6 +135,8 @@ impl AppView {
                 "sql-to-kql"
             } else if tab.is_extent_xray() {
                 "extent-xray"
+            } else if tab.is_workbench() {
+                "workbench"
             } else if tab.is_kusto_studio() {
                 "kusto-studio"
             } else if tab.snapshot_only {

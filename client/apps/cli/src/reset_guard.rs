@@ -115,6 +115,7 @@ fn saves(command: &Commands) -> Saves {
             | DacpacAction::Script { .. }
             | DacpacAction::Publish { .. } => Saves::No,
         },
+        Commands::Workbench(command) => Saves::Yes.when(command.saves()),
         Commands::Ingest(args) => LANCE_AUDIT.when(args.write),
         Commands::QueryLegacy(args) => Saves::Yes.when(args.spill),
         Commands::Mcp { action, .. } => match action {
@@ -237,6 +238,12 @@ mod tests {
             ("ingest --config a.json", Saves::No),
             ("ingest --config a.json --write", LANCE_AUDIT),
             ("connections list", Saves::No),
+            ("lint a.sql", Saves::No),
+            ("privacy", Saves::No),
+            ("privacy --offline on --yes", Saves::Yes),
+            ("audit verify", Saves::No),
+            ("audit export --format csv --output a.csv", Saves::Yes),
+            ("jobs run nightly", Saves::Yes),
             ("doctor", Saves::No),
             ("kusto format --file a.kql", Saves::No),
         ] {

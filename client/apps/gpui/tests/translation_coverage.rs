@@ -40,6 +40,14 @@ const EXTERNAL_KEY_PREFIX_ALLOWLIST: &[(&str, &str)] = &[
         "the SQLly Embedded team server builds these keys in apps/relay (`self.t(\"access.who\")`, `outcome.{name}`); team_pages_contract_violations keeps its two-way catalog test in place",
     ),
     (
+        "workbench.team_admin.web.",
+        "the SQLly Embedded team server's newer pages ask for these in apps/relay without the prefix (`self.a(\"policy.lock\")`, `right.{name}`); its `words` test checks both directions against en.json",
+    ),
+    (
+        "workbench.publish.server.",
+        "the SQLly Embedded team server's report pages ask for these in apps/relay without the prefix (`say(pages, \"links\")`); its `words` test checks both directions against en.json",
+    ),
+    (
         "services.plans.",
         "the sqlly-intel plan core builds most of these keys from tables (`phrase!`, `step_phrases!`, `op!` and the finding templates) with `concat!` or a prefix, which no literal scan can see; its own tests check both directions against en.json (every key it can emit is there with the same value and location, and every catalog key is one it emits), and those tests are required below",
     ),
@@ -183,16 +191,22 @@ const TECHNICAL_LITERALS: &[&str] = &[
     "identity",
     "id",
     "linux",
+    "lists",
+    "m",
     "mermaid",
     "mt",
     "mymaster",
     "null",
     "pk",
+    "public, app",
+    "public.tmp_*",
     "redis",
     "sa",
     "stacked",
     "stdio",
     "svg",
+    "sync-plan.json",
+    "sync-receipt.json",
     "tabular",
     "txt",
     "ubuntu",
@@ -1391,6 +1405,7 @@ fn service_descriptor_key_uses() -> Vec<KeyUse> {
     let mut files = Vec::new();
     rust_files(&manifest.join("../../crates"), &mut files);
     rust_files(&manifest.join("../cli/src"), &mut files);
+    rust_files(&manifest.join("../relay/src"), &mut files);
     // `#[cfg(test)] mod …_tests;` files hold test-only literals.
     files.retain(|path| {
         path.file_name()
@@ -1413,6 +1428,12 @@ fn service_descriptor_key_uses() -> Vec<KeyUse> {
             if let TokenKind::String(key) = &token.kind
                 && !key.ends_with('.')
                 && (key.starts_with("services.")
+                    // `workbench.boards` is a command, `workbench.action.…` a
+                    // shortcut of another program.
+                    || key.starts_with("workbench.")
+                        && !key.starts_with("workbench.action.")
+                        && looks_like_catalog_key(key)
+                        && key.split('.').count() > 2
                     || key.starts_with("notebook.")
                         && looks_like_catalog_key(key)
                         && key.split('.').count() > 2)
@@ -1938,15 +1959,17 @@ fn is_internal_argument_name(
             .any(|name| tokens[at - 2].ident(name))
         && tokens[at - 1].symbol('(')
         && tokens.get(at + 1).is_some_and(|token| token.symbol(','));
-    // Notebook editor helpers whose string arguments are spec field names,
-    // element-id parts or format codes, never shown text.
+    // Helpers whose string arguments are spec field names, element-id parts,
+    // format codes or words of a command, never shown text.
     let id_helper = enclosing_call_name(tokens, at).is_some_and(|name| {
         [
+            "act_or_ask",
             "capacity_grid",
             "column_choice",
             "currency",
             "drop_fields",
             "encoding",
+            "job_args",
             "option_row",
             "set_spec_field",
             "toggles",
@@ -1973,7 +1996,12 @@ fn is_internal_argument_name(
         || at >= 2 && tokens[at - 1].symbol('=') && tokens[at - 2].symbol('!')
         || tokens.get(at + 1).is_some_and(|token| token.symbol('!'))
             && tokens.get(at + 2).is_some_and(|token| token.symbol('='));
-    named_helper || id_helper || format_argument || match_sentinel
+    // `job["schedule"]`: the name of a JSON field.
+    let index = at >= 2
+        && tokens[at - 1].symbol('[')
+        && tokens.get(at + 1).is_some_and(|token| token.symbol(']'))
+        && (matches!(tokens[at - 2].kind, TokenKind::Ident(_)) || tokens[at - 2].symbol(']'));
+    named_helper || id_helper || format_argument || match_sentinel || index
 }
 
 /// Whether `value` could only be part of an id: lowercase words and joiners.
@@ -2440,6 +2468,36 @@ fn scanner_handles_raw_strings_named_placeholders_and_test_modules() {
 /// `(file, enclosing fn, justification)`. Every entry must still match an
 /// unresolved call site, so the list only shrinks.
 const FORMAT_CONTRACT_UNRESOLVED: &[(&str, &str, &str)] = &[
+    (
+        "src/connection_editor.rs",
+        "render",
+        "the two sign-in labels are brace-free keys from engine_form::sign_in_fields, read through text()",
+    ),
+    (
+        "src/connection_management/tree.rs",
+        "render_connections_pane",
+        "the two sign-in labels are brace-free keys from engine_form::sign_in_fields, read through text()",
+    ),
+    (
+        "src/menu_bar.rs",
+        "workbench_menus",
+        "the submenu names are the brace-free keys of workbench::MENU_GROUPS, read through text()",
+    ),
+    (
+        "src/workbench/privacy.rs",
+        "table",
+        "the column headings are brace-free workbench.privacy.* keys written at each call, read through text()",
+    ),
+    (
+        "src/workbench/workload/mod.rs",
+        "table",
+        "the column headings are brace-free workbench.workload.* keys written at each call, read through text()",
+    ),
+    (
+        "src/workbench/publish/mod.rs",
+        "say",
+        "publish::model::Problem carries each key with its arguments; its test every_problem_has_the_values_its_text_needs checks them",
+    ),
     (
         "src/app/lance.rs",
         "open_create_namespace_dialog",

@@ -191,7 +191,7 @@ pub async fn load_relational_schema(
     database: &str,
 ) -> Result<StudioSchema, String> {
     let db = profile.database_type;
-    if db.is_command_engine() {
+    if db.is_command_engine() || db.is_document_store() {
         return Ok(StudioSchema::default());
     }
     let tables = services
@@ -305,7 +305,7 @@ pub fn type_count_sql(db: DatabaseType, node_type: &NodeTypeDef) -> Option<Strin
         | NodeSource::PgqVertex { table, .. } => table,
         _ => return None,
     };
-    if db.is_command_engine() {
+    if db.is_command_engine() || db.is_document_store() {
         return None;
     }
     let name = match &table.schema {

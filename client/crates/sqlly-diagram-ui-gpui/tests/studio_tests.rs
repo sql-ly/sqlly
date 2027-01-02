@@ -264,8 +264,9 @@ fn export_produces_an_artifact_through_the_hook(cx: &mut gpui::TestAppContext) {
     ensure_components_initialized(cx);
     let hook_artifacts = artifacts.clone();
     let hooks = DiagramIoHooks {
-        export_sink: Some(Arc::new(move |artifact| {
+        export_sink: Some(Arc::new(move |artifact, _| {
             hook_artifacts.lock().unwrap().push(artifact);
+            gpui::Task::ready(())
         })),
         ..Default::default()
     };
@@ -300,11 +301,11 @@ fn import_opens_a_new_diagram_through_the_event(cx: &mut gpui::TestAppContext) {
     let hook_opened = opened.clone();
     let ddl = b"CREATE TABLE imported_items (id integer primary key);".to_vec();
     let hooks = DiagramIoHooks {
-        import_source: Some(Arc::new(move |_format| {
-            Ok(Some(sqlly_diagram_ui_gpui::panels::ImportPayload {
+        import_source: Some(Arc::new(move |_format, _| {
+            gpui::Task::ready(Ok(Some(sqlly_diagram_ui_gpui::panels::ImportPayload {
                 bytes: ddl.clone(),
                 suggested_name: "imported.sql".to_owned(),
-            }))
+            })))
         })),
         ..Default::default()
     };
@@ -336,6 +337,7 @@ fn import_opens_a_new_diagram_through_the_event(cx: &mut gpui::TestAppContext) {
         .detach();
         studio.request_import(ImportFormat::SqlDdl, cx);
     });
+    cx.run_until_parked();
     let opened_list = opened.lock().unwrap();
     assert_eq!(
         opened_list.len(),
@@ -679,7 +681,9 @@ const PANEL_KEYS: &[&str] = &[
     "diagram_studio.panels.toolbar.layout_grid",
     "diagram_studio.panels.toolbar.fit",
     "diagram_studio.panels.toolbar.dbml",
-    "diagram_studio.panels.toolbar.refresh",
+    "workbench.schema_design.toolbar.compare",
+    "workbench.schema_design.toolbar.import_design_file",
+    "workbench.schema_design.toolbar.export_design_file",
     "diagram_studio.panels.toolbar.ai_convert",
     "diagram_studio.panels.toolbar.save",
     "diagram_studio.panels.toolbar.import_menu",

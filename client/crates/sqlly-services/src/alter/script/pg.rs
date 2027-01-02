@@ -2,7 +2,7 @@
 
 use sqlly_lang::sqlmodel::DatabaseType;
 
-use crate::alter::diff::{Change, ChangeSet};
+use crate::alter::diff::{Change, ChangeSet, types_equal};
 use crate::alter::script::{
     AlterScript, RenderOptions, apply_view_wrap, collect_changes, header, is_add_col, is_add_fk,
     is_add_index, is_alter_type, is_drop_col, is_drop_fk, is_drop_index, is_replace_pk,
@@ -20,7 +20,8 @@ pub fn render(
     let mut warnings = Vec::new();
     let mut manual_review = set.manual_review.clone();
     for change in &set.changes {
-        if let Change::AlterColumnType { name, to, .. } = change
+        if let Change::AlterColumnType { name, from, to } = change
+            && !types_equal(&from.data_type, &to.data_type)
             && !opts.pg_using.contains_key(name)
         {
             warnings.push(format!(
@@ -62,11 +63,19 @@ pub fn render(
     }
     for c in collect_changes(set, is_replace_pk) {
         if let Change::ReplacePrimaryKey {
-            constraint_name, ..
+            from,
+            constraint_name,
+            ..
         } = c
-            && let Some(cn) = constraint_name
         {
-            alter_clauses.push(format!("DROP CONSTRAINT {}", db.quote_identifier(cn)));
+            if let Some(cn) = constraint_name {
+                alter_clauses.push(format!("DROP CONSTRAINT {}", db.quote_identifier(cn)));
+            } else if !from.is_empty() {
+                warnings.push(
+                    "The name of the old primary key could not be read, so this script does not drop it. Drop it first."
+                        .into(),
+                );
+            }
         }
     }
     for c in collect_changes(set, is_set_default) {
@@ -80,7 +89,10 @@ pub fn render(
         }
     }
     for c in collect_changes(set, is_alter_type) {
-        if let Change::AlterColumnType { name, to, .. } = c {
+        // The change also stands for NULL alone.
+        if let Change::AlterColumnType { name, from, to } = c
+            && !types_equal(&from.data_type, &to.data_type)
+        {
             let using = opts
                 .pg_using
                 .get(name)

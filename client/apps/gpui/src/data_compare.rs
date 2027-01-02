@@ -314,6 +314,11 @@ fn compare_error_message(error: CompareError) -> String {
 }
 
 impl DataComparePane {
+    #[cfg(test)]
+    pub(crate) fn offered(&self) -> &[ConnectionProfile] {
+        &self.profiles
+    }
+
     pub fn new(
         context: ToolDialogContext,
         router: ServiceRouter,
@@ -321,7 +326,7 @@ impl DataComparePane {
         cx: &mut gpui::Context<Self>,
     ) -> Self {
         let profiles = ConnectionStore::global()
-            .list()
+            .list_to_pick()
             .into_iter()
             .filter(|profile| collect_objects_sql(profile.database_type, "probe").is_ok())
             .take(MAX_COMPARE_PROFILES)

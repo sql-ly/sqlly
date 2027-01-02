@@ -1,237 +1,103 @@
-//! Saved chart library entry points: the Tools-menu / palette actions, the
-//! "Save chart to library…" prompt raised by a results view, and the Open
-//! flow that re-runs a saved chart on its own connection with the Chart tab
-//! applied.
+//! Pinning a result to a board, and the menu command that opens the boards.
 
 use super::*;
 
 impl AppView {
-    /// Open the Saved Charts panel (Tools menu / palette).
-    pub(super) fn handle_saved_charts(
+    /// Tools ▸ Boards. Saved charts and the chart dashboard live there too.
+    pub(super) fn handle_open_boards(
         &mut self,
-        _action: &SavedCharts,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        #[cfg(target_arch = "wasm32")]
-        {
-            let _ = window;
-            self.set_status(
-                StatusLevel::Info,
-                crate::browser_preview::unavailable(&crate::localization::text(
-                    "shell.charts.saved_unavailable",
-                )),
-            );
-            cx.notify();
-        }
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            if self.overlays.saved_charts_panel.is_some() {
-                return;
-            }
-            let store = crate::saved_charts::SavedChartStore::default_store();
-            let view =
-                cx.new(|cx| crate::saved_charts_panel::SavedChartsPanel::new(store, window, cx));
-            cx.subscribe(&view, Self::handle_saved_charts_panel_event)
-                .detach();
-            self.overlays.saved_charts_panel = Some(view);
-            cx.notify();
-        }
-    }
-
-    /// Open the Chart Dashboard (Tools menu / palette).
-    pub(super) fn handle_chart_dashboard(
-        &mut self,
-        _action: &ChartDashboardTool,
+        _action: &OpenBoards,
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         #[cfg(target_arch = "wasm32")]
-        {
-            self.set_status(
-                StatusLevel::Info,
-                crate::browser_preview::unavailable(&crate::localization::text(
-                    "shell.charts.dashboard_unavailable",
-                )),
-            );
-            cx.notify();
-        }
+        self.boards_unavailable(cx);
         #[cfg(not(target_arch = "wasm32"))]
-        {
-            self.open_chart_dashboard(cx);
-        }
+        self.open_workbench(crate::workbench::Surface::Boards, cx);
     }
 
-    /// Raised by a results view's "Save chart to library…": the workbench
-    /// owns the connection, so it fills in the draft and shows the prompt.
-    pub(super) fn open_save_chart_prompt(
+    /// Boards are files on this computer, which a browser tab does not have.
+    #[cfg(target_arch = "wasm32")]
+    fn boards_unavailable(&mut self, cx: &mut Context<Self>) {
+        self.set_status(
+            StatusLevel::Info,
+            crate::browser_preview::unavailable(&crate::localization::text(
+                "workbench.boards.tab_title",
+            )),
+        );
+        cx.notify();
+    }
+
+    /// Raised by a results view's "Pin to board…".
+    pub(super) fn open_pin_dialog(
         &mut self,
-        spec: crate::result_chart::ResultChartSpec,
-        sql: String,
+        asked: &crate::results::PinRequest,
         cx: &mut Context<Self>,
     ) {
         #[cfg(target_arch = "wasm32")]
         {
-            let _ = (spec, sql);
-            self.set_status(
-                StatusLevel::Info,
-                crate::browser_preview::unavailable(&crate::localization::text(
-                    "shell.charts.save_prompt_unavailable",
-                )),
-            );
-            cx.notify();
+            let _ = (&asked.profile, &asked.sql, asked.result_set_index);
+            let _ = (&asked.columns, &asked.rows, asked.truncated, &asked.chart);
+            self.boards_unavailable(cx);
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let Some(profile) = self.active_profile.clone() else {
+            let Some(profile) = asked
+                .profile
+                .clone()
+                .or_else(|| self.active_profile.clone())
+            else {
                 self.set_status(
                     StatusLevel::Info,
-                    crate::localization::text("shell.charts.connect_before_save"),
+                    crate::localization::text("workbench.boards.connect_first"),
                 );
                 cx.notify();
                 return;
             };
-            let draft = crate::saved_charts::SavedChartDraft {
-                name: String::new(),
-                connection_id: Some(profile.id.0.to_string()),
-                connection_name: profile.name.clone(),
-                database: profile.database.clone(),
-                sql,
-                spec,
-                refresh_secs: None,
+            // Which statement of a script made this result must be certain. A
+            // text that cannot be pinned as it is opens for the person to
+            // correct, and is checked when they press Pin.
+            let sql = sqlly_services::boards::statement_of_result(
+                &asked.sql,
+                asked.result_set_index,
+                profile.database_type,
+            )
+            .unwrap_or_else(|_| asked.sql.clone());
+            let table = sqlly_services::tool_read::ToolTable {
+                columns: asked.columns.clone(),
+                rows: asked.rows.clone(),
+                truncated: asked.truncated,
             };
-            let store = crate::saved_charts::SavedChartStore::default_store();
-            let view = cx.new(|_cx| crate::saved_charts_panel::SaveChartDialog::new(store, draft));
-            cx.subscribe(&view, Self::handle_save_chart_dialog_event)
-                .detach();
-            self.overlays.save_chart_dialog = Some(view);
+            if let Err(why) = crate::saved_charts::move_old_charts() {
+                self.set_status(StatusLevel::Error, why);
+            }
+            let chart = asked.chart.as_ref().map(crate::saved_charts::tile_view);
+            let store = sqlly_services::boards::BoardStore::default_location();
+            let dialog =
+                cx.new(|_| crate::board_pin::PinDialog::pin(store, profile, sql, &table, chart));
+            cx.subscribe(&dialog, Self::handle_pin_event).detach();
+            self.overlays.pin_dialog = Some(dialog);
             cx.notify();
         }
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    pub(super) fn open_chart_dashboard(&mut self, cx: &mut Context<Self>) {
-        if let Some(existing) = &self.overlays.chart_dashboard {
-            existing.update(cx, |dashboard, cx| dashboard.reload(cx));
-            cx.notify();
-            return;
+    fn handle_pin_event(
+        &mut self,
+        _dialog: Entity<crate::board_pin::PinDialog>,
+        event: &crate::board_pin::PinEvent,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            crate::board_pin::PinEvent::Pinned { name, .. } => self.set_status(
+                StatusLevel::Info,
+                crate::localization::format("workbench.boards.pinned_status", &[("name", name)]),
+            ),
+            crate::board_pin::PinEvent::Closed => {
+                self.overlays.pin_dialog = None;
+                self.restore_editor_focus(cx);
+            }
         }
-        let store = crate::saved_charts::SavedChartStore::default_store();
-        let router = self.service_router.clone();
-        let view = cx.new(|cx| crate::chart_dashboard::ChartDashboard::new(store, router, cx));
-        cx.subscribe(&view, Self::handle_chart_dashboard_event)
-            .detach();
-        self.overlays.chart_dashboard = Some(view);
         cx.notify();
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(super) fn handle_chart_dashboard_event(
-        &mut self,
-        _view: Entity<crate::chart_dashboard::ChartDashboard>,
-        event: &crate::tool_dialog::ToolDialogEvent,
-        cx: &mut Context<Self>,
-    ) {
-        if self.apply_tool_dialog_event(event, cx) {
-            self.overlays.chart_dashboard = None;
-            self.restore_editor_focus(cx);
-            cx.notify();
-        }
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(super) fn handle_save_chart_dialog_event(
-        &mut self,
-        _view: Entity<crate::saved_charts_panel::SaveChartDialog>,
-        event: &crate::saved_charts_panel::SaveChartDialogEvent,
-        cx: &mut Context<Self>,
-    ) {
-        match event {
-            crate::saved_charts_panel::SaveChartDialogEvent::Saved(chart) => {
-                self.set_status(
-                    StatusLevel::Info,
-                    crate::localization::format(
-                        "shell.charts.saved_status",
-                        &[("name", &chart.name)],
-                    ),
-                );
-                // Surfaces already showing the library pick up the new entry.
-                if let Some(panel) = &self.overlays.saved_charts_panel {
-                    panel.update(cx, |panel, cx| panel.refresh(cx));
-                }
-                if let Some(dashboard) = &self.overlays.chart_dashboard {
-                    dashboard.update(cx, |dashboard, cx| dashboard.reload(cx));
-                }
-                cx.notify();
-            }
-            crate::saved_charts_panel::SaveChartDialogEvent::Closed => {
-                self.overlays.save_chart_dialog = None;
-                self.restore_editor_focus(cx);
-                cx.notify();
-            }
-        }
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(super) fn handle_saved_charts_panel_event(
-        &mut self,
-        _view: Entity<crate::saved_charts_panel::SavedChartsPanel>,
-        event: &crate::saved_charts_panel::SavedChartsPanelEvent,
-        cx: &mut Context<Self>,
-    ) {
-        match event {
-            crate::saved_charts_panel::SavedChartsPanelEvent::Open(chart) => {
-                self.open_saved_chart(chart.as_ref().clone(), cx);
-            }
-            crate::saved_charts_panel::SavedChartsPanelEvent::OpenDashboard => {
-                self.open_chart_dashboard(cx);
-            }
-            crate::saved_charts_panel::SavedChartsPanelEvent::Status { level, message } => {
-                self.set_status(*level, message.clone());
-                cx.notify();
-            }
-            crate::saved_charts_panel::SavedChartsPanelEvent::Closed => {
-                self.overlays.saved_charts_panel = None;
-                self.restore_editor_focus(cx);
-                cx.notify();
-            }
-        }
-    }
-
-    /// Run a saved chart: retarget to its connection and database (connecting
-    /// if needed), open its SQL — led by `-- sqlly view: chart` and its chart
-    /// directive — in a new tab, and execute through the normal path so every
-    /// gate (params, safety review, read-only locks) still applies. The
-    /// results view then opens the Chart tab with the saved layout itself.
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(super) fn open_saved_chart(
-        &mut self,
-        chart: crate::saved_charts::SavedChart,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(profile) = crate::chart_dashboard::resolve_profile(&chart) else {
-            self.set_status(
-                StatusLevel::Error,
-                crate::localization::format(
-                    "shell.charts.connection_missing",
-                    &[
-                        ("connection", &chart.connection_name),
-                        ("name", &chart.name),
-                    ],
-                ),
-            );
-            cx.notify();
-            return;
-        };
-        let sql = chart.runnable_sql();
-        let id = chart.id.clone();
-        self.with_explorer_target_active(Some(profile), cx, move |app, cx| {
-            app.new_tab(cx, Some(sql));
-            let tab_idx = app.active_tab;
-            app.execute_query(tab_idx, cx);
-            let _ = crate::saved_charts::SavedChartStore::default_store()
-                .touch_last_run(&id, chrono::Utc::now().timestamp_millis());
-            cx.notify();
-        });
     }
 }

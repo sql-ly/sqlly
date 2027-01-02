@@ -31,7 +31,7 @@ mod shape;
 pub use self::emit::{ConversionItem, ConversionReport, DdlEmission, emit_ddl};
 pub use self::parse::{
     DEFAULT_MAX_DDL_BYTES, DEFAULT_MAX_RECURSION_DEPTH, DdlImport, DdlMergeResult, OpaqueStatement,
-    import_ddl, import_ddl_with_limit, merge_ddl_into, merge_ddl_into_with_ids,
+    import_ddl, import_ddl_with_limit, merge_ddl_into, merge_ddl_into_with_ids, read_type,
 };
 pub use self::shape::{
     ColumnShape, ConstraintShape, EntityShape, IndexShape, RelationshipShape, Shape, TypeShape,
@@ -327,6 +327,7 @@ pub(crate) const RESERVED_WORDS: &[&str] = &[
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sqlly_diagram_model::Dialect;
 
     #[test]
     fn seeded_ids_are_deterministic_and_unique() {
@@ -351,5 +352,30 @@ mod tests {
             Some("timestamp with time zone")
         );
         assert_eq!(canonical_type_name("vendor_type"), None);
+    }
+
+    #[test]
+    fn a_typed_type_reads_like_an_imported_one() {
+        let read = |text: &str, dialect| {
+            let spec = read_type(text, dialect);
+            assert_eq!(spec.raw, text.trim());
+            (spec.name, spec.length, spec.precision, spec.scale)
+        };
+        let plain = |name: &str| (name.to_owned(), None, None, None);
+        assert_eq!(read(" bigint ", Dialect::Postgres), plain("bigint"));
+        assert_eq!(
+            read("varchar(255)", Dialect::MySql),
+            ("character varying".to_owned(), Some(255), None, None)
+        );
+        assert_eq!(
+            read("decimal(12, 2)", Dialect::SqlServer),
+            ("numeric".to_owned(), None, Some(12), Some(2))
+        );
+        assert_eq!(
+            read("timestamp(3) with time zone", Dialect::Postgres),
+            plain("timestamp with time zone")
+        );
+        assert_eq!(read("Mood", Dialect::Postgres), plain("mood"));
+        assert_eq!(read("not a type(", Dialect::Postgres), plain("not a type("));
     }
 }

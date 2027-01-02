@@ -273,10 +273,31 @@ fn golden_mysql_people_instant_algorithm() {
     assert_golden_eq(&script.sql, EXPECTED_MYSQL_INSTANT);
 }
 
+/// The people table as SQLite holds it, with a new type, column and indexes.
+fn sqlite_people(views: Vec<DependentView>) -> (TableSnapshot, TableDraft) {
+    let mut snapshot = people_snapshot();
+    snapshot.schema = None;
+    snapshot.columns[0].identity = false;
+    snapshot.pk_constraint_name = None;
+    snapshot.dependent_views = views;
+    snapshot.stored_index_ddl =
+        vec!["CREATE INDEX IX_people_name ON people (name COLLATE NOCASE);".into()];
+    snapshot.stored_table_ddl = Some(
+        "CREATE TABLE people (id int NOT NULL PRIMARY KEY, name nvarchar(50) NOT NULL, email nvarchar(100) DEFAULT (''), org_id int REFERENCES orgs (id))"
+            .into(),
+    );
+    let mut draft = people_draft(&snapshot);
+    draft.columns[2].def = snapshot.columns[2].clone();
+    for index in &mut draft.indexes {
+        index.columns = vec!["email".into()];
+    }
+    draft.indexes.push(snapshot.indexes[0].clone());
+    (snapshot, draft)
+}
+
 #[test]
 fn golden_sqlite_people_rebuild() {
-    let snapshot = people_snapshot();
-    let draft = people_draft(&snapshot);
+    let (snapshot, draft) = sqlite_people(Vec::new());
     let set = people_change_set(&snapshot, &draft);
     let script = render(
         DatabaseType::Sqlite,
@@ -290,7 +311,7 @@ fn golden_sqlite_people_rebuild() {
     assert!(sql.contains("-- Step 1:"));
     assert!(sql.contains("-- Step 1b:"));
     assert!(sql.contains(
-        "INSERT INTO \"new_people\" (\"id\", \"name\", \"email_address\", \"org_id\") SELECT \"id\", \"name\", \"email\", \"org_id\" FROM \"dbo\".\"people\";"
+        "INSERT INTO \"new_people\" (\"id\", \"name\", \"email\", \"org_id\") SELECT \"id\", \"name\", \"email\", \"org_id\" FROM \"people\";"
     ));
     assert_golden_eq(sql, EXPECTED_SQLITE);
 }
@@ -370,11 +391,10 @@ fn golden_index_options_mysql() {
 
 #[test]
 fn golden_index_options_sqlite() {
-    let snapshot = people_snapshot();
-    let mut draft = people_draft(&snapshot);
+    let (snapshot, mut draft) = sqlite_people(Vec::new());
     draft.indexes.push(index_def(
         "IX_people_hash",
-        vec!["email_address"],
+        vec!["email"],
         false,
         None,
         Some("hash"),
@@ -460,8 +480,7 @@ fn golden_dependent_views_mysql() {
 
 #[test]
 fn golden_dependent_views_sqlite() {
-    let snapshot = people_views_snapshot();
-    let draft = people_draft(&snapshot);
+    let (snapshot, draft) = sqlite_people(people_views_snapshot().dependent_views);
     let set = people_change_set(&snapshot, &draft);
     let script = render(
         DatabaseType::Sqlite,
@@ -626,6 +645,94 @@ fn postgres_drops_the_old_primary_key_before_relaxing_its_column() {
     let relax = sql.find("ALTER COLUMN \"a\" DROP NOT NULL").expect(&sql);
     let add_pk = sql.find("PRIMARY KEY (\"b\")").expect(&sql);
     assert!(drop_pk < relax && relax < add_pk, "{sql}");
+}
+
+#[test]
+fn postgres_leaves_the_type_alone_when_only_null_changes() {
+    let snapshot = TableSnapshot {
+        schema: Some("public".into()),
+        table: "t".into(),
+        columns: vec![mysql_col("a", "integer", false, None)],
+        ..Default::default()
+    };
+    let mut draft = orders_draft(&snapshot);
+    draft.columns[0].def.nullable = true;
+    let sql = render(
+        DatabaseType::Postgres,
+        &snapshot,
+        &draft,
+        &diff(&snapshot, &draft),
+        &RenderOptions::default(),
+    )
+    .expect("render")
+    .sql;
+    assert!(sql.contains("ALTER COLUMN \"a\" DROP NOT NULL"), "{sql}");
+    assert!(!sql.contains("TYPE") && !sql.contains("cast"), "{sql}");
+}
+
+#[test]
+fn mysql_restates_only_a_column_it_can_write_in_full() {
+    let mut snapshot = orders_snapshot();
+    for (column, loses) in [
+        ("id", false),
+        ("status", true),
+        ("qty", false),
+        ("created", false),
+    ] {
+        let found = sqlly_services::alter::mysql_restating_loses(&snapshot, column);
+        assert_eq!(found, loses, "{column}");
+    }
+    snapshot.stored_table_ddl = None;
+    assert!(sqlly_services::alter::mysql_restating_loses(
+        &snapshot, "qty"
+    ));
+
+    // MySQL 8 names the table's own collation on each of its text columns.
+    let table = ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci";
+    for (column, end, loses) in [
+        ("COLLATE utf8mb4_unicode_ci NOT NULL", table, false),
+        (
+            "CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci",
+            table,
+            false,
+        ),
+        ("COLLATE utf8mb4_bin NOT NULL", table, true),
+        ("CHARACTER SET latin1 NOT NULL", table, true),
+        (
+            "COLLATE utf8mb4_bin",
+            ") ENGINE=InnoDB COMMENT='a COLLATE=utf8mb4_bin'",
+            true,
+        ),
+    ] {
+        snapshot.stored_table_ddl = Some(format!(
+            "CREATE TABLE `orders` (\n  `status` varchar(20) {column}\n{end}"
+        ));
+        let found = sqlly_services::alter::mysql_restating_loses(&snapshot, "status");
+        assert_eq!(found, loses, "{column} {end}");
+    }
+}
+
+#[test]
+fn sql_server_drops_no_key_from_a_table_without_one() {
+    let mut snapshot = people_snapshot();
+    snapshot.primary_key.clear();
+    snapshot.pk_constraint_name = None;
+    let mut draft = orders_draft(&snapshot);
+    draft.indexes.clone_from(&snapshot.indexes);
+    draft.foreign_keys.clone_from(&snapshot.foreign_keys);
+    draft.primary_key = vec!["id".into()];
+    let set = diff(&snapshot, &draft);
+    let sql = render(
+        DatabaseType::SqlServer,
+        &snapshot,
+        &draft,
+        &set,
+        &RenderOptions::default(),
+    )
+    .expect("render")
+    .sql;
+    assert!(sql.contains("PRIMARY KEY"), "{sql}");
+    assert!(!sql.contains("DROP CONSTRAINT"), "{sql}");
 }
 
 // ---------------------------------------------------------------------------
@@ -1138,11 +1245,13 @@ fn write_golden_fixtures() {
         mysql_instant.sql,
     )
     .expect("write mysql instant");
+    let (lite, lite_draft) = sqlite_people(Vec::new());
+    let lite_set = people_change_set(&lite, &lite_draft);
     let sqlite = render(
         DatabaseType::Sqlite,
-        &snapshot,
-        &draft,
-        &set,
+        &lite,
+        &lite_draft,
+        &lite_set,
         &RenderOptions::default(),
     )
     .expect("sqlite");
@@ -1216,19 +1325,19 @@ fn write_golden_fixtures() {
     )
     .expect("write index mysql");
 
-    let mut sqlite_draft = people_draft(&snapshot);
+    let mut sqlite_draft = lite_draft.clone();
     sqlite_draft.indexes.push(index_def(
         "IX_people_hash",
-        vec!["email_address"],
+        vec!["email"],
         false,
         None,
         Some("hash"),
         Some(80),
     ));
-    let sqlite_set = people_change_set(&snapshot, &sqlite_draft);
+    let sqlite_set = people_change_set(&lite, &sqlite_draft);
     let index_sqlite = render(
         DatabaseType::Sqlite,
-        &snapshot,
+        &lite,
         &sqlite_draft,
         &sqlite_set,
         &RenderOptions::default(),
@@ -1272,11 +1381,12 @@ fn write_golden_fixtures() {
     .expect("views mysql");
     std::fs::write("tests/alter_golden/people_views_mysql.sql", views_mysql.sql)
         .expect("write views mysql");
+    let (lite_views, _) = sqlite_people(people_views_snapshot().dependent_views);
     let views_sqlite = render(
         DatabaseType::Sqlite,
-        &views_snapshot,
-        &views_draft,
-        &views_set,
+        &lite_views,
+        &lite_draft,
+        &lite_set,
         &RenderOptions::default(),
     )
     .expect("views sqlite");

@@ -907,6 +907,8 @@ impl ManualTxTabState {
 pub struct ActiveMultiRun {
     pub task_ids: std::sync::Arc<std::sync::Mutex<Vec<Option<String>>>>,
     pub services: Vec<sqlly_services::Services>,
+    /// Set when the run is stopped.
+    pub stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 /// A run between its start and its query id. `stop` is set when it is stopped
@@ -1011,6 +1013,9 @@ pub struct QueryTab {
     /// Session-only Extent X-ray tab (one Kusto table's extents).
     #[cfg(not(target_arch = "wasm32"))]
     pub extent_xray: Option<Entity<crate::extent_xray::ExtentXrayView>>,
+    /// Session-only workbench tool tab (see `crate::workbench::Surface`).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub workbench: Option<Entity<crate::workbench::WorkbenchView>>,
     /// Session-only Kusto Studio tab (one connection and database).
     #[cfg(not(target_arch = "wasm32"))]
     pub kusto_studio: Option<Entity<crate::kusto_studio::KustoStudioView>>,
@@ -1260,6 +1265,8 @@ impl QueryTab {
             #[cfg(not(target_arch = "wasm32"))]
             extent_xray: None,
             #[cfg(not(target_arch = "wasm32"))]
+            workbench: None,
+            #[cfg(not(target_arch = "wasm32"))]
             kusto_studio: None,
             notebook: None,
             notebook_path: None,
@@ -1404,6 +1411,14 @@ impl QueryTab {
         false
     }
 
+    /// A workbench tool tab, which only native builds have.
+    pub fn is_workbench(&self) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        return self.workbench.is_some();
+        #[cfg(target_arch = "wasm32")]
+        false
+    }
+
     /// This tab is a Kusto Studio (never on the browser build).
     pub fn is_kusto_studio(&self) -> bool {
         #[cfg(not(target_arch = "wasm32"))]
@@ -1443,6 +1458,7 @@ impl QueryTab {
         #[cfg(not(target_arch = "wasm32"))]
         let view = view
             .or_else(|| self.report_servers.clone().map(gpui::AnyView::from))
+            .or_else(|| self.workbench.clone().map(gpui::AnyView::from))
             .or_else(|| self.kusto_studio.clone().map(gpui::AnyView::from))
             .or_else(|| self.access_review_view());
         view
@@ -1462,6 +1478,7 @@ impl QueryTab {
             || self.model_explorer.is_some()
             || self.sql_to_kql.is_some()
             || self.is_extent_xray()
+            || self.is_workbench()
             || self.is_kusto_studio()
             || self.is_diagram()
     }

@@ -265,6 +265,17 @@ impl LoopbackServer {
         .await
     }
 
+    /// Bind a port the system picks, for a server that takes any
+    /// (RFC 8252, section 7.3).
+    pub async fn bind_any_port(
+        expected_path: &'static str,
+        expected_state: impl Into<String>,
+        idle_timeout: Duration,
+        pages: LoopbackPages,
+    ) -> Result<Arc<Self>, LoopbackError> {
+        Self::try_bind_to_port(0, expected_path, expected_state, idle_timeout, pages).await
+    }
+
     async fn try_bind_to_port(
         port: u16,
         expected_path: &'static str,

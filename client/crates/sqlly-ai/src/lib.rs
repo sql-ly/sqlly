@@ -19,4 +19,6 @@ pub mod ollama;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod openai_embed;
 #[cfg(not(target_arch = "wasm32"))]
+pub mod outbound;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod rerank;

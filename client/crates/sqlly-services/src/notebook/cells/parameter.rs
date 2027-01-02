@@ -532,8 +532,8 @@ pub async fn collect_options_masking(
     limited.limit = Some(bound.limit);
     let mut collector: Option<OptionsCollector> = None;
     let mut hidden = Vec::new();
-    while let Some(event) = events.recv().await {
-        match event {
+    loop {
+        match events.recv().await.unwrap_or(QueryEvent::Cancelled) {
             QueryEvent::ResultSet { index: 0, columns } => {
                 hidden = masked(&columns);
                 let names: Vec<String> = columns.into_iter().map(|c| c.name).collect();
@@ -562,7 +562,10 @@ pub async fn collect_options_masking(
                 break;
             }
             QueryEvent::Error { message } => return Err(OptionsError::Query(message)),
-            QueryEvent::Completed { .. } | QueryEvent::Cancelled => break,
+            QueryEvent::Completed { .. } => break,
+            QueryEvent::Cancelled => {
+                return Err(OptionsError::Query(crate::query::STOPPED_EARLY.to_string()));
+            }
             _ => {}
         }
     }

@@ -34,6 +34,7 @@ pub struct DefaultConnectionManager {
     oracle: sqlly_engines::oracle::OracleTransport,
     redis: sqlly_engines::redis::RedisTransport,
     kusto: sqlly_engines::kusto::KustoTransport,
+    docstore: crate::query::docstore::DocStoreTransport,
     semantic_model: sqlly_engines::ssas::SemanticModelTransport,
     snowflake: sqlly_engines::snowflake::SnowflakeTransport,
     bigquery: sqlly_engines::bigquery::BigQueryTransport,
@@ -44,6 +45,7 @@ pub struct DefaultConnectionManager {
 #[cfg(not(target_arch = "wasm32"))]
 impl DefaultConnectionManager {
     pub fn new() -> Self {
+        crate::vault::install();
         Self::default()
     }
 
@@ -64,6 +66,7 @@ impl DefaultConnectionManager {
             ConnectionKind::OracleNet => Ok(&self.oracle),
             ConnectionKind::Resp => Ok(&self.redis),
             ConnectionKind::KustoHttp => Ok(&self.kusto),
+            ConnectionKind::DocStore => Ok(&self.docstore),
             ConnectionKind::AnalysisServicesHttp => Ok(&self.semantic_model),
             ConnectionKind::SnowflakeHttp => Ok(&self.snowflake),
             ConnectionKind::BigQueryHttp => Ok(&self.bigquery),
@@ -170,8 +173,12 @@ mod tests {
                 manager.transport_for(&profile_for(db)).is_ok(),
                 "{db:?} has no transport"
             );
-            // Redis has no SQL catalog, and the Lance driver lists its own.
-            if !matches!(kind, ConnectionKind::Resp | ConnectionKind::LanceLocal) {
+            // Redis and the document stores have no SQL catalog, and the Lance
+            // driver lists its own.
+            if !matches!(
+                kind,
+                ConnectionKind::Resp | ConnectionKind::DocStore | ConnectionKind::LanceLocal
+            ) {
                 assert!(
                     MetadataDialect::for_database_type(db).is_some(),
                     "{db:?} has no metadata dialect"

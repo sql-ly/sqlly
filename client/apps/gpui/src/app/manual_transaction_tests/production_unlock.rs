@@ -4,7 +4,7 @@
 use sqlly_intel::query::safety::UnlockWindow;
 
 use super::agent_tabs::Desk;
-use super::late_sign_in::executed;
+use super::late_sign_in::{executed, waiting};
 use super::*;
 use crate::connection::ConnectionStore;
 
@@ -618,4 +618,456 @@ fn a_run_on_several_connections_needs_each_unlock(cx: &mut TestAppContext) {
         &[("place", "Shop / sales, Live / orders")],
     );
     assert_eq!(review, Some(Some(says)));
+}
+
+/// Connecting takes time. A connection that leads elsewhere when it is done
+/// gets nothing, and neither does one whose saved tunnel was edited.
+#[gpui::test]
+fn what_waits_for_a_connection_is_checked_again(cx: &mut TestAppContext) {
+    use crate::tool_dialog::ToolDialogEvent;
+    const DROP: &str = "drop database archive";
+    let through = |host: &str| sqlly_core::TransportChain {
+        proxy: Some(sqlly_core::ProxyHop {
+            kind: sqlly_core::ProxyKind::Socks5,
+            host: host.into(),
+            port: 1080,
+            username: None,
+            password: None,
+        }),
+        ..Default::default()
+    };
+    for change in ["nothing", "server", "tunnel", "tunnel before"] {
+        let mut desk = Desk::open(&mut *cx);
+        let store = ConnectionStore::global();
+        let mut tunnel = sqlly_core::TunnelProfile {
+            id: uuid::Uuid::new_v4(),
+            name: "bastion".into(),
+            chain: through("bastion.example"),
+        };
+        store.upsert_tunnel_profile(tunnel.clone());
+        let mut saved = desk.tab.profile.clone();
+        saved.tunnel_profile = Some(tunnel.id);
+        save(&saved);
+        let held = store.picked(&saved);
+        let elsewhere = desk.other.clone();
+        desk.agent_opens(&elsewhere);
+        if change == "tunnel before" {
+            tunnel.chain = through("other.example");
+            store.upsert_tunnel_profile(tunnel.clone());
+        }
+        let tabs = desk.tab.with(|app, _| app.tabs.len());
+        desk.tab.with(|app, cx| {
+            app.late_sign_ins = Some(Vec::new());
+            let event = ToolDialogEvent::ScriptToEditorForProfileAndRun {
+                sql: DROP.into(),
+                profile: Box::new(held.clone()),
+            };
+            app.apply_tool_dialog_event(&event, cx);
+        });
+        let begun = usize::from(change != "tunnel before");
+        assert_eq!(waiting(&mut desk.tab), begun, "{change}");
+        match change {
+            "server" => {
+                saved.server = "new.example".into();
+                save(&saved);
+            }
+            "tunnel" => {
+                tunnel.chain = through("other.example");
+                store.upsert_tunnel_profile(tunnel);
+            }
+            _ => {}
+        }
+        desk.all_signed_in();
+        super::notebook::settle(&mut desk.tab);
+        let (review, new_tabs) = desk.tab.with(|app, _| {
+            let review = app.pending.mutation_review.is_some();
+            (review, app.tabs.len() - tabs)
+        });
+        let sent = executed(&desk.tab.server);
+        let arrived = review || new_tabs > 0 || sent.iter().any(|sql| sql.contains(DROP));
+        let what = format!("{change}: {review} {new_tabs} {sent:?}");
+        assert_eq!(arrived, change == "nothing", "{what}");
+    }
+}
+
+/// A saved tunnel edited in another window leads the same connection to another
+/// server. Neither an open dialog nor the list of the old one reaches it.
+#[gpui::test]
+fn an_edited_tunnel_refuses_what_was_made_for_the_old_one(cx: &mut TestAppContext) {
+    use crate::database_dialog::DatabaseDialogMode;
+    use crate::schema_tree::{ExplorerActionContext, ExplorerMenuAction, NodeKind};
+    let through = |host: &str| sqlly_core::TransportChain {
+        proxy: Some(sqlly_core::ProxyHop {
+            kind: sqlly_core::ProxyKind::Socks5,
+            host: host.into(),
+            port: 1080,
+            username: None,
+            password: None,
+        }),
+        ..Default::default()
+    };
+    for (rename, edited) in [(false, false), (false, true), (true, true)] {
+        let mut desk = Desk::open(&mut *cx);
+        let store = ConnectionStore::global();
+        let mut tunnel = sqlly_core::TunnelProfile {
+            id: uuid::Uuid::new_v4(),
+            name: "bastion".into(),
+            chain: through("bastion.example"),
+        };
+        store.upsert_tunnel_profile(tunnel.clone());
+        let mut saved = desk.tab.profile.clone();
+        saved.tunnel_profile = Some(tunnel.id);
+        save(&saved);
+        let elsewhere = desk.other.clone();
+        desk.agent_opens(&elsewhere);
+        let id = saved.id.0;
+        let drop_from_list = |app: &mut AppView, window: &mut Window, cx: &mut Context<AppView>| {
+            let context = ExplorerActionContext {
+                node_id: String::new(),
+                title: "archive".into(),
+                kind: NodeKind::Database("archive".into()),
+                server_id: Some(id),
+                database: Some("archive".into()),
+                schema: None,
+                name: Some("archive".into()),
+                table: None,
+                copy_name: None,
+                copy_qualified: None,
+                columns: Vec::new(),
+                profile: None,
+                position: gpui::Point::default(),
+            };
+            app.handle_explorer_action(context, ExplorerMenuAction::DropDatabase, window, cx);
+        };
+        let app = desk.tab.app.clone();
+        desk.tab.cx.update(|window, cx| {
+            app.update(cx, |app, cx| {
+                app.sidebar.update(cx, |s, cx| s.refresh_connections(cx));
+                app.late_sign_ins = Some(Vec::new());
+                if rename {
+                    let mode = DatabaseDialogMode::Rename {
+                        name: "archive".into(),
+                        is_active: false,
+                    };
+                    app.open_database_dialog(mode, Some(id), Some("archive"), window, cx);
+                } else {
+                    drop_from_list(app, window, cx);
+                }
+            });
+        });
+        let dialog = desk.tab.with(|app, _| app.overlays.database_dialog.clone());
+        let dialog = dialog.expect("the dialog is open");
+        if edited {
+            tunnel.chain = through("other.example");
+            store.upsert_tunnel_profile(tunnel);
+        }
+        let tabs = desk.tab.with(|app, _| app.tabs.len());
+        desk.tab.cx.update(|_, cx| {
+            dialog.update(cx, |dialog, cx| {
+                dialog.set_new_name("archive_2");
+                dialog.run_sql(cx);
+            });
+        });
+        desk.tab.cx.run_until_parked();
+        let refused = crate::localization::format(
+            "shell.execute.made_for_other_server",
+            &[("connection", &saved.name)],
+        );
+        let status = desk.tab.with(|app, _| app.status_message.to_string());
+        assert_eq!(status == refused, edited, "{status}");
+        assert_eq!(waiting(&mut desk.tab), usize::from(!edited), "{status}");
+        assert_eq!(desk.tab.with(|app, _| app.tabs.len()), tabs);
+        if !edited {
+            continue;
+        }
+
+        // The list was read again by now. One that was not is refused as well.
+        store.upsert_tunnel_profile(sqlly_core::TunnelProfile {
+            id: saved.tunnel_profile.expect("set"),
+            name: "bastion".into(),
+            chain: through("third.example"),
+        });
+        for opens in [false, true] {
+            desk.tab.cx.update(|window, cx| {
+                app.update(cx, |app, cx| {
+                    app.overlays.database_dialog = None;
+                    app.status_message.clear();
+                    drop_from_list(app, window, cx);
+                    assert_eq!(app.overlays.database_dialog.is_some(), opens);
+                    assert_eq!(app.status_message == refused, !opens);
+                });
+            });
+        }
+    }
+}
+
+/// A saved tunnel that nobody edited is no reason to refuse anything.
+#[gpui::test]
+fn what_offers_connections_knows_their_tunnels(cx: &mut TestAppContext) {
+    use crate::tool_dialog::ToolDialogContext;
+    use crate::workbench::{Surface, WorkbenchView};
+    let mut desk = Desk::open(cx);
+    let store = ConnectionStore::global();
+    let mut tunnel = sqlly_core::TunnelProfile {
+        id: uuid::Uuid::new_v4(),
+        name: "bastion".into(),
+        chain: sqlly_core::TransportChain {
+            proxy: Some(sqlly_core::ProxyHop {
+                kind: sqlly_core::ProxyKind::Socks5,
+                host: "127.0.0.1".into(),
+                port: 1,
+                username: None,
+                password: None,
+            }),
+            ..Default::default()
+        },
+    };
+    store.upsert_tunnel_profile(tunnel.clone());
+    let mut saved = desk.tab.profile.clone();
+    saved.tunnel_profile = Some(tunnel.id);
+    save(&saved);
+    let bare = store.get(saved.id.0).expect("saved");
+    assert!(bare.inline_transport().is_empty());
+    let held = store.with_its_tunnel(bare.clone());
+
+    // Nothing answers there: the panes list databases when they open.
+    let quiet = crate::tool_dialog::unreachable_tool_context(saved.database_type);
+    let router = crate::service_router::ServiceRouter::new(quiet.services);
+    let app = desk.tab.app.clone();
+    let offered = desk.tab.cx.update(|window, cx| {
+        let router = router.clone();
+        let context = ToolDialogContext::new(held.clone(), router.services_for(&held));
+        let data = cx.new(|cx| {
+            let router = router.clone();
+            crate::data_compare::DataComparePane::new(context.clone(), router, window, cx)
+        });
+        let schema = cx.new(|cx| {
+            let (context, router) = (context.clone(), router.clone());
+            crate::schema_compare::SchemaComparePane::new(context, router, window, cx)
+        });
+        let cart = cx.new(|cx| {
+            let router = router.clone();
+            crate::deploy_cart::DeployCartDialog::new(router, window, cx)
+        });
+        let page = cx.new(|cx| WorkbenchView::new(Surface::Refactor, None, router, cx));
+        let board = sqlly_services::boards::Board::new("Sales", Some(held.id.0), &held.name);
+        let of_cart = cart.read(cx).offered(held.id.0);
+        let (source, targets) = of_cart.split_first().expect("the source");
+        let ways = [
+            ("tool", vec![context.profile]),
+            ("data compare", data.read(cx).offered().to_vec()),
+            ("schema compare", schema.read(cx).offered().to_vec()),
+            ("deploy cart, source", vec![source.clone()]),
+            ("deploy cart, target", targets.to_vec()),
+            ("page", page.read(cx).context().connections()),
+            (
+                "board",
+                crate::workbench::boards::profile_of(&board)
+                    .into_iter()
+                    .collect(),
+            ),
+        ];
+        app.update(cx, |app, cx| {
+            app.sidebar.update(cx, |s, cx| s.refresh_connections(cx));
+            let id = held.id.0;
+            let more = [
+                ("menu", app.resolve_explorer_target(Some(&id), None, cx)),
+                ("list", app.sidebar.read(cx).listed(id, cx)),
+                ("AI panel", crate::app::ai::saved_profile_for(&held)),
+                ("picked", Some(store.picked(&held))),
+            ];
+            let more = more.map(|(way, p)| (way, p.into_iter().collect()));
+            ways.into_iter().chain(more).collect::<Vec<_>>()
+        })
+    });
+    let mut refuses = |profile: &ConnectionProfile| {
+        desk.tab
+            .with(|app, cx| app.refuses_other_server(profile, cx))
+    };
+    for (way, list) in &offered {
+        let own = list.iter().find(|p| p.id == saved.id).expect(way);
+        assert!(!refuses(own), "{way}");
+    }
+    assert!(refuses(&bare), "nobody can say where this one led");
+
+    // What was opened for the old tunnel keeps to it.
+    tunnel.chain.proxy.as_mut().expect("set").port = 2;
+    store.upsert_tunnel_profile(tunnel);
+    for (way, list) in &offered {
+        let own = list.iter().find(|p| p.id == saved.id).expect(way);
+        assert!(refuses(own), "{way}");
+    }
+    let late = ToolDialogContext::new(held.clone(), router.services_for(&held));
+    assert!(refuses(&late.profile));
+
+    // The AI panel opens its SQL on the connection as it is saved now.
+    let elsewhere = desk.other.clone();
+    desk.agent_opens(&elsewhere);
+    desk.tab.with(|app, cx| {
+        app.late_sign_ins = Some(Vec::new());
+        app.run_on_connection(bare, cx, |_, _, _| {});
+    });
+    assert_eq!(waiting(&mut desk.tab), 1);
+}
+
+/// Once the window of the saved tunnels is closed, tools go through the
+/// edited one. A running statement and an open transaction are left alone.
+#[gpui::test]
+fn closing_the_tunnel_window_takes_the_edited_tunnel(cx: &mut TestAppContext) {
+    use std::sync::atomic::Ordering::SeqCst;
+    let mut desk = Desk::open(cx);
+    let store = ConnectionStore::global();
+    let mut tunnel = sqlly_core::TunnelProfile {
+        id: uuid::Uuid::new_v4(),
+        name: "bastion".into(),
+        chain: sqlly_core::TransportChain {
+            proxy: Some(sqlly_core::ProxyHop {
+                kind: sqlly_core::ProxyKind::Socks5,
+                host: "127.0.0.1".into(),
+                port: 1,
+                username: None,
+                password: None,
+            }),
+            ..Default::default()
+        },
+    };
+    store.upsert_tunnel_profile(tunnel.clone());
+    let mut saved = desk.tab.profile.clone();
+    saved.tunnel_profile = Some(tunnel.id);
+    save(&saved);
+    let held = store.with_its_tunnel(saved);
+    desk.tab.with(|app, _| {
+        app.active_profile = Some(held);
+        app.tabs[0].transaction_mode = crate::tabs::TransactionMode::Manual;
+    });
+    desk.tab.server.takes_statements.store(true, SeqCst);
+    start(&mut desk.tab);
+    assert!(desk.tab.until(|app| app.tabs[0].active_query_id.is_some()));
+    let running = desk.tab.with(|app, _| app.tabs[0].active_query_id.clone());
+
+    for edited in [false, true] {
+        let app = desk.tab.app.clone();
+        desk.tab.cx.update(|window, cx| {
+            app.update(cx, |app, cx| {
+                app.open_tunnel_profiles_dialog(None, window, cx);
+            });
+        });
+        if edited {
+            tunnel.chain.proxy.as_mut().expect("set").port = 2;
+            store.upsert_tunnel_profile(tunnel.clone());
+        }
+        let dialog = desk
+            .tab
+            .with(|app, _| app.overlays.tunnel_profiles_dialog.clone());
+        let dialog = dialog.expect("the dialog is open");
+        desk.tab.cx.update(|_, cx| {
+            dialog.update(cx, |_, cx| {
+                cx.emit(crate::tool_dialog::ToolDialogEvent::Close);
+            });
+        });
+        desk.tab.cx.run_until_parked();
+        desk.tab.with(|app, cx| {
+            let active = app.active_profile.clone().expect("still connected");
+            let proxy = active.inline_transport().proxy.expect("with its tunnel");
+            assert_eq!(proxy.port, if edited { 2 } else { 1 });
+            let services = app.services_for_profile(&active);
+            let tool = crate::tool_dialog::ToolDialogContext::new(active, services);
+            assert!(!app.refuses_other_server(&tool.profile, cx));
+            assert!(app.tabs[0].active_query_id == running, "still running");
+        });
+        assert!(desk.tab.server.stopped.lock().unwrap().is_empty());
+    }
+
+    desk.tab.server.finish();
+    assert!(desk.tab.until(|app| !app.tabs[0].query_running()));
+    assert_eq!(desk.tab.server.log(), ["begin sales", "execute SELECT 1"]);
+    desk.tab
+        .server
+        .set_all(ManualTxState::Open { statements: 1 });
+    desk.tab.with(|app, cx| {
+        app.refresh_manual_tx(0, true, cx);
+        assert!(app.has_pending_transactions(), "nothing was ended");
+        app.commit_transaction(0, cx);
+    });
+    assert!(desk.tab.until(|app| app.tabs[0].manual_tx.is_none()));
+    let log = desk.tab.server.log();
+    assert_eq!(log.first().map(String::as_str), Some("begin sales"));
+    assert_eq!(log.last().map(String::as_str), Some("Commit sales"));
+}
+
+/// What a dialog or page made for one server does not go to another that its
+/// connection leads to by now.
+#[gpui::test]
+fn what_was_made_for_one_server_does_not_reach_another(cx: &mut TestAppContext) {
+    use crate::tool_dialog::ToolDialogEvent;
+    const DROP: &str = "drop database archive";
+    let mut desk = Desk::open(cx);
+    let held = desk.tab.profile.clone();
+    let boxed = || Box::new(held.clone());
+    let made = [
+        ToolDialogEvent::ScriptToEditorForProfileAndRun {
+            sql: DROP.into(),
+            profile: boxed(),
+        },
+        ToolDialogEvent::RenameDatabaseAndRun {
+            sql: DROP.into(),
+            profile: boxed(),
+            server_id: held.id.0,
+            old_name: "sales".into(),
+            new_name: "archive".into(),
+            disconnect_others: false,
+        },
+        ToolDialogEvent::ScriptToEditorForProfile {
+            sql: DROP.into(),
+            profile: boxed(),
+        },
+    ];
+    type Change = fn(&mut ConnectionProfile);
+    let elsewhere: [Change; 4] = [
+        |p| p.server = "new.example".into(),
+        |p| p.port += 1,
+        |p| p.database_type = sqlly_core::DatabaseType::Postgres,
+        |p| {
+            p.authentication =
+                ConnectionProfile::sql_login("", "", "another login", SecretRef::empty_in_memory())
+                    .authentication;
+        },
+    ];
+    let refused = crate::localization::format(
+        "shell.execute.made_for_other_server",
+        &[("connection", &held.name)],
+    );
+    for change in elsewhere {
+        let mut saved = held.clone();
+        change(&mut saved);
+        save(&saved);
+        for event in &made {
+            desk.tab.with(|app, cx| {
+                let tabs = app.tabs.len();
+                app.apply_tool_dialog_event(event, cx);
+                assert_eq!(app.status_message.to_string(), refused);
+                assert_eq!(app.tabs.len(), tabs, "no tab with the script either");
+                assert!(app.pending.mutation_review.is_none());
+                assert!(app.pending_database_rename.is_none());
+                app.status_message.clear();
+            });
+        }
+        desk.tab.with(|app, cx| {
+            let tabs = app.tabs.len();
+            app.open_page_script(&held, "Drift", DROP, cx);
+            assert_eq!(app.tabs.len(), tabs);
+        });
+        super::notebook::settle(&mut desk.tab);
+        assert_eq!(executed(&desk.tab.server), Vec::<String>::new());
+    }
+
+    // Another name is the same server.
+    let mut saved = held.clone();
+    saved.name = "Renamed".into();
+    save(&saved);
+    desk.tab.with(|app, cx| {
+        let tabs = app.tabs.len();
+        app.apply_tool_dialog_event(&made[2], cx);
+        assert_eq!(app.tabs.len(), tabs + 1);
+    });
 }

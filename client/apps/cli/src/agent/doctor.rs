@@ -3,6 +3,8 @@ use crate::agent::format::{OutputFormat, ResultSet};
 use crate::agent::{CliError, ExitCode, emit};
 use serde::Serialize;
 use serde_json::Value;
+use sqlly_core::DatabaseType;
+use sqlly_core::release::is_engine_released;
 
 #[derive(Debug, Serialize)]
 struct DoctorReport {
@@ -236,7 +238,7 @@ fn driver_rows() -> Vec<DriverInfo> {
         version: version.clone(),
         status: None,
     };
-    vec![
+    let mut rows = vec![
         built_in("SQL Server / Azure SQL", "sqlly-engines::tds"),
         built_in("PostgreSQL", "sqlly-engines::pg"),
         built_in("MySQL/MariaDB", "sqlly-engines::mysql"),
@@ -261,7 +263,15 @@ fn driver_rows() -> Vec<DriverInfo> {
         built_in("Google BigQuery", "sqlly-engines::bigquery"),
         built_in("Databricks SQL", "sqlly-engines::databricks"),
         built_in("Amazon Redshift", "sqlly-engines::redshift"),
-    ]
+    ];
+    // One row per store, because each is released on its own.
+    rows.extend(
+        DatabaseType::ALL
+            .iter()
+            .filter(|engine| engine.is_document_store() && is_engine_released(**engine))
+            .map(|engine| built_in(engine.display_name(), "sqlly-docstore")),
+    );
+    rows
 }
 
 /// Probe the Oracle Instant Client the way a connect would, without
@@ -290,7 +300,9 @@ mod tests {
     /// reports is the roster the engine can actually dial.
     #[test]
     fn driver_rows_cover_every_native_engine_family() {
-        let rows = driver_rows();
+        let (store_rows, rows): (Vec<_>, Vec<_>) = driver_rows()
+            .into_iter()
+            .partition(|row| row.crate_name == "sqlly-docstore");
         let engines: Vec<&str> = rows.iter().map(|r| r.engine).collect();
         assert_eq!(
             engines,
@@ -315,10 +327,19 @@ mod tests {
         );
         let native_kinds: std::collections::HashSet<_> = sqlly_core::DatabaseType::ALL
             .into_iter()
-            .filter(|db| db.has_native_driver())
+            .filter(|db| db.has_native_driver() && !db.is_document_store())
             .map(|db| db.connection_kind())
             .collect();
         assert_eq!(native_kinds.len(), rows.len());
+        let stores: Vec<_> = DatabaseType::ALL
+            .iter()
+            .filter(|db| db.is_document_store() && is_engine_released(**db))
+            .map(|db| db.display_name())
+            .collect();
+        assert_eq!(
+            store_rows.iter().map(|row| row.engine).collect::<Vec<_>>(),
+            stores
+        );
         for row in &rows {
             assert!(
                 row.crate_name.starts_with("sqlly-engines::"),

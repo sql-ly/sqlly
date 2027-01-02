@@ -28,6 +28,13 @@ pub(super) struct HeldRun {
     _held: Arc<()>,
 }
 
+impl HeldRun {
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn is_stopped(&self) -> bool {
+        self.stop.load(SeqCst)
+    }
+}
+
 pub(super) fn why_not_started(refused: Option<String>) -> sqlly_core::DisplayMessage {
     match refused {
         Some(reason) => sqlly_core::DisplayMessage::raw(reason),
@@ -183,6 +190,14 @@ impl AppView {
         }
     }
 
+    /// A run held for another reason than its sign-in goes on to its own
+    /// checks, which hold it again if they have to.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn release_held_run(&mut self, held: HeldRun) {
+        self.forget_waiting_run(&held.tab_id, &held.stop);
+        let _ = held.went_on.send(());
+    }
+
     /// Every question is answered and the connection is there: from here on the
     /// change counts as sent. Without the claim nothing is.
     #[cfg(not(target_arch = "wasm32"))]
@@ -194,6 +209,9 @@ impl AppView {
         cx: &mut Context<Self>,
         then: impl FnOnce(&mut Self, &mut Context<Self>),
     ) {
+        if self.agent_was_withdrawn(id, cx) {
+            return;
+        }
         if let Err(why) = self.claim_agent_write(id) {
             self.set_status(StatusLevel::Error, why);
             cx.notify();

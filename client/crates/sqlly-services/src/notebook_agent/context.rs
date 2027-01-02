@@ -331,7 +331,16 @@ pub fn columns_masked_by_rules(
                         .iter()
                         .map(|cell| cell.relation_name().to_string());
                     let tables: Vec<String> = cells.chain(steps).collect();
-                    settings_columns(rules, &own, &settings, &expressions, &tables, &columns)
+                    let engine = output.provenance.naming_engine();
+                    settings_columns(
+                        engine,
+                        rules,
+                        &own,
+                        &settings,
+                        &expressions,
+                        &tables,
+                        &columns,
+                    )
                 }
                 _ => columns_for_ai_from(engine, rules, &own, &source, &columns).hide(true),
             };

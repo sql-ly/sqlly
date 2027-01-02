@@ -1363,6 +1363,10 @@ pub async fn prepare_launch(
     profile: ConnectionProfile,
 ) -> Result<CliLaunch, sqlly_core::DisplayMessage> {
     use crate::localization::{deferred, deferred_text};
+    let profile = match sqlly_core::external_secret::ready(&profile).await {
+        Ok(ready) => ready.into_owned(),
+        Err(error) => return Err(error.message()),
+    };
     // Runs on the runtime, where the UI language is not visible: every
     // failure is a keyed message the UI thread words. The caller refuses
     // relay routes on the UI thread first; `availability` re-checks them.

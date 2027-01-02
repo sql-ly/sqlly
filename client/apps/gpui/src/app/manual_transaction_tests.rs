@@ -18,14 +18,17 @@ mod actual_plan;
 mod agent_claim;
 mod agent_tabs;
 mod agent_write;
+mod diagram_read;
 mod held_shortcut;
 mod late_sign_in;
 mod notebook;
 mod own_connection;
+mod page_sign_in;
 mod panel_tools;
 mod production_unlock;
 mod row_saves;
 mod saved_plan_options;
+mod spend_check;
 mod staged_edits;
 
 /// A statement that waits for its answer, and since when.

@@ -18,6 +18,8 @@ use sqlly_ai::catalog::WrittenLanguage;
 use std::collections::{HashMap, VecDeque};
 
 use serde::{Deserialize, Serialize};
+#[cfg(not(target_arch = "wasm32"))]
+use sqlly_ai::outbound::{Client, Feature, error_text, send_to_model};
 
 use crate::cloud_ai::{ProviderKind, ProviderProfile};
 
@@ -871,17 +873,16 @@ impl FimCompletionCache {
 // ---------------------------------------------------------------------------
 
 #[cfg(not(target_arch = "wasm32"))]
-fn shared_http_client() -> Result<&'static reqwest::Client, FimCompletionError> {
-    static CLIENT: std::sync::OnceLock<Result<reqwest::Client, String>> =
-        std::sync::OnceLock::new();
+fn shared_http_client(feature: Feature) -> Result<Client, FimCompletionError> {
+    static CLIENT: std::sync::OnceLock<Result<Client, String>> = std::sync::OnceLock::new();
     let res = CLIENT.get_or_init(|| {
-        let _ = rustls::crypto::ring::default_provider().install_default();
-        reqwest::Client::builder()
-            .pool_idle_timeout(std::time::Duration::from_secs(90))
-            .build()
-            .map_err(|e| e.to_string())
+        Client::new(Feature::AiAutocomplete, |builder| {
+            builder.pool_idle_timeout(std::time::Duration::from_secs(90))
+        })
+        .map_err(|e| e.to_string())
     });
     res.as_ref()
+        .map(|client| client.for_feature(feature))
         .map_err(|e| FimCompletionError::HttpFailed(e.clone()))
 }
 
@@ -1258,13 +1259,13 @@ impl FimCompletionService {
         let body = self.build_ollama_request_body(model_name, prefix, suffix, schema_context)?;
         let url = format!("{}/api/generate", base_url.trim_end_matches('/'));
         let timeout = std::time::Duration::from_secs(self.prefs.request_timeout_secs.clamp(3, 120));
-        let client = shared_http_client()?;
-        let resp = client
+        let client = shared_http_client(Feature::AiAutocomplete)?;
+        let request = client
             .post(&url)
             .timeout(timeout)
             .header("Content-Type", "application/json")
-            .body(body)
-            .send()
+            .body(body);
+        let resp = send_to_model(Feature::AiAutocomplete, model_name, request)
             .await
             .map_err(|e| FimCompletionError::HttpFailed(e.to_string()))?;
         if !resp.status().is_success() {
@@ -1297,7 +1298,7 @@ impl FimCompletionService {
         schema_context: Option<&str>,
     ) -> Result<String, FimCompletionError> {
         let timeout = std::time::Duration::from_secs(self.prefs.request_timeout_secs.clamp(3, 120));
-        let client = shared_http_client()?;
+        let client = shared_http_client(Feature::AiAutocomplete)?;
         let base = profile.base_url.trim_end_matches('/');
 
         match profile.kind {
@@ -1326,9 +1327,7 @@ impl FimCompletionService {
                 if let Some(key) = api_key.filter(|k| !k.trim().is_empty()) {
                     req = req.header("x-api-key", key);
                 }
-                let resp = req
-                    .json(&payload)
-                    .send()
+                let resp = send_to_model(Feature::AiAutocomplete, model_name, req.json(&payload))
                     .await
                     .map_err(|e| FimCompletionError::HttpFailed(e.to_string()))?;
                 if !resp.status().is_success() {
@@ -1366,12 +1365,12 @@ impl FimCompletionService {
                         "stopSequences": self.prefs.stop_sequences
                     }
                 });
-                let resp = client
+                let request = client
                     .post(&url)
                     .timeout(timeout)
                     .header("Content-Type", "application/json")
-                    .json(&payload)
-                    .send()
+                    .json(&payload);
+                let resp = send_to_model(Feature::AiAutocomplete, model_name, request)
                     .await
                     .map_err(|e| FimCompletionError::HttpFailed(e.to_string()))?;
                 if !resp.status().is_success() {
@@ -1433,11 +1432,10 @@ impl FimCompletionService {
                     if let Some(key) = api_key.filter(|k| !k.trim().is_empty()) {
                         req = req.header("Authorization", format!("Bearer {key}"));
                     }
-                    let resp = req
-                        .json(&payload)
-                        .send()
-                        .await
-                        .map_err(|e| FimCompletionError::HttpFailed(e.to_string()))?;
+                    let resp =
+                        send_to_model(Feature::AiAutocomplete, model_name, req.json(&payload))
+                            .await
+                            .map_err(|e| FimCompletionError::HttpFailed(e.to_string()))?;
                     if !resp.status().is_success() {
                         return Err(FimCompletionError::HttpFailed(format!(
                             "{} HTTP {}",
@@ -1484,11 +1482,10 @@ impl FimCompletionService {
                             .header("HTTP-Referer", "https://sqlly.app")
                             .header("X-Title", "SQLly");
                     }
-                    let resp = req
-                        .json(&payload)
-                        .send()
-                        .await
-                        .map_err(|e| FimCompletionError::HttpFailed(e.to_string()))?;
+                    let resp =
+                        send_to_model(Feature::AiAutocomplete, model_name, req.json(&payload))
+                            .await
+                            .map_err(|e| FimCompletionError::HttpFailed(e.to_string()))?;
                     if !resp.status().is_success() {
                         return Err(FimCompletionError::HttpFailed(format!(
                             "{} HTTP {}",
@@ -1553,7 +1550,7 @@ pub async fn probe_ollama_status(base_url: &str) -> OllamaStatus {
     {
         let binary_found = find_ollama_binary();
         let url = format!("{base_url}/api/tags");
-        let Ok(client) = shared_http_client() else {
+        let Ok(client) = shared_http_client(Feature::AiSetup) else {
             return OllamaStatus {
                 base_url,
                 reachable: false,
@@ -1704,7 +1701,7 @@ where
     #[cfg(not(target_arch = "wasm32"))]
     {
         let url = format!("{}/api/pull", base_url.trim_end_matches('/'));
-        let client = shared_http_client().map_err(|e| e.to_string())?;
+        let client = shared_http_client(Feature::ModelDownload).map_err(|e| e.to_string())?;
         let payload = serde_json::json!({
             "name": model_name,
             "stream": true
@@ -1715,7 +1712,7 @@ where
             .json(&payload)
             .send()
             .await
-            .map_err(|e| format!("Failed to reach Ollama: {e}"))?;
+            .map_err(|e| format!("Failed to reach Ollama: {}", error_text(&e)))?;
         if !resp.status().is_success() {
             return Err(format!("Ollama pull failed with HTTP {}", resp.status()));
         }

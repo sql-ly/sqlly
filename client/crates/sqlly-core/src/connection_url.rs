@@ -194,6 +194,10 @@ pub fn parse_connection_url(input: &str) -> Result<ParsedConnectionUrl, ParseUrl
         return Ok(parsed);
     }
 
+    if !is_jdbc && let Some(parsed) = parse_mongodb_value(working) {
+        return parsed;
+    }
+
     if !is_jdbc && let Some(parsed) = parse_semantic_model_value(working) {
         return parsed;
     }
@@ -1030,6 +1034,104 @@ fn parse_schemed(
         }
     }
     Ok(parsed)
+}
+
+/// `mongodb://` and `mongodb+srv://`. One plain host fills the form's own
+/// fields. An SRV name, a host list or driver options stay together as a URI
+/// in the server field, which the driver reads as it is; what the form models
+/// (sign-in, database, TLS) is taken out of it, so that each has one place.
+/// Options that hold a secret are dropped: the server field is saved.
+fn parse_mongodb_value(input: &str) -> Option<Result<ParsedConnectionUrl, ParseUrlError>> {
+    let (scheme, rest) = input.split_once("://")?;
+    let srv = scheme.eq_ignore_ascii_case("mongodb+srv");
+    if !srv && !scheme.eq_ignore_ascii_case("mongodb") {
+        return None;
+    }
+    let (path, query) = split_path_query(rest);
+    let (authority, database) = path.split_once('/').unwrap_or((path, ""));
+    let (userinfo, hosts) = match authority.rsplit_once('@') {
+        Some((userinfo, hosts)) => (Some(userinfo), hosts),
+        None => (None, authority),
+    };
+    // An `@` further on is a password with a bare `/` or `?` in it. Taken for
+    // a host, its first half would be saved as plain text.
+    if hosts.trim().is_empty() || database.contains('@') || query.contains('@') {
+        return Some(Err(ParseUrlError::Unrecognized));
+    }
+    let (username, password) = userinfo.map(parse_userinfo).unwrap_or((None, None));
+    let mut parsed = ParsedConnectionUrl {
+        engine: DatabaseType::MongoDb,
+        username,
+        password,
+        database: Some(decode(database)).filter(|name| !name.is_empty()),
+        ..Default::default()
+    };
+    // Atlas names resolve to servers that only take TLS, and the drivers turn
+    // it on for SRV; a plain URI means plaintext.
+    let mut tls = srv;
+    // The drivers take any other TLS option for a wish to use it.
+    let (mut tls_said, mut tls_meant) = (false, false);
+    let mut verify = true;
+    let mut kept = Vec::new();
+    for pair in query.split('&').filter(|p| !p.is_empty()) {
+        let (key, raw) = pair.split_once('=').unwrap_or((pair, ""));
+        let value = decode(raw);
+        let on = value.eq_ignore_ascii_case("true");
+        let key = key.to_ascii_lowercase();
+        tls_said |= matches!(key.as_str(), "tls" | "ssl");
+        tls_meant |= key.starts_with("tls") && key != "tls";
+        match key.as_str() {
+            "tls" | "ssl" => tls = on,
+            "tlsinsecure" | "tlsallowinvalidcertificates" => verify = !on,
+            "tlscafile" => parsed.tls_ca_file = Some(PathBuf::from(value)),
+            "tlscertificatekeyfile" => {
+                parsed.tls_client_cert_file = Some(PathBuf::from(&value));
+                parsed.tls_client_key_file = Some(PathBuf::from(value));
+            }
+            "tlscertificatekeyfilepassword" | "proxypassword" => {}
+            "authmechanismproperties" if value.to_ascii_uppercase().contains("TOKEN") => {}
+            _ => kept.push(pair),
+        }
+    }
+    tls |= tls_meant && !tls_said;
+    parsed.encrypt = Some(tls);
+    parsed.trust_server_certificate = Some(tls && !verify);
+    parsed.tls_mode = Some(match (tls, verify) {
+        (false, _) => TlsMode::Disable,
+        (true, true) => TlsMode::VerifyFull,
+        (true, false) => TlsMode::Require,
+    });
+    // The database of a URI is also where its user is defined. It moves to a
+    // field of its own here, so the second meaning has to be kept in words.
+    // A mechanism that signs in elsewhere names itself.
+    let names = |key: &str| {
+        kept.iter()
+            .any(|pair: &&str| pair.to_ascii_lowercase().starts_with(key))
+    };
+    let auth_source = format!("authSource={database}");
+    if parsed.username.is_some()
+        && !matches!(database, "" | "admin")
+        && !names("authsource=")
+        && (!names("authmechanism=") || names("authmechanism=scram"))
+    {
+        kept.push(&auth_source);
+    }
+    if !srv && kept.is_empty() && !hosts.contains(',') {
+        match parse_one_host(hosts) {
+            Ok((server, port)) => {
+                parsed.server = server;
+                parsed.port = port;
+            }
+            Err(error) => return Some(Err(error)),
+        }
+    } else {
+        parsed.server = format!("{}://{hosts}/", scheme.to_ascii_lowercase());
+        if !kept.is_empty() {
+            parsed.server.push('?');
+            parsed.server.push_str(&kept.join("&"));
+        }
+    }
+    Some(Ok(parsed))
 }
 
 /// One `host[:port]` entry of a comma host list (`[v6]:port` allowed).
@@ -2387,6 +2489,71 @@ mod tests {
                 .unwrap();
         let json = serde_json::to_string(&parsed.redis_sentinel).unwrap();
         assert!(!json.contains("topsecret"), "{json}");
+    }
+
+    #[test]
+    fn mongodb_uris_keep_what_the_form_has_no_field_for() {
+        let atlas = parse_connection_url(
+            "mongodb+srv://ana:p%40ss@c0.example.net/shop?retryWrites=true&tls=true&authSource=admin",
+        )
+        .unwrap();
+        assert_eq!(atlas.engine, DatabaseType::MongoDb);
+        assert_eq!(
+            atlas.server,
+            "mongodb+srv://c0.example.net/?retryWrites=true&authSource=admin"
+        );
+        assert_eq!(atlas.port, None);
+        assert_eq!(atlas.username.as_deref(), Some("ana"));
+        assert_eq!(atlas.password.as_deref(), Some("p@ss"));
+        assert_eq!(atlas.database.as_deref(), Some("shop"));
+        assert_eq!(atlas.tls_mode, Some(TlsMode::VerifyFull));
+
+        // The user of this one is defined in `shop`, not in `admin`.
+        let own = parse_connection_url("mongodb://ana:pw@h/shop").unwrap();
+        assert_eq!(own.server, "mongodb://h/?authSource=shop");
+        assert_eq!(own.database.as_deref(), Some("shop"));
+
+        let plain = parse_connection_url("mongodb://localhost:27018").unwrap();
+        assert_eq!(
+            (plain.server.as_str(), plain.port),
+            ("localhost", Some(27018))
+        );
+        assert_eq!(plain.tls_mode, Some(TlsMode::Disable));
+
+        let set = parse_connection_url("mongodb://a:1,b:2/?tls=true&tlsCAFile=%2Fca.pem").unwrap();
+        assert_eq!(set.server, "mongodb://a:1,b:2/");
+        assert_eq!(set.tls_ca_file, Some(PathBuf::from("/ca.pem")));
+
+        // A CA file asks for TLS, unless TLS is turned off in so many words.
+        let mode = |url| parse_connection_url(url).unwrap().tls_mode;
+        assert_eq!(
+            mode("mongodb://h/?tlsCAFile=%2Fca.pem"),
+            Some(TlsMode::VerifyFull)
+        );
+        assert_eq!(
+            mode("mongodb://h/?tlsCAFile=%2Fca.pem&tls=false"),
+            Some(TlsMode::Disable)
+        );
+    }
+
+    /// The server field is saved as plain text.
+    #[test]
+    fn no_part_of_a_mongodb_password_reaches_the_server_field() {
+        for url in [
+            "mongodb://ana:hun@ter2@h/",
+            "mongodb://ana:hun/ter2@h/",
+            "mongodb://ana:hun?ter2@h/",
+            "mongodb+srv://h/?tlsCertificateKeyFilePassword=hunter2",
+            "mongodb+srv://h/?authMechanismProperties=AWS_SESSION_TOKEN:hunter2",
+        ] {
+            if let Ok(parsed) = parse_connection_url(url) {
+                assert!(
+                    !parsed.server.contains("hun") && !parsed.server.contains("ter2"),
+                    "{url}: {}",
+                    parsed.server
+                );
+            }
+        }
     }
 
     #[test]

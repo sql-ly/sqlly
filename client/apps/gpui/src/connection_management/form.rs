@@ -9,6 +9,7 @@ impl ConnectionManagement {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.form_loads += 1;
         self.editing_id = Some(profile.id.0);
         self.editing_edit = ConnectionStore::global().edit_count(profile.id.0);
         self.duplicate_of = None;
@@ -285,6 +286,7 @@ impl ConnectionManagement {
 
     /// Reset the form to a blank "new connection" state.
     pub(super) fn add_server(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.form_loads += 1;
         self.editing_id = None;
         self.duplicate_of = None;
         self.environment = ConnectionEnvironment::Local;
@@ -1007,6 +1009,12 @@ impl ConnectionManagement {
         }
         self.apply_engine_field_placeholders(engine, window, cx);
         self.auth_mode = self.auth_mode.after_engine_change(old, engine);
+        if self.auth_mode == AuthMode::SqlLogin {
+            let placeholder = crate::engine_form::sql_login_user_placeholder(engine);
+            self.username_input.update(cx, |state, cx| {
+                state.set_placeholder(placeholder, window, cx);
+            });
+        }
         self.warehouse_form
             .update(cx, |form, cx| form.set_engine(engine, window, cx));
         self.kusto_form
@@ -1068,25 +1076,29 @@ impl ConnectionManagement {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(path) = rfd::FileDialog::new().pick_folder() else {
-            return;
-        };
-        if let Err(error) =
-            ConnectionProfile::lance_local(self.name.as_str(), &path, self.database_type)
-        {
-            self.status_message = error;
+        let form = self.form_loads;
+        crate::file_prompt::pick(true, None, window, cx, move |this, path, window, cx| {
+            if this.form_loads != form {
+                return;
+            }
+            if let Err(error) =
+                ConnectionProfile::lance_local(this.name.as_str(), &path, this.database_type)
+            {
+                this.status_message = error;
+                cx.notify();
+                return;
+            }
+            this.status_message.clear();
+            crate::sandbox_access::remember(&path);
+            this.server = path.to_string_lossy().into_owned();
+            this.host_validation = HostValidationResult::Valid;
+            let value = this.server.clone();
+            this.server_input
+                .update(cx, |state, cx| state.set_value(value, window, cx));
+            this.test_result = None;
+            this.mark_dirty();
             cx.notify();
-            return;
-        }
-        crate::sandbox_access::remember(&path);
-        self.server = path.to_string_lossy().into_owned();
-        self.host_validation = HostValidationResult::Valid;
-        let value = self.server.clone();
-        self.server_input
-            .update(cx, |state, cx| state.set_value(value, window, cx));
-        self.test_result = None;
-        self.mark_dirty();
-        cx.notify();
+        });
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -1096,38 +1108,41 @@ impl ConnectionManagement {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let file = rfd::FileDialog::new()
-            .add_filter(
-                crate::localization::text("connections.management.certificate_file_filter"),
-                &["pem", "crt", "cer", "key"],
-            )
-            .set_title(crate::localization::text(
+        let form = self.form_loads;
+        crate::file_prompt::pick(
+            false,
+            Some(crate::localization::text(
                 "connections.management.select_certificate_title",
-            ))
-            .pick_file();
-        if let Some(path) = file {
-            crate::sandbox_access::remember(&path);
-            let value = path.to_string_lossy().to_string();
-            let input = match field {
-                super::TlsPathField::Ca => {
-                    self.tls_ca_file = value.clone();
-                    &self.tls_ca_input
+            )),
+            window,
+            cx,
+            move |this, path, window, cx| {
+                if this.form_loads != form {
+                    return;
                 }
-                super::TlsPathField::ClientCert => {
-                    self.tls_client_cert_file = value.clone();
-                    &self.tls_cert_input
-                }
-                super::TlsPathField::ClientKey => {
-                    self.tls_client_key_file = value.clone();
-                    &self.tls_key_input
-                }
-            };
-            input.update(cx, |state, cx| {
-                state.set_value(value, window, cx);
-            });
-            self.mark_dirty();
-            cx.notify();
-        }
+                crate::sandbox_access::remember(&path);
+                let value = path.to_string_lossy().to_string();
+                let input = match field {
+                    super::TlsPathField::Ca => {
+                        this.tls_ca_file = value.clone();
+                        &this.tls_ca_input
+                    }
+                    super::TlsPathField::ClientCert => {
+                        this.tls_client_cert_file = value.clone();
+                        &this.tls_cert_input
+                    }
+                    super::TlsPathField::ClientKey => {
+                        this.tls_client_key_file = value.clone();
+                        &this.tls_key_input
+                    }
+                };
+                input.update(cx, |state, cx| {
+                    state.set_value(value, window, cx);
+                });
+                this.mark_dirty();
+                cx.notify();
+            },
+        );
     }
 
     pub(super) fn toggle_encrypt(&mut self, checked: bool, _: &mut Window, cx: &mut Context<Self>) {

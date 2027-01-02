@@ -116,6 +116,17 @@ pub fn preview_effective_sql(profile: &ConnectionProfile, sql: &str) -> Effectiv
             Err(error) => refused(error.to_string()),
         };
     }
+    if profile.database_type.is_document_store() {
+        return match super::docstore::apply_docstore_policy(profile, sql) {
+            Ok(()) => EffectiveSql {
+                allowed: true,
+                reason: None,
+                wrapped_in_rollback: false,
+                sql: sql.to_string(),
+            },
+            Err(error) => refused(error.to_string()),
+        };
+    }
     if let Some(verdict) = http_warehouse_policy(profile, sql) {
         return match verdict {
             Ok(()) => EffectiveSql {
@@ -245,7 +256,7 @@ pub fn wrap_in_rollback_transaction_for(db: DatabaseType, sql: &str) -> String {
     // A BEGIN/ROLLBACK around a batch sent to a stateless API would promise
     // an undo that does not happen. `apply_connection_policy_for` refuses
     // these engines; nothing that reaches here may look wrapped.
-    if db.is_http_warehouse() {
+    if db.is_http_warehouse() || db.is_document_store() {
         return sql.trim().to_string();
     }
     let body = terminated_for_wrap(db, sql);
@@ -283,7 +294,8 @@ pub fn rollback_wrap_supported(db: DatabaseType) -> bool {
         ConnectionKind::ClickHouseHttp
         | ConnectionKind::KustoHttp
         | ConnectionKind::AnalysisServicesHttp
-        | ConnectionKind::Resp => false,
+        | ConnectionKind::Resp
+        | ConnectionKind::DocStore => false,
         // Each request stands alone, so a BEGIN cannot hold the batch open.
         ConnectionKind::SnowflakeHttp
         | ConnectionKind::BigQueryHttp
@@ -319,6 +331,11 @@ pub fn apply_connection_policy_for(profile: &ConnectionProfile, sql: &str) -> St
     }
     if profile.database_type.is_kql() {
         return super::kusto::apply_kusto_policy(profile, sql).map(|()| sql.to_string());
+    }
+
+    // Document stores: the store's allow-list, and nothing to wrap.
+    if profile.database_type.is_document_store() {
+        return super::docstore::apply_docstore_policy(profile, sql).map(|()| sql.to_string());
     }
 
     // Nothing wraps a batch on these engines either; each has its own policy.

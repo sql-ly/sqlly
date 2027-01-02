@@ -49,6 +49,8 @@ mod kusto;
 #[cfg(not(target_arch = "wasm32"))]
 mod lance;
 #[cfg(not(target_arch = "wasm32"))]
+pub mod local_api;
+#[cfg(not(target_arch = "wasm32"))]
 mod memory;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod presence;

@@ -25,6 +25,23 @@ pub struct ServeArgs {
     /// only allows HTTP connections from this computer.
     #[arg(long)]
     pub allow_remote: bool,
+    /// Serve Agent Hub keys on this port of this computer until stdin closes.
+    /// The desktop app starts its endpoint this way.
+    #[arg(long, hide = true, conflicts_with_all = ["http", "token", "allow_remote"])]
+    pub agent_hub_port: Option<u16>,
+}
+
+/// Cancelled once whoever started this program closes its stdin or ends.
+pub fn until_stdin_closes() -> tokio_util::sync::CancellationToken {
+    let stop = tokio_util::sync::CancellationToken::new();
+    let closed = stop.clone();
+    // A thread of its own: a blocked read of stdin would hold up the runtime
+    // when it shuts down.
+    std::thread::spawn(move || {
+        let _ = std::io::copy(&mut std::io::stdin().lock(), &mut std::io::sink());
+        closed.cancel();
+    });
+    stop
 }
 
 /// Serves MCP over HTTP when an address is given, otherwise over stdio.
@@ -32,9 +49,18 @@ pub struct ServeArgs {
 /// Refuses while "Clear all data" is not finished: every request is written to
 /// the log in the folder that the app is about to delete.
 pub async fn serve_mcp(args: ServeArgs) -> anyhow::Result<()> {
+    if args.agent_hub_port.is_some()
+        && !sqlly_core::release::is_released(sqlly_core::release::Feature::AgentHub)
+    {
+        anyhow::bail!("Agent Hub is not part of this version of SQLly yet.");
+    }
     sqlly_services::pending_reset::may_save().map_err(anyhow::Error::msg)?;
+    sqlly_services::vault::install();
     mcp::install_tunnel_resolver();
     sqlly_engines::duckdb::serve_only_ai();
+    if let Some(port) = args.agent_hub_port {
+        return mcp::run_agents(port, args.workspace, until_stdin_closes()).await;
+    }
     match args.http {
         Some(addr) => {
             mcp::run_http(
@@ -73,6 +99,7 @@ pub fn run_app_mcp(args: impl Iterator<Item = std::ffi::OsString>) -> std::proce
         .with_writer(std::io::stderr)
         .try_init();
     sqlly_core::raise_open_file_limit();
+    sqlly_services::ai_privacy::trail::keep_model_sends();
     let result = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()

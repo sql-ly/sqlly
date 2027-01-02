@@ -61,8 +61,9 @@ pub use explain_options::{
 };
 pub use findings::{
     FindingAlternative, FindingCategory, FindingConfidence, FindingImpact, FindingKind,
-    FindingSeverity, ImpactBasis, OperatorRow, PlanFinding, findings_for_plan,
-    findings_for_plan_with_context, findings_for_plan_with_schema, human_count, operator_rows,
+    FindingSeverity, ImpactBasis, IndexWish, OperatorRow, PlanFinding, findings_for_plan,
+    findings_for_plan_with_context, findings_for_plan_with_schema, human_count, index_wishes,
+    operator_rows,
 };
 pub use glossary::{
     OperatorCategory, OperatorEntry, OperatorInfo, all_operator_glossaries, engine_key,

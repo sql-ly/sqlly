@@ -1,0 +1,40 @@
+[package]
+name = "sqlly-docstore"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "Clients for document, wide-column and vector stores: MongoDB, DynamoDB, Firestore, Cosmos DB, Cassandra, Qdrant and Pinecone."
+
+[lints]
+workspace = true
+
+[dependencies]
+sqlly-core = { workspace = true }
+sqlly-lang = { workspace = true }
+# Tunnels and the TLS settings of a connection, shared with the SQL drivers.
+sqlly-engines = { workspace = true }
+async-trait = { workspace = true }
+base64 = "0.23"
+# The driver's own BSON crate, for its extended JSON conversions.
+bson = { version = "3.1", features = ["serde_json-1"] }
+chrono = { workspace = true }
+futures = { workspace = true }
+hmac = "0.13"
+# TLS is rustls, as everywhere else. `compat-3-3-0` is required by the driver.
+# 3.11 would move rustls, the TLS of every connection, to a newer release.
+mongodb = { version = "~3.10.2", default-features = false, features = ["compat-3-3-0", "bson-3", "rustls-tls", "dns-resolver"] }
+reqwest = { workspace = true }
+# Cassandra and ScyllaDB speak the CQL native protocol. ScyllaDB's own driver
+# also supports Cassandra; pure Rust, with the workspace's rustls instead of
+# OpenSSL. Native only, like this crate. Published 2026-11-06.
+scylla = { version = "1.10", default-features = false, features = ["rustls-023"] }
+serde = { workspace = true }
+# A document keeps the order of its fields.
+serde_json = { workspace = true, features = ["preserve_order"] }
+sha2 = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+tokio-util = { workspace = true }
+url = "2"
+uuid = { workspace = true }

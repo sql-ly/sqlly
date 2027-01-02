@@ -557,6 +557,7 @@ mod tests {
             proposal_id: None,
             approval: None,
             note: None,
+            agent: None,
         }
     }
 

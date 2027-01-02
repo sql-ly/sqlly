@@ -19,6 +19,7 @@ use crate::security_simulator::core::{
     PrincipalAttributes, PrincipalKind, RejectedPath, Resource, ResourceAttributes, ResourceKind,
     SecuritySnapshot, SessionContext, SimText, VerificationLevel,
 };
+use crate::security_simulator::probes::READ_ONLY_TRANSACTION;
 use crate::security_simulator::scenarios::HypotheticalChange;
 
 pub struct PostgresSecurityAdapter {
@@ -143,7 +144,7 @@ impl SecurityAdapter for PostgresSecurityAdapter {
             },
             sim_text!(
                 "services.security_simulator.postgres.capability.supports_authorized_set_role_isolated_ephemeral",
-                "Supports authorized SET ROLE on isolated ephemeral connections with RESET ROLE and socket disposal."
+                "Supports authorized SET ROLE on isolated ephemeral connections with ROLLBACK and socket disposal."
             ),
             VerificationLevel::ObservedBoundedRead,
         )
@@ -905,26 +906,23 @@ impl SecurityAdapter for PostgresSecurityAdapter {
                 } else {
                     "1 AS probe_marker".to_string()
                 };
-                let session_user = snapshot
-                    .collector_identity
-                    .split(" (current_user: ")
-                    .next()
-                    .unwrap_or_default();
-                let needs_set_role = session_user != request.principal.as_str();
-                let mut stmts = Vec::new();
-                let mut cleanup = Vec::new();
+                // Also when the session user is the principal but the
+                // connection runs as another role.
+                let needs_set_role = snapshot.collector_identity != request.principal.as_str();
+                // Role and settings end with the transaction.
+                let mut stmts = vec![READ_ONLY_TRANSACTION.to_string()];
                 if needs_set_role {
-                    stmts.push(format!("SET ROLE {role_ident}"));
-                    cleanup.push("RESET ROLE".to_string());
+                    stmts.push(format!("SET LOCAL ROLE {role_ident}"));
                 }
                 for (k, v) in &request.session.attributes {
                     let k_lit = quote_sql_string(k)?;
                     let v_lit = quote_sql_string(v)?;
                     stmts.push(format!(
-                        "SELECT pg_catalog.set_config({k_lit}, {v_lit}, false)"
+                        "SELECT pg_catalog.set_config({k_lit}, {v_lit}, true)"
                     ));
                 }
                 stmts.push(format!("SELECT {proj} FROM {obj_ident} LIMIT 1"));
+                stmts.push("ROLLBACK".to_string());
                 Ok(ProbePlan {
                     kind,
                     verification_level: VerificationLevel::ObservedBoundedRead,
@@ -933,11 +931,11 @@ impl SecurityAdapter for PostgresSecurityAdapter {
                     requires_ephemeral_connection: true,
                     requires_impersonation: needs_set_role,
                     statements: stmts,
-                    cleanup_statements: cleanup,
+                    cleanup_statements: vec!["ROLLBACK".to_string()],
                     row_limit: 1,
                     timeout_ms: 5_000,
                     notes: vec![
-                        "Runs on an ephemeral session with SET ROLE, LIMIT 1, RESET ROLE, and socket disposal."
+                        "Runs in a read-only transaction on an ephemeral session, with LIMIT 1, and is rolled back."
                             .to_string(),
                     ],
                 })
@@ -1733,15 +1731,21 @@ fn evaluate_direct(snapshot: &SecuritySnapshot, request: &AccessRequest) -> Deci
             for p in &matching_pols {
                 applied_policies.push(format!("{} ({:?})", p.name, p.modality));
             }
-            let has_using = matching_pols.iter().any(|p| p.using_predicate.is_some());
+            // A restrictive policy only takes rows away. An INSERT reads none.
+            let has_using = matching_pols.iter().any(|p| {
+                p.using_predicate.is_some()
+                    && (p.modality == PolicyModality::Permissive || action_up == "INSERT")
+            });
             let has_check = matching_pols
                 .iter()
                 .any(|p| p.check_predicate.is_some() || p.using_predicate.is_some());
             (
                 if has_using {
                     DataOutcome::FilteredRows
-                } else {
+                } else if action_up == "INSERT" {
                     DataOutcome::FullRows
+                } else {
+                    DataOutcome::NoRows
                 },
                 if has_check && matches!(action_up.as_str(), "INSERT" | "UPDATE") {
                     DataOutcome::FilteredRows
@@ -2366,5 +2370,68 @@ mod tests {
         );
         assert!(pg_object_path("app.f(int); DROP TABLE x; --)").is_err());
         assert_eq!(pg_object_path("App.T").unwrap(), "\"App\".\"T\"");
+    }
+
+    #[test]
+    fn a_bounded_read_runs_in_a_transaction_of_its_own() {
+        let snap = snapshot("17");
+        let mut req = AccessRequest::new("reader", "app.t", "SELECT");
+        req.session
+            .attributes
+            .insert("app.tenant_id".into(), "42".into());
+        let plan = PostgresSecurityAdapter::new(DatabaseType::Postgres)
+            .plan_probe(&snap, &req, ProbeKind::BoundedRead)
+            .expect("plan");
+        assert_eq!(
+            plan.statements,
+            [
+                "BEGIN READ ONLY",
+                "SET LOCAL ROLE \"reader\"",
+                "SELECT pg_catalog.set_config('app.tenant_id', '42', true)",
+                "SELECT 1 AS probe_marker FROM \"app\".\"t\" LIMIT 1",
+                "ROLLBACK",
+            ]
+        );
+        assert_eq!(plan.cleanup_statements, ["ROLLBACK"]);
+        assert!(plan.requires_impersonation);
+        let approval = crate::security_simulator::probes::ProbeApproval {
+            approved_by_user: true,
+            allow_impersonation: true,
+            isolated_sandbox_confirmed_for_writes: false,
+            is_production_connection: true,
+        };
+        crate::security_simulator::probes::validate_probe_safety(&snap, &plan, &approval, None)
+            .expect("the plan passes its own check");
+    }
+
+    /// PostgreSQL 17 shows no row when no permissive policy has USING.
+    #[test]
+    fn a_policy_with_only_a_check_shows_no_rows() {
+        let mut snap = snapshot("17");
+        snap.policies[0].command = PolicyCommand::All;
+        snap.policies[0].using_predicate = None;
+        snap.policies[0].check_predicate = Some("tenant = 'a'".into());
+        role(&mut snap, "reader", |_| {});
+        grant(&mut snap, "reader", "schema:app", "USAGE", &[]);
+        for action in ["SELECT", "UPDATE", "DELETE"] {
+            grant(&mut snap, "reader", "app.t", action, &[]);
+        }
+        let rows = |snap: &SecuritySnapshot, action: &str| {
+            let decision = eval(snap, AccessRequest::new("reader", "app.t", action));
+            assert_eq!(decision.authorization, Outcome::Allowed, "{action}");
+            decision.row_access
+        };
+        for action in ["SELECT", "UPDATE", "DELETE"] {
+            assert_eq!(rows(&snap, action), DataOutcome::NoRows, "{action}");
+        }
+        // A restrictive policy only takes rows away.
+        let mut restrictive = snap.policies[0].clone();
+        restrictive.id = NativeId::new("r");
+        restrictive.modality = PolicyModality::Restrictive;
+        restrictive.using_predicate = Some("id > 0".into());
+        snap.policies.push(restrictive);
+        assert_eq!(rows(&snap, "SELECT"), DataOutcome::NoRows);
+        snap.policies[0].using_predicate = Some("tenant = 'a'".into());
+        assert_eq!(rows(&snap, "SELECT"), DataOutcome::FilteredRows);
     }
 }

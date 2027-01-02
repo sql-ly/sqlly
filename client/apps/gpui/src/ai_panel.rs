@@ -211,7 +211,7 @@ impl ChatMessage {
         Self {
             role: ChatRole::Assistant,
             kind: ChatMessageKind::Text,
-            text: msg,
+            text: failure_text(msg),
             sql: None,
             display_sql: None,
             validation: None,
@@ -450,6 +450,13 @@ fn explain_error_prompt(
         None => {}
     }
     prompt
+}
+
+/// A provider's error, with SQLLY's own refusals in the app's language.
+fn failure_text(message: String) -> String {
+    #[cfg(not(target_arch = "wasm32"))]
+    let message = crate::ai_send_preview::in_app_language(message);
+    message
 }
 
 /// Whether message `index` offers "Replace failing statement": only answers
@@ -867,6 +874,31 @@ impl AiPanel {
         });
         self.pending_input_sync = true;
         cx.notify();
+    }
+
+    /// Drop the catalog facts of an earlier question. Returns the turn that
+    /// [`Self::attach_facts`] must still be on when new ones arrive.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn clear_facts(&mut self, label: &str, cx: &mut Context<Self>) -> usize {
+        self.attachments.retain(|attached| attached.label != label);
+        cx.notify();
+        self.chat_generation
+    }
+
+    /// Attach catalog facts to the question being written, unless it was sent
+    /// already or the attachments are full.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn attach_facts(
+        &mut self,
+        label: &str,
+        facts: &str,
+        turn: usize,
+        cx: &mut Context<Self>,
+    ) {
+        if self.chat_generation == turn && self.attachments.len() < MAX_ATTACHMENTS {
+            self.attachments.push(Attachment::from_text(label, facts));
+            cx.notify();
+        }
     }
 
     /// The host applied (or gave up on) the fix: stop offering the button.
@@ -1956,7 +1988,7 @@ impl AiPanel {
                                 }
                                 Err(e) => {
                                     msg.is_error = true;
-                                    msg.text = e;
+                                    msg.text = failure_text(e);
                                 }
                             }
                         }

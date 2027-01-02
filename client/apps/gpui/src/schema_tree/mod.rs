@@ -16,6 +16,7 @@ use crate::table_actions::ColumnDescriptor;
 use crate::theme::Theme;
 
 mod bulk_menu;
+pub(crate) mod docstore;
 pub(crate) mod kusto;
 pub(crate) mod lance_load;
 pub(crate) mod lance_menu;
@@ -692,6 +693,11 @@ impl SchemaTree {
             .unwrap_or_default()
     }
 
+    /// The connection as the list shows it, with the saved tunnel of that time.
+    pub(crate) fn listed(&self, id: Uuid) -> Option<&ConnectionProfile> {
+        self.profiles.iter().find(|p| p.id.0 == id)
+    }
+
     /// Replace the set of saved connections shown as server roots. Preserves the
     /// expansion/loaded state of any server that survives the rebuild (keyed by
     /// its stable `srv:{uuid}` id), so refreshing the connection list does not
@@ -706,7 +712,27 @@ impl SchemaTree {
                 self.runtime_entra_tokens.remove(&old.id.0);
             }
         }
+        // With the tunnel each list comes through, to notice when it is edited.
+        let store = crate::connection::ConnectionStore::global();
+        let profiles: Vec<_> = profiles
+            .into_iter()
+            .map(|profile| store.with_its_tunnel(profile))
+            .collect();
+        // What was listed on the old server is not on the new one.
+        let moved: Vec<Uuid> = self
+            .profiles
+            .iter()
+            .filter(|old| {
+                let way = crate::app::saved_way(old);
+                let now = profiles.iter().find(|new| new.id == old.id);
+                now.is_some_and(|new| crate::app::saved_way(new) != way)
+            })
+            .map(|old| old.id.0)
+            .collect();
         self.profiles = profiles;
+        for id in moved {
+            self.forget_listing(id, cx);
+        }
         // A deleted connection must not leave a dangling health entry behind.
         let profiles = &self.profiles;
         self.connection_states
@@ -1327,6 +1353,18 @@ impl SchemaTree {
                 crate::tooltip::menu_closed(cx);
             }
             cx.notify();
+        }
+    }
+
+    /// The schema, table and name of a table's column node.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn table_column(&self, node_id: &str) -> Option<(String, String, String)> {
+        let column = find_node_any(&self.roots, node_id)?;
+        match &load::find_parent(&self.roots, node_id)?.kind {
+            NodeKind::Table { schema, name } => {
+                Some((schema.clone(), name.clone(), column.title.to_string()))
+            }
+            _ => None,
         }
     }
 
@@ -2282,6 +2320,18 @@ impl SchemaTree {
         }
         self.bump_tree_revision();
         cx.notify();
+    }
+
+    fn forget_listing(&mut self, id: Uuid, cx: &mut Context<Self>) {
+        self.multi
+            .retain(|member| server_uuid_from_id(member) != Some(id));
+        self.close_context_menu(cx);
+        if let Some(node) = find_server_node_mut(&mut self.roots, &format!("srv:{id}")) {
+            node.invalidate_pending_load();
+            node.children.clear();
+            node.load_state = LoadState::Unloaded;
+            node.expanded = false;
+        }
     }
 
     /// Clear a stale red dot when a new connect attempt begins: red means
@@ -3717,6 +3767,92 @@ mod tests {
         assert!(!roots[0].children[0].expanded);
         assert_eq!(roots[0].children[0].children.len(), 3);
         assert_eq!(roots[0].children[0].children[0].title, "dbo.Account");
+    }
+
+    fn through(host: &str) -> sqlly_core::TransportChain {
+        sqlly_core::TransportChain {
+            proxy: Some(sqlly_core::ProxyHop {
+                kind: sqlly_core::ProxyKind::Socks5,
+                host: host.into(),
+                port: 1080,
+                username: None,
+                password: None,
+            }),
+            ..Default::default()
+        }
+    }
+
+    /// The databases of the old server must not stay under a connection that
+    /// leads to another one. A new name or password changes nothing.
+    #[gpui::test]
+    fn a_connection_to_another_server_forgets_what_was_listed(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            let log =
+                crate::log_console::DiagnosticLog::new(crate::log_console::DiagnosticLogLevel::Off);
+            let tree = cx.new(|cx| SchemaTree::new(Services::new(), log, cx));
+            tree.update(cx, |tree, cx| {
+                let (mut shop, other) = (profile("shop"), profile("other"));
+                let ids = [&shop, &other].map(|p| format!("srv:{}", p.id.0));
+                tree.set_connections(vec![shop.clone(), other.clone()], cx);
+                for id in &ids {
+                    let node = find_server_node_mut(&mut tree.roots, id).expect("listed");
+                    node.load_state = LoadState::Loaded;
+                    node.expanded = true;
+                    node.children.push(TreeNode::new(
+                        format!("{id}/orders"),
+                        "orders",
+                        NodeKind::Group {
+                            color_hex: None,
+                            image_path: None,
+                        },
+                        1,
+                    ));
+                }
+                let listed = |tree: &SchemaTree| {
+                    ids.clone().map(|id| {
+                        let node = find_server_node(&tree.roots, &id).expect("listed");
+                        (
+                            node.children.len(),
+                            matches!(node.load_state, LoadState::Loaded),
+                        )
+                    })
+                };
+                shop.name = "Shop 2".into();
+                shop.runtime_entra_access_token = Some("token".into());
+                tree.set_connections(vec![shop.clone(), other.clone()], cx);
+                assert_eq!(listed(tree), [(1, true); 2]);
+                let before = find_server_node(&tree.roots, &ids[0]).map(|n| n.load_generation);
+                shop.server = "new.example".into();
+                tree.set_connections(vec![shop.clone(), other.clone()], cx);
+                assert_eq!(listed(tree), [(0, false), (1, true)]);
+                let after = find_server_node(&tree.roots, &ids[0]).map(|n| n.load_generation);
+                assert_ne!(before, after, "a listing on its way is of the old server");
+
+                // The same address behind another tunnel is another server.
+                let mut tunnel = sqlly_core::TunnelProfile {
+                    id: Uuid::new_v4(),
+                    name: "bastion".into(),
+                    chain: through("bastion.example"),
+                };
+                let store = crate::connection::ConnectionStore::global();
+                store.upsert_tunnel_profile(tunnel.clone());
+                shop.tunnel_profile = Some(tunnel.id);
+                tree.set_connections(vec![shop.clone(), other.clone()], cx);
+                let relist = |tree: &mut SchemaTree| {
+                    let node = find_server_node_mut(&mut tree.roots, &ids[0]).expect("listed");
+                    node.load_state = LoadState::Loaded;
+                };
+                relist(tree);
+                tunnel.name = "renamed".into();
+                store.upsert_tunnel_profile(tunnel.clone());
+                tree.set_connections(vec![shop.clone(), other.clone()], cx);
+                assert!(listed(tree)[0].1, "only renamed");
+                tunnel.chain = through("other.example");
+                store.upsert_tunnel_profile(tunnel);
+                tree.set_connections(vec![shop.clone(), other.clone()], cx);
+                assert_eq!(listed(tree), [(0, false), (1, true)]);
+            });
+        });
     }
 
     /// Connection state is per server: any number can be `Connected` at once,

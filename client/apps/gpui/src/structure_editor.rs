@@ -329,11 +329,19 @@ pub fn draft_from_rows(
             },
         })
         .collect();
-    let primary_key: Vec<String> = rows
+    // The key keeps its own order; the rows are in the table's.
+    let place = |row: &&ColumnRowState| {
+        let key = &snapshot.primary_key;
+        key.iter()
+            .position(|name| Some(name) == row.origin.as_ref())
+            .unwrap_or(key.len())
+    };
+    let mut key_rows: Vec<&ColumnRowState> = rows
         .iter()
         .filter(|r| r.primary_key && !r.name.trim().is_empty())
-        .map(|r| r.name.clone())
         .collect();
+    key_rows.sort_by_key(place);
+    let primary_key: Vec<String> = key_rows.into_iter().map(|r| r.name.clone()).collect();
     let column_comments = rows
         .iter()
         .filter(|r| !r.description.trim().is_empty() && !r.name.trim().is_empty())
@@ -514,6 +522,8 @@ pub struct StructureEditorDialog {
     mysql_algorithm_select: Entity<SelectState<Vec<String>>>,
     mysql_lock_select: Entity<SelectState<Vec<String>>>,
     preview_grid: Option<Entity<SqllyDataTable>>,
+    /// Why these changes got no script.
+    refused: Option<(ChangeSet, String)>,
     focus_handle: FocusHandle,
     frame: DialogFrame,
     _subscriptions: Vec<Subscription>,
@@ -607,6 +617,7 @@ impl StructureEditorDialog {
             mysql_algorithm_select,
             mysql_lock_select,
             preview_grid: None,
+            refused: None,
             focus_handle: cx.focus_handle(),
             frame: DialogFrame::new(Theme::scaled(900.0), Theme::scaled(640.0)),
             _subscriptions: vec![
@@ -766,6 +777,7 @@ impl StructureEditorDialog {
                         {
                             default_for_pick.update(cx, |input, cx| {
                                 input.set_value(pick.expr, window, cx);
+                                cx.emit(InputEvent::Change);
                             });
                         }
                         state.update(cx, |select, cx| {
@@ -1103,10 +1115,15 @@ impl StructureEditorDialog {
                 });
                 cx.emit(ToolDialogEvent::Close);
             }
-            Err(err) => cx.emit(ToolDialogEvent::Status {
-                level: StatusLevel::Info,
-                message: crate::localization::message(err.message()),
-            }),
+            Err(err) => {
+                let message = crate::localization::message(err.message());
+                self.refused = Some((set, message.clone()));
+                cx.emit(ToolDialogEvent::Status {
+                    level: StatusLevel::Info,
+                    message,
+                });
+                cx.notify();
+            }
         }
     }
 
@@ -1184,8 +1201,13 @@ impl Render for StructureEditorDialog {
             self.rebuild_preview(cx);
         }
         let active = self.tab;
-        let has_changes =
-            !self.change_set().changes.is_empty() || !self.change_set().manual_review.is_empty();
+        let set = self.change_set();
+        let has_changes = !set.changes.is_empty() || !set.manual_review.is_empty();
+        let refused = self
+            .refused
+            .as_ref()
+            .filter(|(refused, _)| *refused == set)
+            .map(|(_, message)| message.clone());
         let db_label = self.profile.database_type.display_name();
         let header = crate::localization::format(
             "explorer.structure_editor.header",
@@ -1482,11 +1504,17 @@ impl Render for StructureEditorDialog {
             .child(content)
             .leading_button(
                 div()
+                    .flex_1()
+                    .min_w_0()
                     .text_size(px(Theme::font_size_ratio(0.74)))
-                    .text_color(Theme::text_dim())
-                    .child(crate::localization::text(
-                        "explorer.structure_editor.review_explanation",
-                    )),
+                    .text_color(if refused.is_some() {
+                        Theme::warning()
+                    } else {
+                        Theme::text_dim()
+                    })
+                    .child(refused.unwrap_or_else(|| {
+                        crate::localization::text("explorer.structure_editor.review_explanation")
+                    })),
             )
             .button(
                 Button::new("str-close")
@@ -1894,6 +1922,61 @@ mod tests {
     }
 
     #[test]
+    fn a_key_keeps_its_own_column_order() {
+        use sqlly_core::DatabaseType::{MySql, Postgres, SqlServer, Sqlite};
+        let mut snap = sample_snapshot();
+        let id = snap.columns[0].clone();
+        snap.columns = ["a", "b", "c", "note"]
+            .map(|name| ColumnDef {
+                name: name.into(),
+                ..id.clone()
+            })
+            .to_vec();
+        snap.primary_key = vec!["b".into(), "a".into()];
+        snap.stored_table_ddl = Some(
+            "CREATE TABLE `t` (\n  `a` int NOT NULL,\n  `b` int NOT NULL,\n  `c` int NOT NULL,\n  `note` int NOT NULL,\n  PRIMARY KEY (`b`,`a`)\n)"
+                .into(),
+        );
+        for db in [Sqlite, Postgres, MySql, SqlServer] {
+            if db == Sqlite {
+                snap.schema = None;
+            } else {
+                snap.schema = Some("app".into());
+            }
+            let script = |rows: &[ColumnRowState]| {
+                let draft = draft_from_rows(&snap, rows, &[], &[], "");
+                let set = diff(&snap, &draft);
+                let keys = set
+                    .changes
+                    .iter()
+                    .filter(|c| matches!(c, Change::ReplacePrimaryKey { .. }))
+                    .count();
+                let sql = render(db, &snap, &draft, &set, &RenderOptions::default())
+                    .unwrap_or_else(|error| panic!("{db:?}: {error}"))
+                    .sql
+                    .replace(['`', '"', '[', ']'], "");
+                (keys, sql)
+            };
+
+            let mut rows = rows_from_snapshot(&snap);
+            rows[3].data_type = "bigint".into();
+            let (keys, sql) = script(&rows);
+            assert_eq!(keys, 0, "{db:?}: {sql}");
+            assert_eq!(
+                sql.contains("PRIMARY KEY (b, a)"),
+                db == Sqlite,
+                "{db:?}: {sql}"
+            );
+
+            let mut rows = rows_from_snapshot(&snap);
+            rows[2].primary_key = true;
+            let (keys, sql) = script(&rows);
+            assert_eq!(keys, 1, "{db:?}: {sql}");
+            assert!(sql.contains("(b, a, c)"), "{db:?}: {sql}");
+        }
+    }
+
+    #[test]
     fn descriptions_round_trip_without_a_phantom_change() {
         let mut snap = sample_snapshot();
         snap.table_comment = Some("the t table".into());
@@ -2277,5 +2360,47 @@ mod tests {
             !events.iter().any(|e| e == "run"),
             "the designer must never execute its own change"
         );
+    }
+
+    #[gpui::test]
+    fn a_picked_default_is_part_of_the_change(cx: &mut gpui::TestAppContext) {
+        use sqlly_core::{SecretProvider, SecretRef};
+        cx.update(|cx| {
+            if cx.try_global::<gpui_component::Theme>().is_none() {
+                gpui_component::init(cx);
+            }
+        });
+        let secret = SecretRef {
+            provider: SecretProvider::InMemory,
+            key: "k".to_string(),
+        };
+        let mut profile = ConnectionProfile::sql_login("dev", "127.0.0.1", "sa", secret);
+        profile.database_type = sqlly_core::DatabaseType::Postgres;
+        let mut slot = None;
+        let (_host, cx) = cx.add_window_view(|window, cx| {
+            let editor =
+                cx.new(|cx| StructureEditorDialog::new(sample_snapshot(), profile, window, cx));
+            slot = Some(editor.clone());
+            crate::tool_dialog::OverlayStack {
+                overlay: editor.into(),
+            }
+        });
+        let editor = slot.expect("editor");
+        cx.run_until_parked();
+        let pick = &default_picks::default_picks(sqlly_core::DatabaseType::Postgres)[1];
+        editor.update_in(cx, |editor, window, cx| {
+            let select = editor.column_inputs[0].default_pick_select.clone();
+            select.update(cx, |select, cx| {
+                let row = gpui_component::IndexPath::new(1);
+                select.set_selected_index(Some(row), window, cx);
+                cx.emit(SelectEvent::Confirm(Some(pick.label.to_string())));
+            });
+        });
+        cx.run_until_parked();
+        editor.read_with(cx, |editor, cx| {
+            let input = &editor.column_inputs[0].default_input;
+            assert_eq!(input.read(cx).value().as_ref(), pick.expr, "picked");
+            assert_eq!(editor.column_rows[0].default, pick.expr);
+        });
     }
 }

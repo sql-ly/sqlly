@@ -34,6 +34,7 @@
 
 pub mod boundary;
 pub mod capabilities;
+pub mod design_diff;
 pub mod dto;
 pub mod materialize;
 pub mod refresh;

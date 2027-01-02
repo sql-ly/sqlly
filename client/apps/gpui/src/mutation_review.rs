@@ -159,6 +159,9 @@ pub fn analyze(sql: &str) -> Option<Analysis> {
 /// libSQL unit the driver sends as one statement — since deploying a
 /// definition executes none of its body's DML.
 pub fn analyze_for(db: sqlly_core::DatabaseType, sql: &str) -> Option<Analysis> {
+    if db.is_document_store() {
+        return crate::docstore_review::analyze(db, sql);
+    }
     match reads_as(db, sql) {
         Language::Sql => analyze_in(Some(db), sql),
         Language::Kql => analyze_kql(sql),
@@ -304,6 +307,9 @@ fn contains_non_select_statement(sql: &str) -> bool {
 /// closed).
 pub fn contains_non_select_statement_for(db: sqlly_core::DatabaseType, sql: &str) -> bool {
     use sqlly_intel::query::safety::{dax, kusto};
+    if db.is_document_store() {
+        return crate::docstore_review::analyze(db, sql).is_some();
+    }
     match reads_as(db, sql) {
         Language::Sql => non_select_in(Some(db), sql),
         Language::Kql => kusto::first_non_read(sql).is_some(),

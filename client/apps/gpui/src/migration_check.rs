@@ -315,7 +315,7 @@ pub struct MigrationCheckPane {
 
 impl EventEmitter<ToolDialogEvent> for MigrationCheckPane {}
 
-fn profile_label(profile: &ConnectionProfile) -> String {
+pub(crate) fn profile_label(profile: &ConnectionProfile) -> String {
     let id = profile.id.0.to_string();
     format!(
         "{} · {} · {} · {}",
@@ -342,7 +342,7 @@ fn schemas_seen(catalog: &SideCatalog) -> Vec<String> {
     seen.into_iter().cloned().collect()
 }
 
-fn database_list_sql(database_type: DatabaseType) -> Option<&'static str> {
+pub(crate) fn database_list_sql(database_type: DatabaseType) -> Option<&'static str> {
     match database_type.connection_kind() {
         ConnectionKind::Tds => {
             Some("SELECT name FROM sys.databases WHERE state = 0 AND database_id > 4 ORDER BY name")
@@ -390,21 +390,21 @@ fn read_error(error: ReadError) -> String {
     }
 }
 
-fn small(text: impl Into<gpui::SharedString>) -> gpui::Div {
+pub(crate) fn small(text: impl Into<gpui::SharedString>) -> gpui::Div {
     div()
         .text_size(px(Theme::font_size_ratio(0.84)))
         .text_color(Theme::text_dim())
         .child(text.into())
 }
 
-fn heading(text: String) -> gpui::Div {
+pub(crate) fn heading(text: String) -> gpui::Div {
     div()
         .pt(px(Theme::scaled(6.0)))
         .font_weight(gpui::FontWeight::SEMIBOLD)
         .child(text)
 }
 
-fn form_row(label: String, control: impl IntoElement) -> gpui::Div {
+pub(crate) fn form_row(label: String, control: impl IntoElement) -> gpui::Div {
     let s = Theme::scaled;
     div()
         .flex()

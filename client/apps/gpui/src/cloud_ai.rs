@@ -7,6 +7,9 @@
 
 use std::collections::BTreeMap;
 
+#[cfg(not(target_arch = "wasm32"))]
+use sqlly_ai::outbound::{Client, Feature, is_blocked};
+
 /// Which cloud AI provider to use for model listing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -444,6 +447,9 @@ impl CloudAIProvider {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CloudAIModelsError {
     Network,
+    /// Offline mode stopped the request.
+    #[cfg(not(target_arch = "wasm32"))]
+    Offline,
     HttpStatus {
         provider_name: String,
         status_code: u16,
@@ -468,6 +474,8 @@ impl CloudAIModelsError {
     pub fn error_description(&self) -> String {
         match self {
             Self::Network => crate::localization::text("settings.ai.cloud.error.network"),
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::Offline => crate::localization::text("workbench.privacy.stopped_offline"),
             Self::HttpStatus {
                 provider_name,
                 status_code,
@@ -687,18 +695,17 @@ async fn fetch_models_for_native(
             provider_name: provider_name.clone(),
         },
     )?;
-    let _ = rustls::crypto::ring::default_provider().install_default();
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(30))
-        .build()
-        .map_err(|_| CloudAIModelsError::Network)?;
+    let client = Client::new(Feature::AiSetup, |builder| {
+        builder.timeout(std::time::Duration::from_secs(30))
+    })
+    .map_err(|_| CloudAIModelsError::Network)?;
 
     let mut req = client.get(&url);
     for (key, val) in auth_headers(&profile.kind, api_key) {
         req = req.header(key, val);
     }
 
-    let resp = req.send().await.map_err(|_| CloudAIModelsError::Network)?;
+    let resp = req.send().await.map_err(send_failed)?;
 
     let status = resp.status().as_u16();
     if status != 200 {
@@ -731,11 +738,10 @@ async fn test_latency_native(
             provider_name: provider_name.clone(),
         },
     )?;
-    let _ = rustls::crypto::ring::default_provider().install_default();
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(10))
-        .build()
-        .map_err(|_| CloudAIModelsError::Network)?;
+    let client = Client::new(Feature::AiSetup, |builder| {
+        builder.timeout(std::time::Duration::from_secs(10))
+    })
+    .map_err(|_| CloudAIModelsError::Network)?;
 
     let started = std::time::Instant::now();
     let mut req = client.get(&url);
@@ -745,7 +751,16 @@ async fn test_latency_native(
 
     match req.send().await {
         Ok(_) => Ok(started.elapsed()),
-        Err(_) => Err(CloudAIModelsError::Network),
+        Err(error) => Err(send_failed(error)),
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn send_failed(error: reqwest::Error) -> CloudAIModelsError {
+    if is_blocked(&error) {
+        CloudAIModelsError::Offline
+    } else {
+        CloudAIModelsError::Network
     }
 }
 
@@ -1695,6 +1710,14 @@ mod tests {
                 .unwrap_err();
             assert_eq!(err, CloudAIModelsError::Network);
             assert!(!err.to_string().trim().is_empty());
+        }
+
+        #[tokio::test]
+        async fn offline_mode_is_not_called_a_network_error() {
+            let _offline = sqlly_ai::outbound::OfflineHere::start();
+            let profile = profile_at("https://model.test/v1".to_string());
+            let err = fetch_models_for(&profile, "k").await.unwrap_err();
+            assert_eq!(err, CloudAIModelsError::Offline);
         }
 
         #[tokio::test]

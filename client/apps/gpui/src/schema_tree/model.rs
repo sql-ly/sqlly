@@ -552,6 +552,11 @@ pub enum NodeKind {
     RedisIndex {
         name: String,
     },
+    /// A collection, table or index of a document store.
+    StoreContainer {
+        name: String,
+        expandable: bool,
+    },
     /// "Property Graphs" folder under a database on a graph-capable engine
     /// (`crate::graph::schema_tree`). Lazy-loads `PropertyGraph` children.
     PropertyGraphsFolder,
@@ -713,6 +718,7 @@ impl NodeKind {
             NodeKind::RedisNote { .. } => "i",
             NodeKind::RedisIndexesFolder => "",
             NodeKind::RedisIndex { .. } => "IX",
+            NodeKind::StoreContainer { .. } => "C",
             NodeKind::PropertyGraphsFolder | NodeKind::PropertyGraphPart { .. } => "",
             NodeKind::PropertyGraph { .. } => "PG",
             NodeKind::RedisGraphsFolder => "",
@@ -742,9 +748,9 @@ impl NodeKind {
             NodeKind::Database(_) | NodeKind::AzureDatabase(_) => {
                 Some(crate::icon_catalog::AppIcon::Database.path())
             }
-            NodeKind::Table { .. } | NodeKind::ExternalTable { .. } => {
-                Some(crate::icon_catalog::AppIcon::Table.path())
-            }
+            NodeKind::Table { .. }
+            | NodeKind::ExternalTable { .. }
+            | NodeKind::StoreContainer { .. } => Some(crate::icon_catalog::AppIcon::Table.path()),
             NodeKind::View { .. } => Some(crate::icon_catalog::AppIcon::View.path()),
             NodeKind::Procedure { .. } | NodeKind::Package { .. } => {
                 Some(crate::icon_catalog::AppIcon::Procedure.path())
@@ -842,6 +848,10 @@ impl NodeKind {
                 | NodeKind::RedisGraph { .. }
                 | NodeKind::PropertyGraphsFolder
                 | NodeKind::PropertyGraph { .. }
+                | NodeKind::StoreContainer {
+                    expandable: true,
+                    ..
+                }
         ) || matches!(self, NodeKind::PropertyGraphPart { part, .. } if part.is_expandable())
     }
 }

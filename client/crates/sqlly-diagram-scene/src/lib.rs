@@ -80,7 +80,8 @@ pub use scene::{
     DragPreview, HitInfo, RemoteCursor, RemoteDrag, RemoteSelection, SceneCache, SceneCacheStats,
     SceneOptions, SceneView, build_scene, build_scene_with_generation, build_scene_with_options,
     card_rect, cardinality_labels, default_card_size, draw_order, geom_point, geom_rect, geom_size,
-    grid_for, is_collapsed, measured_card_size, model_point, model_rect, model_size, visible_rect,
+    grid_for, is_collapsed, measured_card_size, model_point, model_rect, model_size,
+    relationship_labels, visible_rect,
 };
 pub use text::{FALLBACK_MEASURER, FallbackMeasurer, TextMeasurer};
 pub use visibility::{Neighborhood, Visibility, VisibilityOptions, effective_visibility};

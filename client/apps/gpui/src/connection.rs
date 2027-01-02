@@ -492,6 +492,18 @@ pub(crate) fn carry_hidden_fields(
             }
             profile.display_time_zone = display_time_zone.clone();
             profile.redis_entra_user = redis_entra_user.clone();
+            // Only the dialog edits a secret manager reference; here a blank
+            // password keeps it.
+            let same_sign_in = std::mem::discriminant(&profile.authentication)
+                == std::mem::discriminant(&source.authentication);
+            if same_sign_in
+                && let Some(kept) = source.authentication.secret_ref()
+                && kept.provider == sqlly_core::SecretProvider::External
+                && let Some(slot) = profile.authentication.secret_ref_mut()
+                && slot.is_empty_in_memory()
+            {
+                *slot = kept.clone();
+            }
             // Losing the roles here would silently show the whole model again.
             if profile.database_type.is_dax() {
                 profile.semantic_model = semantic_model.clone();
@@ -1351,7 +1363,15 @@ impl ConnectionStore {
     /// A profile still holding an in-memory secret (the URL's password)
     /// stays session-only, so that secret never reaches the file.
     pub fn keep_unsaved(&self, id: Uuid) {
-        let holds_inline_secret = self.get(id).is_some_and(|p| {
+        let profile = self.get(id);
+        // A team server's connection works only while signed in to it.
+        if profile
+            .as_ref()
+            .is_some_and(|p| p.provenance == sqlly_core::ConnectionProvenance::Proxied)
+        {
+            return;
+        }
+        let holds_inline_secret = profile.is_some_and(|p| {
             p.authentication
                 .secret_ref()
                 .is_some_and(|r| r.provider == SecretProvider::InMemory && !r.key.is_empty())
@@ -1503,7 +1523,7 @@ impl ConnectionStore {
         let same_file = !held.server.trim().is_empty() || held.database == saved.database;
         hops_text(&held.inline_transport()) == hops_text(&way)
             && same_file
-            && held.tunnel_profile == saved.tunnel_profile
+            && (held.tunnel_profile.is_none() || held.tunnel_profile == saved.tunnel_profile)
             && relay_way(held) == relay_way(saved)
             && held.database_type == saved.database_type
             && held.server.trim() == saved.server.trim()
@@ -2133,6 +2153,13 @@ impl ConnectionStore {
     /// was edited since.
     pub fn picked(&self, listed: &ConnectionProfile) -> ConnectionProfile {
         self.with_its_tunnel(self.get(listed.id.0).unwrap_or_else(|| listed.clone()))
+    }
+
+    /// [`Self::list`] for a tool that offers the connections to pick from and
+    /// keeps the picked one.
+    pub fn list_to_pick(&self) -> Vec<ConnectionProfile> {
+        let listed = self.list().into_iter();
+        listed.map(|p| self.with_its_tunnel(p)).collect()
     }
 
     /// A tunnel that no longer exists stays unfilled; connecting then fails.

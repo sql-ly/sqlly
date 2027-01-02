@@ -417,6 +417,9 @@ pub enum CredentialAuth {
         password: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         account: Option<String>,
+        /// Where the password is in a secret manager, instead of `password`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        secret_reference: Option<crate::external_secret::ExternalSecret>,
     },
     /// Windows / Kerberos integrated security (SQL Server).
     Integrated,
@@ -436,6 +439,9 @@ pub enum CredentialAuth {
     AuthToken {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         token: Option<String>,
+        /// Where the token is in a secret manager, instead of `token`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        secret_reference: Option<crate::external_secret::ExternalSecret>,
     },
     /// PostgreSQL 18 OAuth sign-in. `secret` is the client secret for the
     /// device-code flow, or the token itself for `flow: bearer_token`.
@@ -945,6 +951,11 @@ pub fn parse_engine(raw: &str) -> Option<DatabaseType> {
         "duck" => Some(DatabaseType::DuckDb),
         "cockroach" => Some(DatabaseType::CockroachDb),
         "bq" => Some(DatabaseType::BigQuery),
+        "mongo" => Some(DatabaseType::MongoDb),
+        "dynamo" => Some(DatabaseType::DynamoDb),
+        "firestore" => Some(DatabaseType::Firestore),
+        "cosmos" => Some(DatabaseType::CosmosDb),
+        "scylla" | "scylladb" | "cassandra" => Some(DatabaseType::Cassandra),
         _ => None,
     };
     alias.or_else(|| {
@@ -1100,13 +1111,17 @@ fn authentication_supported(engine: DatabaseType, auth: &AuthenticationType) -> 
                 | DatabaseType::AzureSqlDatabase
                 | DatabaseType::Redis
                 | DatabaseType::AnalysisServices
+                | DatabaseType::CosmosDb
         ),
-        // AWS IAM also covers ElastiCache / MemoryDB (Redis); Google IAM is
-        // Cloud SQL only.
-        AuthenticationType::AwsRdsIam { .. } => matches!(
-            engine.connection_kind(),
-            ConnectionKind::PostgresWire | ConnectionKind::MySqlWire | ConnectionKind::Resp
-        ),
+        // AWS IAM also covers ElastiCache / MemoryDB (Redis) and DynamoDB;
+        // Google IAM is Cloud SQL only.
+        AuthenticationType::AwsRdsIam { .. } => {
+            engine == DatabaseType::DynamoDb
+                || matches!(
+                    engine.connection_kind(),
+                    ConnectionKind::PostgresWire | ConnectionKind::MySqlWire | ConnectionKind::Resp
+                )
+        }
         AuthenticationType::GcpCloudSqlIam { .. } => matches!(
             engine.connection_kind(),
             ConnectionKind::PostgresWire | ConnectionKind::MySqlWire
@@ -1126,7 +1141,9 @@ fn plan_connection(
     if name.is_empty() {
         problems.push(format!("{at}: name is required"));
     }
-    let Some(engine) = parse_engine(&connection.engine) else {
+    let engine = parse_engine(&connection.engine)
+        .filter(|engine| crate::release::is_engine_released(*engine));
+    let Some(engine) = engine else {
         problems.push(format!("{at}: unknown engine \"{}\"", connection.engine));
         return None;
     };
@@ -1225,9 +1242,16 @@ fn plan_connection(
             username,
             password,
             account,
+            secret_reference,
         }) => {
             let account = non_empty(account);
             let username = non_empty(username);
+            if let Some(problem) = reference_problem(
+                secret_reference.as_ref(),
+                password.is_some() || account.is_some(),
+            ) {
+                problems.push(format!("{at}: {problem}"));
+            }
             if account.is_some() && (username.is_some() || password.is_some()) {
                 problems.push(format!(
                     "{at}: sql-login takes either account or username/password, not both"
@@ -1238,14 +1262,21 @@ fn plan_connection(
             if account.is_none()
                 && username.is_none()
                 && engine.connection_kind() != ConnectionKind::Resp
+                && !engine.is_document_store()
                 && !external_auth
+                && !secret_reference
+                    .as_ref()
+                    .is_some_and(crate::external_secret::ExternalSecret::supplies_username)
             {
                 problems.push(format!("{at}: sql-login needs a username (or an account)"));
             }
             sql_account = account;
             Some(AuthenticationType::SqlLogin {
                 username: username.unwrap_or_default(),
-                secret_ref: in_memory(password.as_deref().unwrap_or("")),
+                secret_ref: match secret_reference {
+                    Some(secret) => secret.to_secret_ref(),
+                    None => in_memory(password.as_deref().unwrap_or("")),
+                },
             })
         }
         Some(CredentialAuth::Integrated) => Some(AuthenticationType::Integrated),
@@ -1273,9 +1304,20 @@ fn plan_connection(
                 username: username.trim().to_string(),
             })
         }
-        Some(CredentialAuth::AuthToken { token }) => Some(AuthenticationType::AuthToken {
-            secret_ref: in_memory(token.as_deref().map(str::trim).unwrap_or("")),
-        }),
+        Some(CredentialAuth::AuthToken {
+            token,
+            secret_reference,
+        }) => {
+            if let Some(problem) = reference_problem(secret_reference.as_ref(), token.is_some()) {
+                problems.push(format!("{at}: {problem}"));
+            }
+            Some(AuthenticationType::AuthToken {
+                secret_ref: match secret_reference {
+                    Some(secret) => secret.to_secret_ref(),
+                    None => in_memory(token.as_deref().map(str::trim).unwrap_or("")),
+                },
+            })
+        }
         Some(CredentialAuth::PostgresOauth {
             username,
             issuer,
@@ -1594,6 +1636,29 @@ pub fn safety_export(features: &ExportedSafetyFeatures) -> CredentialSafety {
 /// has no value (the export then omits that password).
 pub type SecretLookup<'a> = dyn FnMut(&SecretRef) -> Option<String> + 'a;
 
+/// A reference to a secret manager leaves with the file; the secret behind it
+/// never does, not even in an export with passwords.
+fn export_reference(secret_ref: &SecretRef) -> Option<crate::external_secret::ExternalSecret> {
+    crate::external_secret::ExternalSecret::of(secret_ref).and_then(Result::ok)
+}
+
+/// Why a `secret_reference` in the file cannot be used. `other` is whether
+/// the entry also gives the password another way.
+fn reference_problem(
+    reference: Option<&crate::external_secret::ExternalSecret>,
+    other: bool,
+) -> Option<String> {
+    let reference = reference?;
+    // The page and the field that show a reference are held back with it.
+    if !crate::release::is_released(crate::release::Feature::Vault) {
+        return Some("this version does not read secret_reference yet".to_string());
+    }
+    if other {
+        return Some("give either secret_reference or the password, not both".to_string());
+    }
+    reference.problem().map(|problem| problem.to_string())
+}
+
 fn export_secret(secret_ref: &SecretRef, lookup: &mut SecretLookup<'_>) -> Option<String> {
     lookup(secret_ref).filter(|s| !s.is_empty())
 }
@@ -1696,11 +1761,13 @@ pub fn export_connection(
                 username: None,
                 password: None,
                 account: Some(account.to_string()),
+                secret_reference: None,
             },
             None => CredentialAuth::SqlLogin {
                 username: Some(username.clone()),
                 password: export_secret(secret_ref, lookup),
                 account: None,
+                secret_reference: export_reference(secret_ref),
             },
         },
         AuthenticationType::Integrated => CredentialAuth::Integrated,
@@ -1720,6 +1787,7 @@ pub fn export_connection(
         },
         AuthenticationType::AuthToken { secret_ref } => CredentialAuth::AuthToken {
             token: export_secret(secret_ref, lookup),
+            secret_reference: export_reference(secret_ref),
         },
         AuthenticationType::PostgresOAuth {
             username,
@@ -2270,6 +2338,29 @@ mod tests {
     }
 
     #[test]
+    fn cloud_sign_ins_reach_only_the_stores_that_take_them() {
+        let aws = AuthenticationType::AwsRdsIam {
+            username: String::new(),
+            region: "us-east-1".into(),
+            profile: None,
+        };
+        for engine in DatabaseType::ALL {
+            if engine.is_document_store() {
+                assert_eq!(
+                    authentication_supported(engine, &AuthenticationType::EntraBrowser),
+                    engine == DatabaseType::CosmosDb,
+                    "{engine:?}"
+                );
+                assert_eq!(
+                    authentication_supported(engine, &aws),
+                    engine == DatabaseType::DynamoDb,
+                    "{engine:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn every_engine_name_round_trips() {
         for engine in DatabaseType::ALL {
             let name = engine_export_name(engine);
@@ -2393,5 +2484,37 @@ mod tests {
         assert!(uri.starts_with("data:image/png;base64,"));
         assert_eq!(decode_image(&uri).unwrap().bytes, bytes);
         assert!(encode_image_data_uri(b"plain text").is_none());
+    }
+
+    #[test]
+    fn a_secret_manager_reference_survives_export_and_import_without_a_secret() {
+        let secret = crate::external_secret::ExternalSecret::parse("op://Prod/Orders/password")
+            .expect("reference");
+        let mut profile =
+            ConnectionProfile::sql_login("orders", "db.example.com", "app", secret.to_secret_ref());
+        profile.database_type = DatabaseType::Postgres;
+        // An export with passwords asks for every secret it can read.
+        let entry = export_connection(&profile, None, None, &mut |secret_ref| {
+            (secret_ref.provider != SecretProvider::External).then(|| "leaked".to_string())
+        });
+        let json = serde_json::to_string(&entry).unwrap();
+        assert!(!json.contains("leaked") && json.contains("op://Prod/Orders/password"));
+        let file = format!(
+            r#"{{"format":"{CREDENTIAL_FILE_FORMAT}","version":{CREDENTIAL_FILE_VERSION},"connections":[{json}]}}"#
+        );
+        if !crate::release::is_released(crate::release::Feature::Vault) {
+            assert!(parse_credential_file(&file, |_| 5432).is_err());
+            return;
+        }
+        let plan = parse_credential_file(&file, |_| 5432).expect("import");
+        assert_eq!(
+            plan.connections[0].profile.authentication,
+            profile.authentication
+        );
+        let both = file.replace(
+            "\"secret_reference\"",
+            "\"password\":\"x\",\"secret_reference\"",
+        );
+        assert!(parse_credential_file(&both, |_| 5432).is_err());
     }
 }

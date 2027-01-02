@@ -1635,6 +1635,13 @@ struct KeyBindingConfigEntry {
     when: Option<String>,
 }
 
+/// Commands that became another one. A shortcut saved for the old id keeps
+/// working and is written under the new id on the next save.
+const RENAMED_COMMANDS: &[(&str, &str)] = &[
+    ("tools.savedCharts", "workbench.boards"),
+    ("tools.chartDashboard", "workbench.boards"),
+];
+
 /// Load the active profile and per-command overrides. Missing, unreadable, or
 /// malformed files safely fall back to platform-native defaults.
 pub fn load_keybinding_settings(path: &Path) -> KeybindingSettings {
@@ -1667,7 +1674,13 @@ pub fn load_keybinding_settings_with(known: &HashSet<String>, path: &Path) -> Ke
         return KeybindingSettings::default();
     };
     let mut overrides = KeyBindingOverrides::new();
-    for entry in config.bindings {
+    for mut entry in config.bindings {
+        if let Some((_, now)) = RENAMED_COMMANDS
+            .iter()
+            .find(|(old, _)| *old == entry.command)
+        {
+            entry.command = (*now).to_string();
+        }
         if !known.contains(&entry.command) {
             continue;
         }
@@ -2652,6 +2665,34 @@ mod tests {
         let loaded = load_keybinding_settings(&path);
         let binding = &loaded.overrides["query.execute"][0];
         assert_eq!(binding.when, None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn shortcuts_of_the_old_chart_commands_open_boards() {
+        let dir = std::env::temp_dir().join(format!(
+            "sqlly-kb-boards-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let path = dir.join("keybindings.json");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            &path,
+            r#"{"version":2,"bindings":[
+                {"command":"tools.savedCharts","key":"f6"},
+                {"command":"tools.chartDashboard","key":"f7"}]}"#,
+        )
+        .unwrap();
+        let settings = load_keybinding_settings(&path);
+        assert_eq!(
+            settings.overrides["workbench.boards"],
+            [
+                KeyBinding::single(KeyStroke::function_key(6)),
+                KeyBinding::single(KeyStroke::function_key(7))
+            ]
+        );
+        assert_eq!(settings.overrides.len(), 1);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

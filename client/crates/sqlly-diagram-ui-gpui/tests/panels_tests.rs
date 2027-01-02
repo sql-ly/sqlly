@@ -14,7 +14,8 @@ use support::{
     uuid,
 };
 
-use sqlly_diagram_ui_gpui::panels::commands;
+use sqlly_diagram_ui_gpui::panels::io::run_export;
+use sqlly_diagram_ui_gpui::panels::{ExportFormat, commands};
 
 // -- staging ----------------------------------------------------------------
 
@@ -171,17 +172,38 @@ fn column_edits_stage_patches_and_survive_commit() {
 }
 
 #[test]
-fn column_type_edit_stages_the_raw_type() {
+fn column_type_edit_changes_every_type_field() {
     let mut session = open_session();
     let users = EntityId::new(uuid(USERS));
     let email = ColumnId::new(uuid(USERS_EMAIL));
     commands::stage_set_column_type(&mut session, users, email, "varchar(255)".to_owned(), 0)
         .expect("stages");
     deliver_verdicts(&mut session, 1);
-    assert_eq!(
-        session.confirmed().entities[&users].column_data[&email].raw_type,
-        "varchar(255)"
-    );
+    let column = &session.confirmed().entities[&users].column_data[&email];
+    assert_eq!(column.raw_type, "varchar(255)");
+    assert_eq!(column.normalized_type, "character varying");
+    assert_eq!(column.length, Some(255));
+
+    // The sizes of the type before do not stay behind.
+    commands::stage_set_column_type(&mut session, users, email, "bigint".to_owned(), 0)
+        .expect("stages");
+    deliver_verdicts(&mut session, 2);
+    let column = &session.confirmed().entities[&users].column_data[&email];
+    assert_eq!(column.normalized_type, "bigint");
+    assert_eq!(column.length, None);
+    for format in [ExportFormat::SqlDdl, ExportFormat::Dbml] {
+        let artifact = run_export(&session, format).expect("exports");
+        let text = String::from_utf8(artifact.bytes).expect("text");
+        let line = text
+            .lines()
+            .find(|line| {
+                line.trim_start()
+                    .trim_start_matches('"')
+                    .starts_with("email")
+            })
+            .expect("the column is exported");
+        assert!(line.to_lowercase().contains("bigint"), "{line}");
+    }
 }
 
 #[test]

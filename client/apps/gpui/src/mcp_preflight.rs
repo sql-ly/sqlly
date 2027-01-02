@@ -289,8 +289,8 @@ async fn run_bounded_query(
             .map_err(|error| crate::localization::message(error.message()))?;
         let mut columns = Vec::new();
         let mut rows = Vec::new();
-        while let Some(event) = handle.events.recv().await {
-            match event {
+        loop {
+            match handle.events.recv().await.unwrap_or(QueryEvent::Cancelled) {
                 QueryEvent::ResultSet {
                     index,
                     columns: cols,
@@ -305,7 +305,10 @@ async fn run_bounded_query(
                     }
                 }
                 QueryEvent::Error { message } => return Err(message),
-                QueryEvent::Completed { .. } | QueryEvent::Cancelled => break,
+                QueryEvent::Completed { .. } => break,
+                QueryEvent::Cancelled => {
+                    return Err(sqlly_services::query::STOPPED_EARLY.to_string());
+                }
                 _ => {}
             }
         }

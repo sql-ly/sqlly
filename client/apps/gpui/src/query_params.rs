@@ -848,7 +848,9 @@ pub fn find_placeholders_after(
 ) -> Vec<Placeholder> {
     use sqlly_lang::sqlmodel::ConnectionKind;
     let kind = db.connection_kind();
-    if kind == ConnectionKind::Resp || !sql.contains([':', '?', '$', '@']) {
+    if matches!(kind, ConnectionKind::Resp | ConnectionKind::DocStore)
+        || !sql.contains([':', '?', '$', '@'])
+    {
         return Vec::new();
     }
     if kind == ConnectionKind::OracleNet {

@@ -144,6 +144,16 @@ pub(super) fn is_saved_for_elsewhere(profile: &ConnectionProfile) -> bool {
     saved_for(profile).is_some_and(|saved| saved_way(&saved) != saved_way(profile))
 }
 
+/// Whether this copy names a saved tunnel without the hops it was made with,
+/// so that nobody can say whether the tunnel was edited since.
+fn lacks_its_tunnel(profile: &ConnectionProfile) -> bool {
+    let mut now = profile.clone();
+    profile.tunnel_profile.is_some()
+        && profile.inline_transport().is_empty()
+        && crate::connection::ConnectionStore::resolve_tunnel_profile(&mut now).is_ok()
+        && !now.inline_transport().is_empty()
+}
+
 /// Gives `profile` what was picked in the toolbar for `from`, if both lead to
 /// the same server with the same login, in the same environment.
 fn keep_picks(profile: &mut ConnectionProfile, from: &ConnectionProfile) {
@@ -202,7 +212,7 @@ pub(super) fn without_picks(profile: &ConnectionProfile) -> ConnectionProfile {
 }
 
 /// [`server_of`] for telling whether settings were changed.
-pub(super) fn saved_way(profile: &ConnectionProfile) -> LeadsTo {
+pub(crate) fn saved_way(profile: &ConnectionProfile) -> LeadsTo {
     server_of(&without_picks(profile))
 }
 
@@ -322,7 +332,7 @@ pub(crate) fn asks_before_saving_a_row(profile: &ConnectionProfile) -> bool {
 /// that is gone, or was changed since, nobody can say: that is never the same
 /// as another one, not even as another one of that kind.
 #[derive(Clone)]
-pub(super) struct LeadsTo(Option<String>);
+pub(crate) struct LeadsTo(Option<String>);
 
 impl PartialEq for LeadsTo {
     fn eq(&self, other: &Self) -> bool {
@@ -611,6 +621,56 @@ impl AppView {
                 self.connection_changed(tab_idx, cx);
             }
         }
+    }
+
+    /// Whether the connection in `made_for` has another server or login by
+    /// now. What a dialog, a page or the explorer made for the old one does
+    /// not go to the new one.
+    pub(super) fn refuses_other_server(
+        &mut self,
+        made_for: &ConnectionProfile,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !is_saved_for_elsewhere(made_for) && !lacks_its_tunnel(made_for) {
+            return false;
+        }
+        self.say_made_for_other_server(&made_for.name, cx);
+        true
+    }
+
+    /// [`Self::refuses_other_server`] for what the explorer lists. It can be
+    /// older than an edit made elsewhere.
+    pub(super) fn refuses_old_listing(
+        &mut self,
+        server_id: Option<uuid::Uuid>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let store = crate::connection::ConnectionStore::global();
+        let Some(saved) = server_id.and_then(|id| store.get(id)) else {
+            return false;
+        };
+        let now = saved_way(&store.with_its_tunnel(saved.clone()));
+        let Some(listed) = self.sidebar.read(cx).listed(saved.id.0, cx) else {
+            return false;
+        };
+        // Without its tunnel it leads nowhere, before and after a refresh.
+        if saved_way(&listed) == now || now.0.is_none() {
+            return false;
+        }
+        self.say_made_for_other_server(&saved.name, cx);
+        true
+    }
+
+    fn say_made_for_other_server(&mut self, name: &str, cx: &mut Context<Self>) {
+        let text = crate::localization::format(
+            "shell.execute.made_for_other_server",
+            &[("connection", name)],
+        );
+        self.refresh_explorer_after_run = false;
+        self.sidebar.update(cx, |s, cx| s.refresh_connections(cx));
+        self.say_in_corner(text.clone(), cx);
+        self.set_status(StatusLevel::Error, text);
+        cx.notify();
     }
 
     pub(super) fn say_connection_changed(&mut self, cx: &mut Context<Self>) {

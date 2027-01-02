@@ -568,6 +568,8 @@ impl AppView {
             .mutation_review
             .as_ref()
             .is_some_and(|r| r.notebook_cell.as_deref() == Some(cell_id.as_str()));
+        #[cfg(not(target_arch = "wasm32"))]
+        let awaiting = awaiting || super::spend_gate::holds_cell(&cell_id);
         let running = nb
             .read(cx)
             .cell_entities(&cell_id)

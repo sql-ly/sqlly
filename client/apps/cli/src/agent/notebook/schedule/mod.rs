@@ -11,56 +11,25 @@
 //! cloud runner.
 
 pub mod alerts;
-pub mod cron;
-pub mod install;
 pub mod render;
 
 use std::path::PathBuf;
-use std::time::Duration;
 
 use chrono::{DateTime, Utc};
+use clap::builder::{PossibleValuesParser, TypedValueParser};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use sqlly_services::jobs::cron::Cron;
+use sqlly_services::jobs::install::{self, Backend, OsJob};
+use sqlly_services::jobs::timing::{self, Breaker, RetryPolicy, retry_delays};
 use sqlly_services::notebook::run_record::RunTrigger;
 
 use self::alerts::{AlertConfig, AlertState, NotifyTarget, QuietHours, Severity};
-use self::cron::Cron;
-use self::install::Backend;
 use super::NotebookFormat;
 use super::records::{RunsDir, write_private};
 use super::runner::{self, FailOn, RunArgs, RunEnv};
 use crate::agent::connections::{load_store, store_path};
 use crate::agent::{CliError, ExitCode};
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RetryPolicy {
-    /// Extra attempts after a failed run.
-    pub attempts: u32,
-    /// Seconds before the first retry; doubles each time, capped at an hour.
-    pub backoff_seconds: u64,
-}
-
-impl Default for RetryPolicy {
-    fn default() -> Self {
-        Self {
-            attempts: 2,
-            backoff_seconds: 60,
-        }
-    }
-}
-
-/// The waits before each retry.
-pub fn retry_delays(policy: RetryPolicy) -> Vec<Duration> {
-    (0..policy.attempts)
-        .map(|i| {
-            let secs = policy
-                .backoff_seconds
-                .saturating_mul(1u64 << i.min(20))
-                .min(3600);
-            Duration::from_secs(secs)
-        })
-        .collect()
-}
 
 /// Only runs that hit errors are retried: a failed check, a policy refusal
 /// or a usage problem will not change by trying again.
@@ -130,20 +99,30 @@ impl Job {
         let Ok(cron) = self.cron() else {
             return Vec::new();
         };
-        match self.tz.as_deref().map(str::parse::<chrono_tz::Tz>) {
-            Some(Ok(tz)) => cron.upcoming(&tz, after, n),
-            Some(Err(_)) => Vec::new(),
-            None => cron.upcoming(&chrono::Local, after, n),
-        }
+        timing::upcoming(&cron, self.tz.as_deref(), after, n)
     }
 
     /// The next run after `after`, in the job's zone.
     pub fn next_after(&self, after: DateTime<Utc>) -> Option<DateTime<Utc>> {
         let cron = Cron::parse(&self.cron).ok()?;
-        match &self.tz {
-            Some(tz) => cron.next_after(&tz.parse::<chrono_tz::Tz>().ok()?, after),
-            None => cron.next_after(&chrono::Local, after),
-        }
+        timing::next_after(&cron, self.tz.as_deref(), after)
+    }
+
+    /// What the OS scheduler is asked to start for this job.
+    fn os_job(&self, program: &str) -> Result<OsJob, CliError> {
+        Ok(OsJob {
+            names: render::NAMES,
+            id: self.id.clone(),
+            description: format!("SQLLY notebook job {} ({})", self.id, self.title),
+            cron: self.cron()?,
+            tz: self.tz.clone(),
+            every_minute: false,
+            created_at: self.created_at,
+            run: render::run_job(program, &self.id),
+            tick: render::tick(program),
+            run_at_load: false,
+            limit_hours: 4,
+        })
     }
 }
 
@@ -174,27 +153,27 @@ pub struct JobState {
     pub alerts: AlertState,
 }
 
-/// Whether a run may start: a scheduled run waits while the breaker is
-/// open; a run asked for by hand always goes (and closes it on success).
+impl JobState {
+    fn breaker(&self) -> Breaker {
+        Breaker {
+            consecutive_failures: self.consecutive_failures,
+            open: self.circuit_open,
+        }
+    }
+}
+
+/// Whether a run may start (see [`Breaker::allows`]).
 pub fn breaker_allows(state: &JobState, manual: bool) -> bool {
-    manual || !state.circuit_open
+    state.breaker().allows(manual)
 }
 
 /// The state after a run; `true` when this run tripped the breaker.
 pub fn record_outcome(state: &JobState, ok: bool, breaker_after: u32) -> (JobState, bool) {
+    let (breaker, tripped) = state.breaker().after(ok, breaker_after);
     let mut next = state.clone();
-    if ok {
-        next.consecutive_failures = 0;
-        next.circuit_open = false;
-        return (next, false);
-    }
-    next.consecutive_failures = state.consecutive_failures.saturating_add(1);
-    let trip =
-        breaker_after > 0 && next.consecutive_failures >= breaker_after && !state.circuit_open;
-    if trip {
-        next.circuit_open = true;
-    }
-    (next, trip)
+    next.consecutive_failures = breaker.consecutive_failures;
+    next.circuit_open = breaker.open;
+    (next, tripped)
 }
 
 /// Whether a due time fell in `(since, now]`.
@@ -300,6 +279,14 @@ pub enum ScheduleAction {
     Tick,
 }
 
+fn severity_parser() -> impl TypedValueParser<Value = Severity> {
+    PossibleValuesParser::new(Severity::NAMES).try_map(|name| name.parse::<Severity>())
+}
+
+pub(crate) fn backend_parser() -> impl TypedValueParser<Value = Backend> {
+    PossibleValuesParser::new(Backend::NAMES).try_map(|name| name.parse::<Backend>())
+}
+
 #[derive(Debug, Clone, clap::Args)]
 pub struct AddArgs {
     pub file: PathBuf,
@@ -337,7 +324,7 @@ pub struct AddArgs {
     /// Hold non-critical alerts during these hours, e.g. 22:00-07:00.
     #[arg(long)]
     pub quiet_hours: Option<String>,
-    #[arg(long, value_enum, default_value_t = Severity::Warning)]
+    #[arg(long, value_parser = severity_parser(), default_value = "warning")]
     pub min_severity: Severity,
     #[arg(long, default_value_t = 2)]
     pub retries: u32,
@@ -346,7 +333,7 @@ pub struct AddArgs {
     /// Pause the job after this many failed runs in a row (0 = never).
     #[arg(long, default_value_t = 5)]
     pub breaker_after: u32,
-    #[arg(long, value_enum)]
+    #[arg(long, value_parser = backend_parser())]
     pub backend: Option<Backend>,
     /// Save the job and print what would be installed, without installing.
     #[arg(long)]
@@ -606,13 +593,7 @@ async fn run_job(
         });
     }
     next.last_run_id = run_id.clone();
-    let now_local = match &job.tz {
-        Some(tz) => tz
-            .parse::<chrono_tz::Tz>()
-            .map(|z| Utc::now().with_timezone(&z).time())
-            .unwrap_or_else(|_| chrono::Local::now().time()),
-        None => chrono::Local::now().time(),
-    };
+    let now_local = timing::local_time(job.tz.as_deref(), Utc::now());
     let (notifications, alert_state) =
         alerts::decide(&job.alerts, &state.alerts, &signals, now_local);
     next.alerts = alert_state;
@@ -650,29 +631,27 @@ pub async fn command(action: &ScheduleAction, runs: &RunsDir, json: bool) -> Exi
                 authorize_schedule(&job, args.trust, runs)?;
                 let backend = args.backend.unwrap_or_else(Backend::detect);
                 job.backend = Some(backend);
-                let program = program();
-                let files = install::rendered(&job, backend, &program, &store.logs_dir())?;
+                let os_job = job.os_job(&program())?;
+                let files = install::rendered(&os_job, backend, &store.logs_dir())
+                    .map_err(CliError::io)?;
                 let mut file = store.load()?;
                 file.version = 1;
                 file.jobs.push(job.clone());
                 store.save(&file)?;
                 let _ = std::fs::create_dir_all(store.logs_dir());
                 if !args.no_install
-                    && let Err(err) = install::install(&job, backend, &program, &store.logs_dir())
+                    && let Err(err) = install::install(&os_job, backend, &store.logs_dir())
                 {
                     file.jobs.retain(|j| j.id != job.id);
                     store.save(&file)?;
-                    return Err(err);
+                    return Err(CliError::io(err));
                 }
                 let mut linger_warning = None;
                 if backend == Backend::Systemd && !args.no_install {
                     if args.enable_linger
                         && let Err(err) = install::enable_lingering()
                     {
-                        linger_warning = Some(format!(
-                            "could not enable lingering: {}",
-                            err.body.message
-                        ));
+                        linger_warning = Some(format!("could not enable lingering: {err}"));
                     }
                     linger_warning = linger_warning.or(logout_warning(install::lingering()));
                 }
@@ -743,9 +722,9 @@ pub async fn command(action: &ScheduleAction, runs: &RunsDir, json: bool) -> Exi
                 let mut file = store.load()?;
                 let found = find_job(&file, job)?.clone();
                 if let Some(backend) = found.backend
-                    && let Err(err) = install::uninstall(&found, backend)
+                    && let Err(err) = install::uninstall(render::NAMES, &found.id, backend)
                 {
-                    eprintln!("warning: {}", err.body.message);
+                    eprintln!("warning: {err}");
                 }
                 file.jobs.retain(|j| j.id != found.id);
                 store.save(&file)?;
@@ -816,6 +795,7 @@ pub async fn command(action: &ScheduleAction, runs: &RunsDir, json: bool) -> Exi
 mod tests {
     use super::*;
     use chrono::TimeZone;
+    use std::time::Duration;
 
     #[test]
     fn systemd_installs_say_timers_stop_at_logout_without_lingering() {

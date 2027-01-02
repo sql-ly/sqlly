@@ -3537,6 +3537,30 @@ fn a_successful_format_says_nothing(cx: &mut gpui::TestAppContext) {
 }
 
 #[gpui::test]
+fn format_on_save_reads_the_same_file_comment_as_the_command(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = cx.add_window_view(|_window, cx| SqlEditor::new(cx));
+    let style = StyleContext::new(
+        "repo/.sqlly-style.yml".into(),
+        None,
+        sqlly_intel::style_rules::StyleFile::parse("format: {}\nformatOnSave: true\n"),
+        "a.sql",
+    );
+    let formats = view.update(cx, |e, cx| {
+        e.set_style_context(Some(Arc::new(style)), cx);
+        [
+            "select a from t",
+            "-- lint:ignore-file select-star\nselect a from t",
+            "-- lint:ignore-file format\nselect a from t",
+        ]
+        .map(|sql| {
+            e.set_text(sql, cx);
+            e.formatting_for_save().is_some()
+        })
+    });
+    assert_eq!(formats, [true, true, false]);
+}
+
+#[gpui::test]
 fn format_on_save_declines_quietly(cx: &mut gpui::TestAppContext) {
     let (view, cx) = cx.add_window_view(|_window, cx| SqlEditor::new(cx));
     let seen = status_messages(&view, cx);
@@ -8073,13 +8097,15 @@ fn context_menu_carries_the_standard_editing_commands(cx: &mut gpui::TestAppCont
         assert!(!enabled("Format Selection"));
         assert!(enabled("Paste") && enabled("Format Document"));
         // Every command that mirrors a keyboard action carries it, so the
-        // menu can show the shortcut; Run Statement and the Program Code
-        // languages have none.
+        // menu can show the shortcut; Run Statement, Rename Everywhere and the
+        // Program Code languages have none.
         for (label, _, has_action) in &items {
-            let expect = !matches!(*label, "Run Statement" | "Change Data Safely…")
-                && !sqlly_intel::query::program_code::CodeLanguage::ALL
-                    .iter()
-                    .any(|language| language.label() == *label);
+            let expect = !matches!(
+                *label,
+                "Run Statement" | "Rename Everywhere…" | "Change Data Safely…"
+            ) && !sqlly_intel::query::program_code::CodeLanguage::ALL
+                .iter()
+                .any(|language| language.label() == *label);
             assert_eq!(*has_action, expect, "{label}");
         }
     });

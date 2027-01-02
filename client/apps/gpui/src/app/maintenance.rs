@@ -222,6 +222,10 @@ impl AppView {
         mode: MaintenanceMode,
         cx: &mut Context<Self>,
     ) {
+        // Listing the tables takes time.
+        if self.refuses_other_server(&profile, cx) {
+            return;
+        }
         let sql = match maintenance_sql(profile.database_type, op, &target, &tables) {
             Ok(sql) => sql,
             Err(error) => {

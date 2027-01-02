@@ -36,7 +36,9 @@ pub fn availability(db: DatabaseType) -> Capability {
         Redis | Valkey | KeyDb | DragonflyDb | AmazonElastiCache | AmazonMemoryDb => {
             Capability::Available
         }
-        db if db.is_command_engine() => Capability::Unavailable("graph.studio.unavailable_engine"),
+        db if db.is_command_engine() || db.is_document_store() => {
+            Capability::Unavailable("graph.studio.unavailable_engine")
+        }
         Lance | LanceDb => Capability::Unavailable("lance.metadata.unsupported"),
         _ => Capability::Available,
     }

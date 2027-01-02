@@ -837,6 +837,16 @@
         }
       ]
     },
+    "large_offset": {
+      "links": [
+        {
+          "path": "/sql-dialects/top-n",
+          "title": "Top N rows",
+          "learn": "TOP, LIMIT and FETCH FIRST on each engine.",
+          "type": "article"
+        }
+      ]
+    },
     "row_goal": {
       "links": [
         {

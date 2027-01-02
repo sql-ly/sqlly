@@ -82,6 +82,9 @@ pub(super) fn standard_context_label(id: &'static str) -> String {
 pub(super) fn catalog_context_label(id: &str) -> Option<String> {
     Some(match id {
         "Go to Definition" => crate::localization::text("editor.context_menu.go_to_definition"),
+        "Rename Everywhere…" => {
+            crate::localization::text("editor.context_menu.rename_everywhere")
+        }
         "Run Statement" => crate::localization::text("editor.context_menu.run_statement"),
         "Find All References" => crate::localization::text("kql_editor.menu.find_references"),
         "Rename Symbol…" => crate::localization::text("kql_editor.menu.rename_symbol"),

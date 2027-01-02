@@ -279,6 +279,83 @@ fn carried_on_update(def: &ColumnDef, extras: Option<&ColumnExtras>, line: &str)
         .map(|token| token.trim_end_matches(',').to_string())
 }
 
+/// Whether a MODIFY or CHANGE of `column` could leave out part of what it is
+/// now. Only a definition made of nothing but the parts `column_definition`
+/// writes is safe; one that is not known is not.
+pub fn restating_loses(snapshot: &TableSnapshot, column: &str) -> bool {
+    let written = || {
+        let def = snapshot.columns.iter().find(|c| c.name == column)?;
+        let ddl = snapshot.stored_table_ddl.as_deref()?;
+        let line = comments::mysql_column_definition_line(ddl, column)?;
+        let rest = line.get(column.replace('`', "``").len() + 3..)?;
+        let ty = def.data_type.trim();
+        rest.get(..ty.len())
+            .filter(|t| t.eq_ignore_ascii_case(ty))?;
+        let options = ddl.lines().find_map(|line| line.strip_prefix(") "));
+        let options = top_level_words(options.unwrap_or_default());
+        // A column that names what its table uses anyway gets it back.
+        let of_table = |option: &str, value: &str| {
+            let wanted = format!("{option}={value}");
+            options.contains(&wanted).then_some(())
+        };
+        let words = top_level_words(&rest[ty.len()..]);
+        let mut words = words.iter().map(String::as_str);
+        while let Some(word) = words.next() {
+            match word {
+                "NOT" | "NULL" | "AUTO_INCREMENT" => {}
+                "DEFAULT" | "COMMENT" => {
+                    words.next()?;
+                }
+                "ON" => {
+                    words.next().filter(|word| *word == "UPDATE")?;
+                    words.next()?;
+                }
+                "CHARACTER" => {
+                    words.next().filter(|word| *word == "SET")?;
+                    of_table("CHARSET", words.next()?)?;
+                }
+                "COLLATE" => of_table("COLLATE", words.next()?)?,
+                _ => return None,
+            }
+        }
+        Some(())
+    };
+    written().is_none()
+}
+
+/// `text` split at the spaces outside quotes and parentheses.
+fn top_level_words(text: &str) -> Vec<String> {
+    let mut words = vec![String::new()];
+    let mut quote: Option<char> = None;
+    let mut depth = 0i32;
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        if c == ' ' && quote.is_none() && depth == 0 {
+            words.push(String::new());
+            continue;
+        }
+        let Some(word) = words.last_mut() else { break };
+        word.push(c);
+        match quote {
+            Some(q) => {
+                if c == '\\' && q != '`' {
+                    word.extend(chars.next());
+                } else if c == q {
+                    quote = None;
+                }
+            }
+            None => match c {
+                '\'' | '"' | '`' => quote = Some(c),
+                '(' => depth += 1,
+                ')' => depth -= 1,
+                _ => {}
+            },
+        }
+    }
+    words.retain(|word| !word.is_empty());
+    words
+}
+
 /// Warn when the engine's current definition carries attributes the
 /// editor's rebuilt definition does not restate.
 fn warn_dropped_attributes(def: &ColumnDef, line: &str, warnings: &mut Vec<String>) {

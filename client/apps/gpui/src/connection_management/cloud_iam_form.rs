@@ -127,8 +127,10 @@ impl ConnectionManagement {
                 }
             }
             AuthMode::SqlLogin => {
+                let placeholder =
+                    crate::engine_form::sql_login_user_placeholder(self.database_type);
                 self.username_input.update(cx, |state, cx| {
-                    state.set_placeholder("sa", window, cx);
+                    state.set_placeholder(placeholder, window, cx);
                 });
             }
             _ => {}
@@ -141,9 +143,11 @@ impl ConnectionManagement {
             .py(px(Theme::scaled(8.0)))
             .text_size(px(Theme::font_size()))
             .text_color(Theme::text_dim())
-            .child(crate::localization::text(
-                "connections.management.aws_iam_hint",
-            ))
+            .child(if self.database_type.is_document_store() {
+                crate::engine_form::store_aws_hint()
+            } else {
+                crate::localization::text("connections.management.aws_iam_hint")
+            })
             .into_any_element()
     }
 

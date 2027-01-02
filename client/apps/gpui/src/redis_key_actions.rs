@@ -891,24 +891,20 @@ impl RedisKeyActionDialog {
                                     ),
                                 )
                                 .on_click(cx.listener(
-                                    |this, _, window, cx| {
-                                        let Some(path) = rfd::FileDialog::new()
-                                            .add_filter(
-                                                crate::localization::text(
-                                                    "explorer.redis_key_actions.file_type",
-                                                ),
-                                                &["redis", "txt"],
-                                            )
-                                            .set_file_name("keys.redis")
-                                            .save_file()
-                                        else {
-                                            return;
-                                        };
-                                        let text = path.display().to_string();
-                                        this.input.update(cx, |state, cx| {
-                                            state.set_value(text, window, cx);
-                                        });
-                                        cx.notify();
+                                    |_, _, window, cx| {
+                                        crate::file_prompt::save(
+                                            "keys.redis",
+                                            window,
+                                            cx,
+                                            |this, path, window, cx| {
+                                                crate::file_prompt::enter(
+                                                    &path,
+                                                    &this.input,
+                                                    window,
+                                                    cx,
+                                                );
+                                            },
+                                        );
                                     },
                                 )),
                             ),

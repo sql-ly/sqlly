@@ -248,6 +248,8 @@ pub async fn open_client_for_session(
     session: Option<&str>,
 ) -> StudioResult<DatabricksClient> {
     let host = http::workspace_host(&profile.server)?;
+    let ready = sqlly_core::external_secret::ready(profile).await?;
+    let profile = ready.as_ref();
     client_at(profile, format!("https://{host}"), false, session)
 }
 

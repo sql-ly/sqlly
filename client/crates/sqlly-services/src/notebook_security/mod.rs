@@ -27,7 +27,7 @@ pub mod audit;
 pub mod authorize;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod cache;
-mod messages;
+pub(crate) mod messages;
 pub mod prompt;
 pub mod redact;
 pub mod scan;

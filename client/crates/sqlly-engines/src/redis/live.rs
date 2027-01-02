@@ -723,6 +723,8 @@ impl Drop for MonitorStop {
 /// or an ACL rule can disable it) fails here with the server's own error
 /// text. On a cluster it monitors every master (see the module docs).
 pub async fn open_monitor(profile: &ConnectionProfile) -> StudioResult<MonitorCapture> {
+    let ready = sqlly_core::external_secret::ready(profile).await?;
+    let profile = ready.as_ref();
     if profile.redis_sentinel.is_none() && super::cluster::is_known_cluster(profile) {
         return open_cluster_monitor(profile).await;
     }
@@ -924,6 +926,8 @@ pub async fn open_pubsub(
             "no channels or patterns to subscribe to".into(),
         ));
     }
+    let ready = sqlly_core::external_secret::ready(profile).await?;
+    let profile = ready.as_ref();
     let (sharded, classic): (Vec<&SubscribeTarget>, Vec<&SubscribeTarget>) = targets
         .iter()
         .partition(|t| matches!(t, SubscribeTarget::Sharded(_)));

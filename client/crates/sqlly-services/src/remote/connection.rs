@@ -40,11 +40,14 @@ impl RemoteConnectionManager {
             .await?;
         let mut events = handle.events;
         let mut rows: Vec<Vec<CellValue>> = Vec::new();
-        while let Some(event) = events.recv().await {
-            match event {
+        loop {
+            match events.recv().await.unwrap_or(QueryEvent::Cancelled) {
                 QueryEvent::Rows { rows: batch, .. } => rows.extend(batch),
                 QueryEvent::Error { message } => return Err(StudioError::Connection(message)),
-                QueryEvent::Completed { .. } | QueryEvent::Cancelled => break,
+                QueryEvent::Completed { .. } => break,
+                QueryEvent::Cancelled => {
+                    return Err(StudioError::Connection(crate::query::STOPPED_EARLY.into()));
+                }
                 _ => {}
             }
         }

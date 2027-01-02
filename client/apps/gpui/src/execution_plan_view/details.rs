@@ -224,8 +224,29 @@ impl ExecutionPlanView {
                                 .min_w_0(),
                         ),
                 );
+                // The diagnosis and the fix belong next to the step they are
+                // about, not only in the summary.
+                let mut fix = div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(s(4.0)))
+                    .pl(px(s(16.0)))
+                    .child(
+                        paragraph(say(&finding.why), Theme::text_dim())
+                            .text_size(px(Theme::font_size_ratio(0.92))),
+                    )
+                    .child(paragraph(say(&finding.action), Theme::text()));
+                if let Some(sql) = finding.action_sql.as_deref() {
+                    fix = fix.child(self.sql_block(("plan-details-sql", index), sql, cx));
+                }
+                list = list.child(fix);
             }
             body = body.child(list);
+        } else if active.analysis.has_actuals || active.analysis.has_costs {
+            body = body.child(paragraph(
+                crate::localization::text("query.execution_plan.details_nothing_wrong"),
+                Theme::text_dim(),
+            ));
         }
 
         // What this kind of operator is, in general.

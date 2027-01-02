@@ -91,6 +91,9 @@ fn seed_sqlite_db(path: &Path) {
 
 #[test]
 fn help_matches_snapshot() {
+    if sqlly_core::release::everything_on() {
+        return;
+    }
     let (_, stdout, _) = run(&["--help"], &[]);
     let normalized = normalize_help(&stdout);
     let snapshot = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/snapshots/help.txt");

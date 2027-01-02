@@ -408,9 +408,8 @@ impl PreferencesWindow {
     }
 
     /// Push a value into a text input programmatically (reset, preset apply,
-    /// key saved/removed). The `InputEvent::Change` this emits is reserved in
-    /// `suppressed_input_changes` so the field's apply logic only ever runs
-    /// for user edits.
+    /// key saved/removed). This sends no change event, so the field's apply
+    /// logic runs only for user edits; the caller stores the value.
     pub(super) fn set_input_value(
         &mut self,
         id: &'static str,
@@ -421,7 +420,6 @@ impl PreferencesWindow {
         let Some(state) = self.inputs.get(id).cloned() else {
             return;
         };
-        *self.suppressed_input_changes.entry(id).or_insert(0) += 1;
         state.set_value(value.to_string(), window, cx);
     }
 

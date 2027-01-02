@@ -580,10 +580,7 @@ pub async fn run_search_in(
                 let _ = services.queries.cancel(&task_id).await;
                 break;
             }
-            let Some(event) = events.recv().await else {
-                break;
-            };
-            match event {
+            match events.recv().await.unwrap_or(QueryEvent::Cancelled) {
                 QueryEvent::ResultSet { columns, .. } => result_columns = columns,
                 QueryEvent::Rows { rows, .. } => {
                     for row in rows {
@@ -634,7 +631,21 @@ pub async fn run_search_in(
                         message,
                     });
                 }
-                QueryEvent::Completed { .. } | QueryEvent::Cancelled => break,
+                QueryEvent::Completed { .. } => break,
+                QueryEvent::Cancelled => {
+                    if summary
+                        .errors
+                        .last()
+                        .is_none_or(|error| error.table != current_table)
+                    {
+                        summary.errors.push(SearchError {
+                            table: current_table.clone(),
+                            sql: sql.clone(),
+                            message: crate::query::STOPPED_EARLY.to_string(),
+                        });
+                    }
+                    break;
+                }
                 _ => {}
             }
         }

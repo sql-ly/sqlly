@@ -7,6 +7,7 @@ use std::time::Duration;
 use base64::Engine as _;
 use serde::Deserialize;
 use sha2::{Digest, Sha512};
+use sqlly_ai::outbound::{Client, Feature, error_text};
 use sqlly_core::DisplayMessage;
 use tokio::io::AsyncWriteExt;
 
@@ -200,14 +201,14 @@ pub fn remove_downloads(settings: &DacpacSettings) -> std::io::Result<()> {
     Ok(())
 }
 
-fn client() -> Result<reqwest::Client, DacpacError> {
-    let _ = rustls::crypto::ring::default_provider().install_default();
-    reqwest::Client::builder()
-        .user_agent(concat!("SQLLY/", env!("CARGO_PKG_VERSION")))
-        .connect_timeout(Duration::from_secs(30))
-        .read_timeout(Duration::from_secs(120))
-        .build()
-        .map_err(|error| download_failed("", error.to_string()))
+fn client() -> Result<Client, DacpacError> {
+    Client::new(Feature::ComponentDownload, |builder| {
+        builder
+            .user_agent(concat!("SQLLY/", env!("CARGO_PKG_VERSION")))
+            .connect_timeout(Duration::from_secs(30))
+            .read_timeout(Duration::from_secs(120))
+    })
+    .map_err(|error| download_failed("", error.to_string()))
 }
 
 enum Expected<'a> {
@@ -232,7 +233,7 @@ impl Expected<'_> {
 /// Streams `url` into `file`, hashing as it goes. A file whose hash differs is
 /// deleted and reported; nothing from it is used.
 async fn download(
-    client: &reqwest::Client,
+    client: &Client,
     url: &str,
     file: &Path,
     expected: Expected<'_>,
@@ -244,7 +245,7 @@ async fn download(
         .send()
         .await
         .and_then(reqwest::Response::error_for_status)
-        .map_err(|error| download_failed(url, error.to_string()))?;
+        .map_err(|error| download_failed(url, error_text(&error)))?;
     let total = response.content_length();
     let partial = file.with_extension("part");
     let mut out = tokio::fs::File::create(&partial).await.map_err(io_error)?;
@@ -421,7 +422,7 @@ struct ReleaseFile {
 /// The newest .NET runtime of `major` for this system, from Microsoft's
 /// release metadata (which also carries each archive's SHA-512).
 async fn find_runtime_download(
-    client: &reqwest::Client,
+    client: &Client,
     feed: &str,
     major: u32,
 ) -> Result<RuntimeDownload, DacpacError> {
@@ -431,7 +432,7 @@ async fn find_runtime_download(
         .send()
         .await
         .and_then(reqwest::Response::error_for_status)
-        .map_err(|error| download_failed(&url, error.to_string()))?
+        .map_err(|error| download_failed(&url, error_text(&error)))?
         .json()
         .await
         .map_err(|error| download_failed(&url, error.to_string()))?;

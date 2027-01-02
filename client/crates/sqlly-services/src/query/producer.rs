@@ -226,6 +226,9 @@ async fn run_query_producer_unlimited(
             run_libsql_query(profile, sql, events, rows_tx, cancel_slot).await
         }
         ConnectionKind::Resp => run_redis_query(profile, sql, events, rows_tx, cancel_slot).await,
+        ConnectionKind::DocStore => {
+            super::docstore::run(profile, sql, events, rows_tx, cancel_slot).await
+        }
         ConnectionKind::KustoHttp => {
             run_kusto_query(profile, sql, events, rows_tx, cancel_slot).await
         }

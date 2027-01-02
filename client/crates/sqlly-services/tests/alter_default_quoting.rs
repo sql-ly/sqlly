@@ -141,7 +141,9 @@ fn sql_server_text_defaults_are_quoted() {
 
 #[test]
 fn sqlite_text_defaults_are_quoted() {
-    let (snap, draft) = edited("TEXT");
+    let (mut snap, draft) = edited("TEXT");
+    snap.stored_table_ddl =
+        Some("CREATE TABLE t (id int PRIMARY KEY, kind TEXT, created timestamp)".into());
     let sql = script(DatabaseType::Sqlite, &snap, &draft);
     assert!(sql.contains("DEFAULT 'a'"), "{sql}");
     assert!(sql.contains("DEFAULT 'it''s'"), "{sql}");

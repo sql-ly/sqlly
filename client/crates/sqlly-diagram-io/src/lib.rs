@@ -10,6 +10,9 @@
 //!   on write, strictly validated on read.
 //! - [`svg`] — deterministic SVG export from the model's `DiagramLayout`.
 //!
+//! [`design_text`] is the `.sqllydesign` form with one line per object, for
+//! review and merge in Git.
+//!
 //! [`dbml`] and [`sql`] are the DBML and SQL DDL codecs (owned by the
 //! io-codecs wave).
 //!
@@ -47,6 +50,7 @@
 pub mod ai_convert;
 pub mod container;
 pub mod dbml;
+pub mod design_text;
 pub mod json;
 pub mod migrations;
 #[cfg(feature = "png-export")]
@@ -374,6 +378,15 @@ pub enum IoError {
     UnknownTopLevelField {
         /// The unknown field name.
         field: String,
+    },
+
+    /// A line of a `.sqllydesign` file is not usable as it stands.
+    #[error("line {line}: {message}")]
+    DesignText {
+        /// 1-based line in the file.
+        line: usize,
+        /// What is wrong with it.
+        message: String,
     },
 
     /// SVG export: a drawable object has no layout position.

@@ -533,15 +533,26 @@ impl ConnectionManagement {
             )]
         };
         if !file_engine && auth_mode == AuthMode::SqlLogin && !oracle_external {
-            auth_rows.push(self.render_sql_account_choices(cx));
-            auth_rows.push(Self::card_row(
-                &crate::localization::text("connections.management.username_label"),
-                Self::field_control(username),
-            ));
-            auth_rows.push(Self::card_row(
-                &crate::localization::text("connections.management.password_label"),
-                Self::field_control(password),
-            ));
+            let fields = crate::engine_form::sign_in_fields(
+                self.database_type,
+                "connections.management.username_label",
+                "connections.management.password_label",
+            );
+            if fields.secret.is_some() {
+                auth_rows.push(self.render_sql_account_choices(cx));
+            }
+            if let Some(label) = fields.user {
+                auth_rows.push(Self::card_row(
+                    &crate::localization::text(label),
+                    Self::field_control(username),
+                ));
+            }
+            if let Some(label) = fields.secret {
+                auth_rows.push(Self::card_row(
+                    &crate::localization::text(label),
+                    Self::field_control(password),
+                ));
+            }
         } else if !file_engine && auth_mode == AuthMode::AuthToken {
             auth_rows.push(Self::card_row(
                 &crate::localization::text("connections.management.auth_token_label"),
@@ -578,16 +589,22 @@ impl ConnectionManagement {
                     .text_size(px(Theme::font_size()))
                     .text_color(Theme::text_dim())
                     .child(crate::localization::text(
-                        "connections.management.entra_credentials_hint",
+                        if self.database_type == DatabaseType::CosmosDb {
+                            "connections.editor.cosmos_entra_hint"
+                        } else {
+                            "connections.management.entra_credentials_hint"
+                        },
                     ))
                     .into_any_element(),
             );
             auth_rows.push(self.render_entra_binding_rows(cx));
         } else if !file_engine && auth_mode == AuthMode::AwsRdsIam {
-            auth_rows.push(Self::card_row(
-                &crate::localization::text("connections.management.database_user_label"),
-                Self::field_control(username),
-            ));
+            if !self.database_type.is_document_store() {
+                auth_rows.push(Self::card_row(
+                    &crate::localization::text("connections.management.database_user_label"),
+                    Self::field_control(username),
+                ));
+            }
             auth_rows.push(Self::card_row(
                 &crate::localization::text("connections.management.region_label"),
                 Self::field_control(aws_region),
@@ -669,6 +686,18 @@ impl ConnectionManagement {
             );
         }
 
+        if let Some(note) = crate::engine_form::store_note(self.database_type) {
+            auth_rows.push(
+                div()
+                    .px(px(s(12.0)))
+                    .py(px(s(8.0)))
+                    .text_size(px(Theme::font_size()))
+                    .text_color(Theme::text_dim())
+                    .whitespace_normal()
+                    .child(note)
+                    .into_any_element(),
+            );
+        }
         if self.database_type == DatabaseType::Kusto {
             let server = self.server.clone();
             self.kusto_form
@@ -860,13 +889,17 @@ impl ConnectionManagement {
                         }),
                 )
                 .into_any_element()
-        } else if auth_mode == AuthMode::EntraBrowser && !cluster_uri {
+        } else if auth_mode == AuthMode::EntraBrowser
+            && crate::engine_form::offers_azure_sql_servers(self.database_type)
+        {
             self.render_azure_server_control(server, cx)
         } else {
             Self::field_control(server)
         };
         #[cfg(target_arch = "wasm32")]
-        let server_control = if auth_mode == AuthMode::EntraBrowser && !cluster_uri {
+        let server_control = if auth_mode == AuthMode::EntraBrowser
+            && crate::engine_form::offers_azure_sql_servers(self.database_type)
+        {
             self.render_azure_server_control(server, cx)
         } else {
             Self::field_control(server)

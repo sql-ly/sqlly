@@ -119,10 +119,25 @@ pub enum DatabaseType {
     /// published over HTTP. Not SQL: queries are DAX (or MDX and `$SYSTEM`
     /// metadata queries on Analysis Services), and always read-only.
     AnalysisServices,
+    /// MongoDB and the servers that speak its wire protocol. Not SQL: a query
+    /// tab holds shell method calls (see [`crate::docstore`]).
+    MongoDb,
+    /// Amazon DynamoDB, and DynamoDB Local.
+    DynamoDb,
+    /// Google Cloud Firestore, and its emulator.
+    Firestore,
+    /// Azure Cosmos DB for NoSQL, and its emulator.
+    CosmosDb,
+    /// Apache Cassandra and ScyllaDB (CQL).
+    Cassandra,
+    /// The Qdrant vector database.
+    Qdrant,
+    /// The Pinecone vector database.
+    Pinecone,
 }
 
 impl DatabaseType {
-    pub const ALL: [DatabaseType; 45] = [
+    pub const ALL: [DatabaseType; 52] = [
         DatabaseType::SqlServer,
         DatabaseType::AzureSqlDatabase,
         DatabaseType::Postgres,
@@ -168,6 +183,13 @@ impl DatabaseType {
         DatabaseType::BigQuery,
         DatabaseType::Redshift,
         DatabaseType::AnalysisServices,
+        DatabaseType::MongoDb,
+        DatabaseType::DynamoDb,
+        DatabaseType::Firestore,
+        DatabaseType::CosmosDb,
+        DatabaseType::Cassandra,
+        DatabaseType::Qdrant,
+        DatabaseType::Pinecone,
     ];
 
     pub fn display_name(self) -> &'static str {
@@ -218,6 +240,13 @@ impl DatabaseType {
             AnalysisServices => "Analysis Services / Power BI",
             BigQuery => "Google BigQuery",
             Redshift => "Amazon Redshift",
+            MongoDb => "MongoDB",
+            DynamoDb => "Amazon DynamoDB",
+            Firestore => "Google Cloud Firestore",
+            CosmosDb => "Azure Cosmos DB",
+            Cassandra => "Apache Cassandra",
+            Qdrant => "Qdrant",
+            Pinecone => "Pinecone",
         }
     }
 
@@ -282,6 +311,11 @@ impl DatabaseType {
             // DAX tabs go through `sqlly_lang::dax`; the fallback shares
             // `[bracketed]` names, `--` and `/* */` comments with DAX.
             AnalysisServices => Dialect::SqlServer,
+            // Document stores have their own languages (`crate::docstore`).
+            // The same harmless fallback as Redis, for the same reason.
+            MongoDb | DynamoDb | Firestore | CosmosDb | Cassandra | Qdrant | Pinecone => {
+                Dialect::MySql
+            }
         }
     }
 
@@ -322,6 +356,20 @@ impl DatabaseType {
     /// command rather than a query.
     pub fn is_kql(self) -> bool {
         self.connection_kind() == ConnectionKind::KustoHttp
+    }
+
+    /// True for document, wide-column and vector stores, reached through the
+    /// `sqlly-docstore` clients. Each has its own query language, split into
+    /// statements by [`crate::docstore`]; nothing that writes or parses SQL
+    /// applies to them.
+    pub fn is_document_store(self) -> bool {
+        self.connection_kind() == ConnectionKind::DocStore
+    }
+
+    /// Whether query text on this engine is SQL, so that the SQL parser,
+    /// formatter, lints and generated statements apply.
+    pub fn speaks_sql(self) -> bool {
+        !self.is_command_engine() && !self.is_kql() && !self.is_dax() && !self.is_document_store()
     }
 
     /// The least a server can be asked to run, to see that it answers and how
@@ -426,6 +474,9 @@ impl DatabaseType {
             Redis | Valkey | KeyDb | DragonflyDb | AmazonElastiCache | AmazonMemoryDb => {
                 ConnectionKind::Resp
             }
+            MongoDb | DynamoDb | Firestore | CosmosDb | Cassandra | Qdrant | Pinecone => {
+                ConnectionKind::DocStore
+            }
         }
     }
 
@@ -468,6 +519,7 @@ impl DatabaseType {
                 | ConnectionKind::BigQueryHttp
                 | ConnectionKind::DatabricksHttp
                 | ConnectionKind::RedshiftWire
+                | ConnectionKind::DocStore
         )
     }
 
@@ -574,7 +626,8 @@ impl DatabaseType {
             return Sqlite.supports_operation(op);
         }
         // A semantic model is read in DAX, which has no SQL query shapes.
-        if self == AnalysisServices {
+        // Document stores have none either.
+        if self == AnalysisServices || self.is_document_store() {
             return false;
         }
         match op {
@@ -699,6 +752,9 @@ impl DatabaseType {
         if self == LibSql {
             return Sqlite.supports_keyword(kw);
         }
+        if self.is_document_store() {
+            return false;
+        }
         match kw {
             Select | From | Where | Having | GroupBy | OrderBy | Distinct | Union | Join => true,
             Insert | Update | Delete => !self.is_lance(),
@@ -762,7 +818,7 @@ impl DatabaseType {
         // The local DataFusion adapter is read-only and exposes datasets, not
         // relational schema objects or server-side session features.
         // A semantic model has no SQL schema objects either.
-        if self.is_lance() || self == AnalysisServices {
+        if self.is_lance() || self == AnalysisServices || self.is_document_store() {
             return false;
         }
         match feature {
@@ -874,7 +930,8 @@ impl DatabaseType {
             // Kusto tables are append-only: an upsert is a read followed by
             // an ingest.
             Access | ClickHouse | Kusto => UpsertPattern::SelectThenInsertOrUpdate,
-            Lance | LanceDb | AnalysisServices => UpsertPattern::Unsupported,
+            Lance | LanceDb | AnalysisServices | MongoDb | DynamoDb | Firestore | CosmosDb
+            | Cassandra | Qdrant | Pinecone => UpsertPattern::Unsupported,
             // Redis has no rows: every write is a key set. The closest shape
             // is a read followed by a write.
             Redis | Valkey | KeyDb | DragonflyDb | AmazonElastiCache | AmazonMemoryDb => {
@@ -1191,6 +1248,11 @@ impl DatabaseType {
                 ClickHouse => m("String", BinaryEncoded),
                 Kusto => m("string", BinaryEncoded),
                 AnalysisServices => m("binary", Native),
+                // No SQL type exists to name on a document store, and no
+                // table is ever created on one from this map.
+                MongoDb | DynamoDb | Firestore | CosmosDb | Cassandra | Qdrant | Pinecone => {
+                    m("string", TextEncoded)
+                }
                 // Redis values are binary-safe strings; every logical type
                 // below is stored as its text form in one.
                 Redis | Valkey | KeyDb | DragonflyDb | AmazonElastiCache | AmazonMemoryDb => {
@@ -1247,7 +1309,8 @@ impl DatabaseType {
                 ClickHouse => m("DateTime64(3)", Native),
                 Kusto => m("datetime", Native),
                 AnalysisServices => m("dateTime", Native),
-                Redis | Valkey | KeyDb | DragonflyDb | AmazonElastiCache | AmazonMemoryDb => {
+                Redis | Valkey | KeyDb | DragonflyDb | AmazonElastiCache | AmazonMemoryDb
+                | MongoDb | DynamoDb | Firestore | CosmosDb | Cassandra | Qdrant | Pinecone => {
                     m("string", TextEncoded)
                 }
             },
@@ -1281,7 +1344,8 @@ impl DatabaseType {
                 // Kusto datetimes are always UTC; the offset is not kept.
                 Kusto => m("datetime", DateTimeEncoded),
                 AnalysisServices => m("dateTime", DateTimeEncoded),
-                Redis | Valkey | KeyDb | DragonflyDb | AmazonElastiCache | AmazonMemoryDb => {
+                Redis | Valkey | KeyDb | DragonflyDb | AmazonElastiCache | AmazonMemoryDb
+                | MongoDb | DynamoDb | Firestore | CosmosDb | Cassandra | Qdrant | Pinecone => {
                     m("string", TextEncoded)
                 }
             },
@@ -1310,7 +1374,8 @@ impl DatabaseType {
                 ClickHouse => m("UUID", Native),
                 Kusto => m("guid", Native),
                 AnalysisServices => m("string", TextEncoded),
-                Redis | Valkey | KeyDb | DragonflyDb | AmazonElastiCache | AmazonMemoryDb => {
+                Redis | Valkey | KeyDb | DragonflyDb | AmazonElastiCache | AmazonMemoryDb
+                | MongoDb | DynamoDb | Firestore | CosmosDb | Cassandra | Qdrant | Pinecone => {
                     m("string", TextEncoded)
                 }
             },
@@ -1338,7 +1403,8 @@ impl DatabaseType {
                 SqlServer | AzureSqlDatabase => m("nvarchar(max)", TextEncoded),
                 Sqlite | LibSql | Access => m("text", TextEncoded),
                 Databricks | Lance | LanceDb => m("string", TextEncoded),
-                Redis | Valkey | KeyDb | DragonflyDb | AmazonElastiCache | AmazonMemoryDb => {
+                Redis | Valkey | KeyDb | DragonflyDb | AmazonElastiCache | AmazonMemoryDb
+                | MongoDb | DynamoDb | Firestore | CosmosDb | Cassandra | Qdrant | Pinecone => {
                     m("string", TextEncoded)
                 }
             },
@@ -1453,6 +1519,10 @@ pub enum ConnectionKind {
     /// In-process DataFusion access to a native Lance or LanceDB directory.
     /// There is no network protocol, authentication, or PostgreSQL wire layer.
     LanceLocal,
+    /// A document, wide-column or vector store behind the `sqlly-docstore`
+    /// clients: MongoDB, DynamoDB, Firestore, Cosmos DB, Cassandra, Qdrant
+    /// and Pinecone. Not SQL; each client speaks its store's own protocol.
+    DocStore,
 }
 
 /// Identifier quoting styles across the reference engines.
@@ -1974,12 +2044,16 @@ mod tests {
         assert!(DatabaseType::Postgres.supports_feature(DbFeature::MaterializedViews));
         assert!(!DatabaseType::Access.supports_operation(SqlOperation::Cte));
         for db in DatabaseType::ALL {
-            // Neither Lance datasets nor semantic models hold SQL objects.
+            // Neither Lance datasets, semantic models nor document stores
+            // hold SQL objects.
             assert_eq!(
                 db.supports_feature(DbFeature::Views),
-                !db.is_lance() && !db.is_dax()
+                !db.is_lance() && !db.is_dax() && !db.is_document_store()
             );
-            assert_eq!(db.supports_operation(SqlOperation::WhereIn), !db.is_dax());
+            assert_eq!(
+                db.supports_operation(SqlOperation::WhereIn),
+                !db.is_dax() && !db.is_document_store()
+            );
         }
     }
 
@@ -1999,7 +2073,10 @@ mod tests {
         for db in DatabaseType::ALL {
             let meta = db.metadata();
             assert_eq!(meta.type_map.len(), LogicalType::ALL.len());
-            assert_eq!(meta.features.is_empty(), db.is_lance() || db.is_dax());
+            assert_eq!(
+                meta.features.is_empty(),
+                db.is_lance() || db.is_dax() || db.is_document_store()
+            );
             let json = serde_json::to_string(&meta).expect("metadata serializes");
             assert!(json.contains(&meta.display_name));
         }
@@ -2060,7 +2137,7 @@ mod tests {
 
     #[test]
     fn all_registry_is_complete_and_unique() {
-        assert_eq!(DatabaseType::ALL.len(), 45);
+        assert_eq!(DatabaseType::ALL.len(), 52);
         let mut seen = std::collections::BTreeSet::new();
         for db in DatabaseType::ALL {
             assert!(seen.insert(db), "duplicate {db:?}");
@@ -2364,6 +2441,41 @@ mod tests {
         ] {
             assert!(db.has_native_driver(), "{db:?} should have a native driver");
         }
+    }
+
+    /// Saved connections hold these names, so they can never change.
+    #[test]
+    fn document_stores_are_not_sql_and_keep_their_saved_names() {
+        for (db, saved) in [
+            (DatabaseType::MongoDb, "MongoDb"),
+            (DatabaseType::DynamoDb, "DynamoDb"),
+            (DatabaseType::Firestore, "Firestore"),
+            (DatabaseType::CosmosDb, "CosmosDb"),
+            (DatabaseType::Cassandra, "Cassandra"),
+            (DatabaseType::Qdrant, "Qdrant"),
+            (DatabaseType::Pinecone, "Pinecone"),
+        ] {
+            assert_eq!(serde_json::to_string(&db).unwrap(), format!("\"{saved}\""));
+            assert_eq!(db.connection_kind(), ConnectionKind::DocStore);
+            assert!(db.is_document_store() && !db.speaks_sql());
+            assert!(db.has_native_driver());
+            assert_eq!(db.compatible_with(), None);
+            assert_eq!(db.default_schema(), None);
+            assert_eq!(db.upsert_pattern(), UpsertPattern::Unsupported);
+            assert!(
+                SqlOperation::ALL
+                    .iter()
+                    .all(|&op| !db.supports_operation(op))
+            );
+            assert!(SqlKeyword::ALL.iter().all(|&kw| !db.supports_keyword(kw)));
+        }
+        assert_eq!(
+            serde_json::to_string(&ConnectionKind::DocStore).unwrap(),
+            "\"DocStore\""
+        );
+        assert!(DatabaseType::Postgres.speaks_sql());
+        assert!(!DatabaseType::Redis.speaks_sql());
+        assert!(!DatabaseType::Kusto.speaks_sql());
     }
 
     #[test]

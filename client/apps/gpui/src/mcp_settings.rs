@@ -24,6 +24,8 @@ use gpui_component::input::{Input, InputEvent, InputState, Textarea, TextareaSta
 use crate::field_input::FieldInput;
 use serde::{Deserialize, Serialize};
 #[cfg(not(target_arch = "wasm32"))]
+use sqlly_ai::outbound::{Client, Feature, error_text, permit_program};
+#[cfg(not(target_arch = "wasm32"))]
 use sqlly_services::mcp::break_glass;
 #[cfg(not(target_arch = "wasm32"))]
 use sqlly_services::mcp::installer::{
@@ -1211,6 +1213,11 @@ async fn run_stdio_rpc(
             crate::localization::text("settings.mcp.static.start_stdio_server"),
         ));
     }
+    if !permit_program(Feature::McpServers, config.command.trim()) {
+        return Err(crate::localization::text(
+            "workbench.privacy.not_started_offline",
+        ));
+    }
     let args: Vec<String> = config.args.split_whitespace().map(str::to_string).collect();
     let mut command = tokio::process::Command::new(config.command.trim());
     command
@@ -1320,12 +1327,10 @@ async fn run_http_rpc(
             crate::localization::text("settings.mcp.static.http_test_url_refused").to_string(),
         );
     }
-    let _ = rustls::crypto::ring::default_provider().install_default();
-    let client = reqwest::Client::builder()
-        .timeout(timeout)
-        .redirect(Policy::none())
-        .build()
-        .map_err(|e| e.to_string())?;
+    let client = Client::new(Feature::McpServers, move |builder| {
+        builder.timeout(timeout).redirect(Policy::none())
+    })
+    .map_err(|e| e.to_string())?;
     let auth_header = config
         .auth_token
         .as_deref()
@@ -1349,7 +1354,7 @@ async fn run_http_rpc(
         .body(initialize_request())
         .send()
         .await
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| error_text(&e))?;
     let status = init_resp.status();
     let session = init_resp
         .headers()
@@ -1584,6 +1589,11 @@ async fn run_stdio_handshake(
             crate::localization::text("settings.mcp.static.start_stdio_server"),
         ));
     }
+    if !permit_program(Feature::McpServers, config.command.trim()) {
+        return Err(crate::localization::text(
+            "workbench.privacy.not_started_offline",
+        ));
+    }
     let args: Vec<String> = config.args.split_whitespace().map(str::to_string).collect();
     let mut command = tokio::process::Command::new(config.command.trim());
     command
@@ -1626,17 +1636,15 @@ async fn run_http_handshake(
             crate::localization::text("settings.mcp.static.http_test_url_refused").to_string(),
         );
     }
-    let _ = rustls::crypto::ring::default_provider().install_default();
-    let client = reqwest::Client::builder()
-        .timeout(timeout)
-        .redirect(Policy::none())
-        .build()
-        .map_err(|error| {
-            crate::localization::format(
-                "settings.mcp.message.http_client_failed",
-                &[("error", &(error).to_string())],
-            )
-        })?;
+    let client = Client::new(Feature::McpServers, move |builder| {
+        builder.timeout(timeout).redirect(Policy::none())
+    })
+    .map_err(|error| {
+        crate::localization::format(
+            "settings.mcp.message.http_client_failed",
+            &[("error", &(error).to_string())],
+        )
+    })?;
     let auth_header = config
         .auth_token
         .as_deref()

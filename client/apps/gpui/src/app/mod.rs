@@ -50,6 +50,8 @@ mod overlays;
 mod pending_dialogs;
 use pending_dialogs::*;
 
+#[cfg(not(target_arch = "wasm32"))]
+mod ai_grounding;
 mod completion_cache;
 mod kql_intellisense;
 mod kql_productivity;
@@ -85,6 +87,7 @@ mod connection;
 mod data_change;
 pub(crate) use connection::model_after_edit;
 pub(crate) mod diagram_host;
+mod docstore;
 mod execute;
 mod explain;
 mod explorer;
@@ -105,12 +108,18 @@ mod notebook_host;
 mod notebook_markdown_tests;
 mod own_connection;
 pub(crate) use own_connection::name_of as name_of_place;
+pub(crate) use own_connection::saved_way;
 pub(crate) use own_connection::why_not_staged_together;
 pub(crate) use own_connection::{asks_before_saving_a_row, why_a_row_is_not_saved};
 #[cfg(not(target_arch = "wasm32"))]
+mod page_sign_in;
+#[cfg(not(target_arch = "wasm32"))]
 mod pg_oauth;
 mod procedure_run;
+pub(crate) mod production_rules;
 mod production_unlock;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) mod refactor;
 mod row_key;
 #[cfg(not(target_arch = "wasm32"))]
 mod ssh_host_key;
@@ -146,10 +155,14 @@ mod plsql_debugger;
 mod report_servers;
 mod saved_charts;
 mod security_simulator;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) mod spend_gate;
 mod sql_to_kql;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod tab_move;
 mod tab_switcher;
+#[cfg(not(target_arch = "wasm32"))]
+mod workbench;
 pub(crate) use tab_switcher::{
     escape_belongs_to_open_popup, escape_key_bindings, handle_global_cancel_tab_switcher,
 };
@@ -167,6 +180,7 @@ mod masking_tests;
 mod semantic_model_tests;
 #[cfg(test)]
 mod session_restore_tests;
+mod style_rules;
 pub(crate) mod tools;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod transfer_task_tests;
@@ -393,8 +407,7 @@ actions!(
         ExportSchemaDocs,
         TenantScoping,
         ResultSnapshots,
-        SavedCharts,
-        ChartDashboardTool,
+        OpenBoards,
         ConnectionHealth,
         RelationshipGraph,
         OpenGraphStudio,
@@ -466,6 +479,14 @@ actions!(sqlly_edit, [Undo, Redo, Cut, Copy, Paste, SelectAll]);
 #[action(namespace = app_view, no_json)]
 pub struct OpenSettingsAt {
     pub anchor: String,
+}
+
+/// Open a page of the workbench from the Tools menu.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, PartialEq, Debug, gpui::Action)]
+#[action(namespace = app_view, no_json)]
+pub struct OpenWorkbenchPage {
+    pub surface: crate::workbench::Surface,
 }
 
 /// Corner radius of the floating shell cards (query pane, results, log).
@@ -877,6 +898,8 @@ pub struct AppView {
     /// Holds sign-ins back until the test lets them end.
     #[cfg(test)]
     late_sign_ins: Option<Vec<azure::LateSignIn>>,
+    #[cfg(not(target_arch = "wasm32"))]
+    page_sign_ins: page_sign_in::PageSignIns,
     #[cfg(test)]
     said_in_corner: Vec<String>,
     /// The production connection that agents have full access to in a test.
@@ -1593,10 +1616,7 @@ impl AppView {
                     error = %e,
                     "could not build reqwest HTTP client; using transport-default fallback"
                 );
-                crate::azure_http::ReqwestHttpTransport::new({
-                    let _ = rustls::crypto::ring::default_provider().install_default();
-                    reqwest::Client::new()
-                })
+                crate::azure_http::ReqwestHttpTransport::default()
             });
         #[cfg(target_arch = "wasm32")]
         let entra_http_transport = crate::azure_http::ReqwestHttpTransport::build_default()
@@ -1723,6 +1743,8 @@ impl AppView {
             execute_rollback_bypass_once: false,
             #[cfg(test)]
             late_sign_ins: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            page_sign_ins: Default::default(),
             #[cfg(test)]
             said_in_corner: Vec::new(),
             #[cfg(test)]
@@ -2321,6 +2343,7 @@ impl AppView {
 
         #[cfg(not(target_arch = "wasm32"))]
         {
+            production_rules::start_forwarding();
             const MCP_PROPOSAL_POLL_SECS: u64 = 2;
             mcp_files::started();
             let weak = cx.weak_entity();
@@ -3011,9 +3034,10 @@ impl AppView {
         g!(ExportSchemaDocs, handle_export_schema_docs);
         g!(TenantScoping, handle_tenant_scoping);
         g!(ResultSnapshots, handle_result_snapshots);
-        g!(SavedCharts, handle_saved_charts);
+        g!(OpenBoards, handle_open_boards);
+        #[cfg(not(target_arch = "wasm32"))]
+        g!(OpenWorkbenchPage, handle_open_workbench_page);
         g!(SqlToKqlTranslator, handle_sql_to_kql_translator);
-        g!(ChartDashboardTool, handle_chart_dashboard);
         g!(ConnectionHealth, handle_connection_health);
         g!(RelationshipGraph, handle_relationship_graph);
         g!(OpenGraphStudio, handle_open_graph_studio);
@@ -3468,6 +3492,10 @@ impl AppView {
                     font.clone(),
                     cx,
                 );
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            crate::editor::SqlEditorEvent::RenameEverywhere { offset } => {
+                self.rename_symbol_everywhere(&editor, *offset, cx);
             }
             crate::editor::SqlEditorEvent::VimModeChanged => {
                 cx.notify();
@@ -4115,8 +4143,8 @@ impl AppView {
             crate::results::ResultsViewEvent::DetachRequested => {
                 self.detach_results(cx);
             }
-            crate::results::ResultsViewEvent::SaveChartToLibraryRequested { spec, sql } => {
-                self.open_save_chart_prompt(spec.clone(), sql.clone(), cx);
+            crate::results::ResultsViewEvent::PinToBoardRequested(asked) => {
+                self.open_pin_dialog(asked, cx);
             }
             crate::results::ResultsViewEvent::ClickHouseQueryIdCopied { query_id } => {
                 self.set_status(
@@ -7911,6 +7939,21 @@ impl AppView {
             }
         });
         let title = crate::localization::format("shell.rename.title", &[("name", &dialog.name)]);
+        #[cfg(not(target_arch = "wasm32"))]
+        let find_references = (dialog.kind == crate::table_actions::ScriptObjectKind::Table
+            && crate::workbench::Surface::Refactor.is_released())
+        .then(|| {
+            Button::new("rename-find-references")
+                .label(crate::localization::text(
+                    "workbench.refactor.find_from_dialog",
+                ))
+                .xsmall()
+                .on_click(cx.listener(|this, _ev, _w, cx| {
+                    this.rename_dialog_find_references(cx);
+                }))
+        });
+        #[cfg(target_arch = "wasm32")]
+        let find_references = None::<gpui::AnyElement>;
         Some(
             Dialog::new("rename-dialog", |this: &mut Self| {
                 this.dialog_frames.get("rename-dialog", || {
@@ -7948,6 +7991,7 @@ impl AppView {
                     .whitespace_normal()
                     .child(preview),
             )
+            .leading_button(div().children(find_references))
             .button(
                 Button::new("rename-confirm")
                     .label(crate::localization::text("shell.rename.open_script_button"))
@@ -8090,7 +8134,11 @@ impl AppView {
             Ok(sql) => {
                 let server_id = dialog.server_id;
                 let database = dialog.database.clone();
+                let made_for = dialog.made_for.clone();
                 self.overlays.rename_dialog = None;
+                if made_for.is_some_and(|made_for| self.refuses_other_server(&made_for, cx)) {
+                    return;
+                }
                 let target =
                     self.resolve_explorer_target(server_id.as_ref(), database.as_deref(), cx);
                 self.with_explorer_target_active(target, cx, move |app, cx| {
@@ -10791,7 +10839,7 @@ impl Render for AppView {
         if let Some(ted) = template_explorer_dialog {
             stack = stack.child(ted);
         }
-        if let Some((prompt, _, _)) = &self.overlays.template_params_dialog {
+        if let Some((prompt, ..)) = &self.overlays.template_params_dialog {
             stack = stack.child(prompt.clone());
         }
         if let Some(qsp) = query_store_pane {
@@ -11573,14 +11621,8 @@ impl Render for AppView {
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
-            if let Some(dashboard) = &self.overlays.chart_dashboard {
-                stack = stack.child(dashboard.clone());
-            }
-            if let Some(panel) = &self.overlays.saved_charts_panel {
-                stack = stack.child(panel.clone());
-            }
-            if let Some(prompt) = &self.overlays.save_chart_dialog {
-                stack = stack.child(prompt.clone());
+            if let Some(dialog) = &self.overlays.pin_dialog {
+                stack = stack.child(dialog.clone());
             }
         }
         if let Some(dialog) = &self.overlays.connection_health_dialog {

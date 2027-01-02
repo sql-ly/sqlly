@@ -1,25 +1,37 @@
-//! Saved chart library: a versioned JSON store of chart configurations kept
-//! with the SQL, connection, and database that produced them, plus the pure
-//! rules the Saved Charts panel and the Chart Dashboard share (unique names,
-//! runnable SQL, refresh scheduling, tile layout).
+//! Charts of boards as the Server Dashboard shows them, and the move of the
+//! old chart library into boards.
 //!
-//! Desktop-only (the library lives on the local filesystem). Pure store logic
-//! is separated from the GPUI views so retention/rename/duplicate rules are
-//! unit tested directly against a temp directory.
+//! There is one place a chart is kept: a board tile ([`BoardStore`]).
+//! [`SavedChartStore`] is a view on those tiles, so a chart pinned to a
+//! connection's Server Dashboard is the same chart as on its board.
+//!
+//! Desktop-only: boards live on the local filesystem.
 
 #![cfg(not(target_arch = "wasm32"))]
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
+use chrono::{DateTime, Utc};
+use sqlly_core::DatabaseType;
+use sqlly_datatable::{ChartAggregate, ChartConfig, ChartOrder};
+use sqlly_services::boards::{
+    Board, BoardError, BoardStore, MAX_NAME, MAX_TILES, Tile, TileView, params, statement_of_result,
+};
+use sqlly_services::report::chart::{
+    Aggregate, ChartKind, ChartSpec, Encoding, Sort, SortBy, TopN,
+};
+use uuid::Uuid;
+
+use crate::notebook::visual::chart_map::{grid_aggregate, grid_kind};
 use crate::result_chart::{
     ResultChartSpec, chart_comment_body, parse_chart_body, update_or_insert_chart_comment,
 };
 
-/// Current on-disk format version. A file written by a newer app (a higher
-/// version) is left untouched and reported as an error rather than clobbered.
+/// Newest version of the old chart library and of the pin list this app reads.
+/// A file written by a newer app is left untouched and reported.
 pub const STORE_VERSION: u32 = 1;
 
-/// File name of the library under the SQLLY data directory.
+/// The chart library before boards. Read once, never changed.
 pub const STORE_FILE_NAME: &str = "saved-charts.json";
 
 /// Dashboard auto-refresh choices; `None` = manual only. Longer than the
@@ -89,19 +101,6 @@ impl SavedChart {
         parse_chart_body(body).ok()
     }
 
-    /// The SQL to execute so the result opens on the Chart tab with the saved
-    /// layout applied: a leading `-- sqlly view: chart` directive (replacing
-    /// any view directive the saved text already led with) plus the saved
-    /// chart directive in place of whatever chart directive the text had.
-    pub fn runnable_sql(&self) -> String {
-        let body = strip_leading_view_directive(&self.sql);
-        let with_chart = match self.spec() {
-            Some(spec) => update_or_insert_chart_comment(&body, &spec),
-            None => body,
-        };
-        format!("-- sqlly view: chart\n{with_chart}")
-    }
-
     /// Connection label for lists and tile headers: "Connection · database".
     pub fn location_label(&self) -> String {
         match self.database.as_deref().filter(|db| !db.is_empty()) {
@@ -111,211 +110,389 @@ impl SavedChart {
     }
 }
 
+/// The SQL to open a tile in a query tab so its result shows on the Chart tab
+/// with the same layout.
+pub fn chart_sql(sql: &str, spec: &ResultChartSpec) -> String {
+    let body = strip_leading_view_directive(sql);
+    format!(
+        "-- sqlly view: chart\n{}",
+        update_or_insert_chart_comment(&body, spec)
+    )
+}
+
+/// Message on a widget whose SQL is not a read-only SELECT.
+pub fn not_select_message() -> String {
+    crate::localization::text("results.chart_dashboard.not_select")
+}
+
 /// File name of the per-connection dashboard widget pin list under the SQLLY
 /// data directory.
 pub const WIDGET_PINS_FILE_NAME: &str = "dashboard-widgets.json";
 
-/// Everything needed to create a new entry; the store assigns id and times.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SavedChartDraft {
-    pub name: String,
-    pub connection_id: Option<String>,
-    pub connection_name: String,
-    pub database: Option<String>,
-    pub sql: String,
-    pub spec: ResultChartSpec,
-    pub refresh_secs: Option<u64>,
+// ── Charts of the results grid and of boards ───────────────────────────────
+
+/// A chart of the results grid as a board keeps it. The directive goes along,
+/// so what the report chart cannot hold is not lost.
+pub fn tile_view(spec: &ResultChartSpec) -> TileView {
+    let kind = ChartKind::ALL
+        .into_iter()
+        .find(|k| grid_kind(*k) == Some(spec.kind))
+        .unwrap_or_default();
+    let mut chart = ChartSpec::new(kind);
+    chart.x = spec.label_name.clone().map(Encoding::new);
+    chart.y = spec.value_names.iter().map(Encoding::new).collect();
+    chart.aggregate = match spec.aggregate {
+        ChartAggregate::None => Aggregate::None,
+        ChartAggregate::Sum => Aggregate::Sum,
+        ChartAggregate::Average => Aggregate::Avg,
+        ChartAggregate::Minimum => Aggregate::Min,
+        ChartAggregate::Maximum => Aggregate::Max,
+        ChartAggregate::Count => Aggregate::Count,
+    };
+    chart.sort = match spec.order {
+        ChartOrder::Source => Sort::default(),
+        ChartOrder::CategoryAscending => Sort {
+            by: SortBy::Category,
+            descending: false,
+        },
+        ChartOrder::ValueDescending => Sort {
+            by: SortBy::Value,
+            descending: true,
+        },
+    };
+    chart.top_n = Some(TopN {
+        n: spec.top_n,
+        other: false,
+    });
+    // A tile holds one statement, so its result is always the first.
+    let alone = ResultChartSpec {
+        result_set_index: 0,
+        ..spec.clone()
+    };
+    TileView::Chart {
+        chart,
+        grid_directive: Some(alone.directive()),
+    }
 }
 
+/// A board chart as the results grid draws it. `None` when the grid cannot.
+pub fn grid_spec(chart: &ChartSpec, grid_directive: Option<&str>) -> Option<ResultChartSpec> {
+    if let Some(spec) = grid_directive
+        .and_then(chart_comment_body)
+        .and_then(|body| parse_chart_body(body).ok())
+    {
+        return Some(spec);
+    }
+    if chart.series.is_some() || chart.date_grain.is_some() {
+        return None;
+    }
+    let defaults = ChartConfig::default();
+    Some(ResultChartSpec {
+        kind: grid_kind(chart.kind)?,
+        label_name: chart.x.as_ref().map(|x| x.column.clone()),
+        value_names: chart.y.iter().map(|y| y.column.clone()).collect(),
+        aggregate: grid_aggregate(chart.aggregate)?,
+        order: match chart.sort.by {
+            SortBy::Natural => ChartOrder::Source,
+            SortBy::Category => ChartOrder::CategoryAscending,
+            SortBy::Value => ChartOrder::ValueDescending,
+        },
+        top_n: chart.top_n.map_or(defaults.top_n, |top| top.n.max(1)),
+        navigate_on_click: defaults.navigate_on_click,
+        result_set_index: 0,
+    })
+}
+
+// ── The charts of every board ──────────────────────────────────────────────
+
+/// The engine of a saved connection.
+type EngineOf = fn(Uuid) -> Option<DatabaseType>;
+
+fn saved_engine(connection: Uuid) -> Option<DatabaseType> {
+    crate::connection::ConnectionStore::global()
+        .get(connection)
+        .map(|profile| profile.database_type)
+}
+
+/// The chart tiles of the boards, for the Server Dashboard.
+pub struct SavedChartStore {
+    boards: BoardStore,
+    engine_of: EngineOf,
+    /// Why the charts of the old library are not here yet.
+    not_moved: Option<String>,
+}
+
+impl SavedChartStore {
+    pub fn default_store() -> Self {
+        // A failure shows through `load_error`.
+        let not_moved = move_old_charts().err();
+        Self {
+            not_moved,
+            boards: BoardStore::default_location(),
+            engine_of: saved_engine,
+        }
+    }
+
+    /// When the boards file was last written.
+    pub fn changed_at() -> Option<std::time::SystemTime> {
+        std::fs::metadata(BoardStore::default_location().path())
+            .and_then(|meta| meta.modified())
+            .ok()
+    }
+
+    /// Every chart the grid can draw and that needs no filter value, newest
+    /// first. Boards that cannot be read list as none.
+    pub fn list(&self) -> Vec<SavedChart> {
+        let mut charts: Vec<SavedChart> = self
+            .boards
+            .list()
+            .unwrap_or_default()
+            .iter()
+            .flat_map(|board| self.charts_of(board))
+            .collect();
+        charts.sort_by_key(|chart| std::cmp::Reverse(chart.created_unix_ms));
+        charts
+    }
+
+    fn charts_of(&self, board: &Board) -> Vec<SavedChart> {
+        let engine = board.connection_id.and_then(self.engine_of);
+        board
+            .tiles
+            .iter()
+            .filter_map(|tile| {
+                let TileView::Chart {
+                    chart,
+                    grid_directive,
+                } = &tile.view
+                else {
+                    return None;
+                };
+                // The Server Dashboard has no filters to fill in.
+                if !board.parameters.is_empty()
+                    && !engine.is_some_and(|engine| {
+                        params::uses(engine, &tile.sql, &board.parameters).is_empty()
+                    })
+                {
+                    return None;
+                }
+                Some(SavedChart {
+                    id: tile.id.to_string(),
+                    name: tile.title.clone(),
+                    created_unix_ms: tile.created_at.timestamp_millis(),
+                    updated_unix_ms: board.updated_at.timestamp_millis(),
+                    connection_id: board.connection_id.map(|id| id.to_string()),
+                    connection_name: board.connection_name.clone(),
+                    database: tile.database.clone(),
+                    sql: tile.sql.clone(),
+                    chart_directive: grid_spec(chart, grid_directive.as_deref())?.directive(),
+                    refresh_secs: tile.refresh_secs,
+                    last_run_unix_ms: tile.last_read_at.map(|at| at.timestamp_millis()),
+                })
+            })
+            .collect()
+    }
+
+    /// Why the charts cannot be read, so that is not mistaken for no charts.
+    pub fn load_error(&self) -> Option<String> {
+        self.not_moved
+            .clone()
+            .or_else(|| self.boards.list().err().map(said))
+    }
+
+    /// The ids of all tiles, also of those [`Self::list`] leaves out. An error
+    /// when some may be missing: a pin must not be dropped for that.
+    pub fn ids(&self) -> Result<Vec<String>, String> {
+        if let Some(why) = &self.not_moved {
+            return Err(why.clone());
+        }
+        let boards = self.boards.list().map_err(said)?;
+        Ok(boards
+            .iter()
+            .flat_map(|board| &board.tiles)
+            .map(|tile| tile.id.to_string())
+            .collect())
+    }
+
+    fn board_of(&self, chart: &str) -> Result<(Uuid, Uuid), String> {
+        let missing = || crate::localization::text("results.saved_charts.refresh_not_found_error");
+        let tile = Uuid::parse_str(chart).map_err(|_| missing())?;
+        self.boards
+            .list()
+            .map_err(said)?
+            .iter()
+            .find(|board| board.tile(tile).is_some())
+            .map(|board| (board.id, tile))
+            .ok_or_else(missing)
+    }
+
+    /// Change how often a chart reads by itself, on its board too.
+    pub fn set_refresh(&self, id: &str, refresh_secs: Option<u64>) -> Result<(), String> {
+        let (board, tile) = self.board_of(id)?;
+        self.boards
+            .change(board, |board| {
+                let tile = board
+                    .tiles
+                    .iter_mut()
+                    .find(|t| t.id == tile)
+                    .ok_or(BoardError::NoTile)?;
+                tile.refresh_secs = refresh_secs;
+                Ok(())
+            })
+            .map(|_| ())
+            .map_err(said)
+    }
+
+    /// Record that the chart's query ran. Best effort: a chart deleted while
+    /// its query ran is not an error.
+    pub fn touch_last_run(&self, id: &str, unix_ms: i64) {
+        if let (Ok((board, tile)), Some(at)) = (
+            self.board_of(id),
+            DateTime::<Utc>::from_timestamp_millis(unix_ms),
+        ) {
+            let _ = self.boards.note_reads(board, &[(tile, at)]);
+        }
+    }
+}
+
+fn said(error: BoardError) -> String {
+    crate::localization::message(error.message())
+}
+
+// ── Moving the old library into boards ─────────────────────────────────────
+
+/// The library before boards, as it was written.
 #[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
-struct StoreFile {
+struct OldLibrary {
     #[serde(default)]
     version: u32,
     #[serde(default)]
     charts: Vec<SavedChart>,
 }
 
-/// Filesystem-backed saved chart library rooted at one JSON file.
-pub struct SavedChartStore {
-    path: PathBuf,
+/// Put the charts of the old library on boards, each once. The old file stays
+/// as it is, so an older version of the app still finds its charts, and a
+/// chart made there later is taken at the next start.
+pub fn move_old_charts() -> Result<(), String> {
+    static MOVED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    use std::sync::atomic::Ordering;
+    // A test must not move the charts of the person who runs it.
+    if cfg!(test) || MOVED.load(Ordering::Relaxed) {
+        return Ok(());
+    }
+    move_charts(
+        &crate::query_history::data_file(STORE_FILE_NAME),
+        &BoardStore::default_location(),
+        &crate::localization::text("workbench.boards.moved_charts_name"),
+        saved_engine,
+    )?;
+    MOVED.store(true, Ordering::Relaxed);
+    Ok(())
 }
 
-impl SavedChartStore {
-    pub fn new(path: PathBuf) -> Self {
-        Self { path }
-    }
-
-    /// The app's library under the SQLLY data directory.
-    pub fn default_store() -> Self {
-        Self::new(crate::query_history::data_file(STORE_FILE_NAME))
-    }
-
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub fn path(&self) -> &std::path::Path {
-        &self.path
-    }
-
-    /// Load the library. A missing file is an empty library; a corrupt file
-    /// or one written by a newer app version is an error so a mutation
-    /// cannot clobber it.
-    fn load(&self) -> Result<Vec<SavedChart>, String> {
-        let file: StoreFile = match crate::fs_safe::load_json_store(&self.path) {
-            crate::fs_safe::StoreLoad::Missing => return Ok(Vec::new()),
-            crate::fs_safe::StoreLoad::Loaded(file) => file,
-            crate::fs_safe::StoreLoad::Corrupt { error } => {
-                return Err(crate::localization::message(error));
-            }
-        };
-        if file.version > STORE_VERSION {
-            return Err(crate::localization::format(
-                "results.saved_charts.library_newer_version_error",
-                &[
-                    ("file_version", &file.version.to_string()),
-                    ("supported_version", &STORE_VERSION.to_string()),
-                ],
-            ));
+fn move_charts(
+    old: &Path,
+    boards: &BoardStore,
+    name: &str,
+    engine_of: EngineOf,
+) -> Result<(), String> {
+    let done_before = boards.has_imported(STORE_FILE_NAME, &[]).map_err(said)?;
+    let library: OldLibrary = match crate::fs_safe::load_json_store(old) {
+        // Nothing to move, and nothing to write down: an older version may
+        // still make one.
+        crate::fs_safe::StoreLoad::Missing => return Ok(()),
+        crate::fs_safe::StoreLoad::Loaded(library) => library,
+        // Its charts are on boards already.
+        crate::fs_safe::StoreLoad::Corrupt { .. } if done_before => return Ok(()),
+        crate::fs_safe::StoreLoad::Corrupt { error } => {
+            return Err(crate::localization::message(error));
         }
-        Ok(file.charts)
+    };
+    if library.version > STORE_VERSION {
+        if done_before {
+            return Ok(());
+        }
+        return Err(crate::localization::format(
+            "results.saved_charts.library_newer_version_error",
+            &[
+                ("file_version", library.version),
+                ("supported_version", STORE_VERSION),
+            ],
+        ));
     }
-
-    fn write(&self, charts: Vec<SavedChart>) -> Result<(), String> {
-        let file = StoreFile {
-            version: STORE_VERSION,
-            charts,
-        };
-        let text = serde_json::to_string_pretty(&file).map_err(|e| e.to_string())?;
-        crate::fs_safe::write_atomic(&self.path, text.as_bytes()).map_err(|e| e.to_string())
+    let ids: Vec<Uuid> = library.charts.iter().map(|c| tile_id(&c.id)).collect();
+    if boards.has_imported(STORE_FILE_NAME, &ids).map_err(said)? {
+        return Ok(());
     }
+    boards
+        .import(STORE_FILE_NAME, boards_of(library.charts, name, engine_of))
+        .map(|_| ())
+        .map_err(said)
+}
 
-    /// Every saved chart, newest first. A corrupt library lists as empty
-    /// without rewriting the file.
-    pub fn list(&self) -> Vec<SavedChart> {
-        let mut charts = self.load().unwrap_or_default();
-        charts.sort_by_key(|chart| std::cmp::Reverse(chart.created_unix_ms));
-        charts
-    }
-
-    /// The library's load error, if any (surfaced by the panel so a corrupt
-    /// or too-new file is not mistaken for an empty library).
-    pub fn load_error(&self) -> Option<String> {
-        self.load().err()
-    }
-
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub fn get(&self, id: &str) -> Option<SavedChart> {
-        self.list().into_iter().find(|chart| chart.id == id)
-    }
-
-    /// Save a new chart. A blank name is rejected; a name already in the
-    /// library is made unique with a " (n)" suffix.
-    pub fn save_new(&self, draft: SavedChartDraft) -> Result<SavedChart, String> {
-        let name = normalize_name(&draft.name)?;
-        let mut charts = self.load()?;
-        let name = unique_name(charts.iter().map(|chart| chart.name.as_str()), &name);
-        let now = chrono::Utc::now().timestamp_millis();
-        let chart = SavedChart {
-            id: uuid::Uuid::new_v4().to_string(),
-            name,
-            created_unix_ms: now,
-            updated_unix_ms: now,
-            connection_id: draft.connection_id,
-            connection_name: draft.connection_name,
-            database: draft.database,
-            sql: draft.sql,
-            chart_directive: draft.spec.directive(),
-            refresh_secs: draft.refresh_secs,
-            last_run_unix_ms: None,
-        };
-        charts.push(chart.clone());
-        self.write(charts)?;
-        Ok(chart)
-    }
-
-    /// Rename a chart. Blank names and names another chart already uses are
-    /// rejected (renaming to its own name, with different whitespace, is fine).
-    pub fn rename(&self, id: &str, new_name: &str) -> Result<(), String> {
-        let name = normalize_name(new_name)?;
-        let mut charts = self.load()?;
-        if charts
+/// One board per connection, its charts newest first.
+fn boards_of(mut charts: Vec<SavedChart>, name: &str, engine_of: EngineOf) -> Vec<Board> {
+    charts.sort_by_key(|chart| std::cmp::Reverse(chart.created_unix_ms));
+    let mut boards: Vec<Board> = Vec::new();
+    for chart in charts {
+        let connection = chart
+            .connection_id
+            .as_deref()
+            .and_then(|id| Uuid::parse_str(id).ok());
+        let at = boards
             .iter()
-            .any(|chart| chart.id != id && chart.name.eq_ignore_ascii_case(&name))
-        {
-            return Err(crate::localization::format(
-                "results.saved_charts.duplicate_name_error",
-                &[("chart_name", &name)],
-            ));
-        }
-        let chart = charts
-            .iter_mut()
-            .find(|chart| chart.id == id)
-            .ok_or_else(|| {
-                crate::localization::text("results.saved_charts.rename_not_found_error")
-            })?;
-        chart.name = name;
-        chart.updated_unix_ms = chrono::Utc::now().timestamp_millis();
-        self.write(charts)
+            .position(|b| b.connection_id == connection && b.tiles.len() < MAX_TILES)
+            .unwrap_or_else(|| {
+                boards.push(Board::new(name, connection, &chart.connection_name));
+                boards.len() - 1
+            });
+        boards[at]
+            .tiles
+            .push(tile_of(chart, connection.and_then(engine_of)));
     }
+    boards
+}
 
-    pub fn delete(&self, id: &str) -> Result<(), String> {
-        let mut charts = self.load()?;
-        let before = charts.len();
-        charts.retain(|chart| chart.id != id);
-        if charts.len() == before {
-            return Err(crate::localization::text(
-                "results.saved_charts.delete_not_found_error",
-            ));
-        }
-        self.write(charts)
-    }
+/// The id a chart had, or for text that is none always the same one, so the
+/// chart is not taken twice.
+fn tile_id(chart: &str) -> Uuid {
+    Uuid::parse_str(chart).unwrap_or_else(|_| Uuid::new_v5(&Uuid::NAMESPACE_OID, chart.as_bytes()))
+}
 
-    /// Copy a chart under a fresh id and a unique "<name> (n)" name.
-    pub fn duplicate(&self, id: &str) -> Result<SavedChart, String> {
-        let mut charts = self.load()?;
-        let source = charts
-            .iter()
-            .find(|chart| chart.id == id)
-            .cloned()
-            .ok_or_else(|| {
-                crate::localization::text("results.saved_charts.duplicate_not_found_error")
-            })?;
-        let name = unique_name(charts.iter().map(|chart| chart.name.as_str()), &source.name);
-        let now = chrono::Utc::now().timestamp_millis();
-        let copy = SavedChart {
-            id: uuid::Uuid::new_v4().to_string(),
-            name,
-            created_unix_ms: now,
-            updated_unix_ms: now,
-            last_run_unix_ms: None,
-            ..source
-        };
-        charts.push(copy.clone());
-        self.write(charts)?;
-        Ok(copy)
-    }
-
-    /// Change a chart's dashboard refresh interval.
-    pub fn set_refresh(&self, id: &str, refresh_secs: Option<u64>) -> Result<(), String> {
-        let mut charts = self.load()?;
-        let chart = charts
-            .iter_mut()
-            .find(|chart| chart.id == id)
-            .ok_or_else(|| {
-                crate::localization::text("results.saved_charts.refresh_not_found_error")
-            })?;
-        chart.refresh_secs = refresh_secs;
-        chart.updated_unix_ms = chrono::Utc::now().timestamp_millis();
-        self.write(charts)
-    }
-
-    /// Record that the chart's query ran now. Best effort: a chart deleted
-    /// while its query ran is not an error.
-    pub fn touch_last_run(&self, id: &str, unix_ms: i64) -> Result<(), String> {
-        let mut charts = self.load()?;
-        if let Some(chart) = charts.iter_mut().find(|chart| chart.id == id) {
-            chart.last_run_unix_ms = Some(unix_ms);
-            self.write(charts)?;
-        }
-        Ok(())
+/// The chart as a tile under the id it had, which Server Dashboard pins name.
+/// Text that cannot be a tile's statement is kept as it is: its read is then
+/// refused with the reason, and nothing the person saved is dropped.
+fn tile_of(chart: SavedChart, engine: Option<DatabaseType>) -> Tile {
+    let moment = |ms: i64| DateTime::<Utc>::from_timestamp_millis(ms);
+    let spec = chart.spec();
+    let slot = spec.as_ref().map_or(0, |spec| spec.result_set_index);
+    let sql = engine
+        .and_then(|engine| statement_of_result(&chart.sql, slot, engine).ok())
+        .unwrap_or(chart.sql);
+    let title: String = chart
+        .name
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(MAX_NAME)
+        .collect();
+    Tile {
+        id: tile_id(&chart.id),
+        title,
+        sql,
+        database: chart.database.filter(|d| !d.is_empty()),
+        view: tile_view(&spec.unwrap_or_else(|| ResultChartSpec {
+            kind: ChartConfig::default().kind,
+            label_name: None,
+            value_names: Vec::new(),
+            aggregate: ChartConfig::default().aggregate,
+            order: ChartConfig::default().order,
+            top_n: ChartConfig::default().top_n,
+            navigate_on_click: ChartConfig::default().navigate_on_click,
+            result_set_index: 0,
+        })),
+        wide: false,
+        refresh_secs: chart.refresh_secs,
+        created_at: moment(chart.created_unix_ms).unwrap_or_else(Utc::now),
+        last_read_at: chart.last_run_unix_ms.and_then(moment),
     }
 }
 
@@ -688,39 +865,6 @@ mod widget_pinnable_tests {
     }
 }
 
-/// Trim a name and reject blanks.
-fn normalize_name(raw: &str) -> Result<String, String> {
-    let name = raw.trim();
-    if name.is_empty() {
-        return Err(crate::localization::text(
-            "results.saved_charts.blank_name_error",
-        ));
-    }
-    Ok(name.chars().take(120).collect())
-}
-
-/// `desired` if no existing name matches it (case-insensitively), else the
-/// first free "desired (n)" starting at 2.
-pub fn unique_name<'a>(existing: impl Iterator<Item = &'a str>, desired: &str) -> String {
-    let taken: Vec<String> = existing.map(|name| name.to_ascii_lowercase()).collect();
-    let is_free = |candidate: &str| {
-        !taken
-            .iter()
-            .any(|name| name == &candidate.to_ascii_lowercase())
-    };
-    if is_free(desired) {
-        return desired.to_string();
-    }
-    let mut n = 2u32;
-    loop {
-        let candidate = format!("{desired} ({n})");
-        if is_free(&candidate) {
-            return candidate;
-        }
-        n = n.saturating_add(1);
-    }
-}
-
 /// Drop a leading `-- sqlly view:` line (the first non-empty line only —
 /// that is the only place the parser honours it).
 fn strip_leading_view_directive(sql: &str) -> String {
@@ -765,28 +909,6 @@ pub fn tile_refresh_due(
     }) == TickDecision::Refresh
 }
 
-/// Tile columns for a dashboard body of `width` logical pixels: one column
-/// on narrow layouts, two up to a comfortable desktop width, three beyond.
-pub fn dashboard_columns(width: f32) -> usize {
-    if width < 620.0 {
-        1
-    } else if width < 1100.0 {
-        2
-    } else {
-        3
-    }
-}
-
-/// Split `count` tiles into rows of `columns` (each row lists tile indices).
-pub fn tile_rows(count: usize, columns: usize) -> Vec<Vec<usize>> {
-    let columns = columns.max(1);
-    (0..count)
-        .collect::<Vec<_>>()
-        .chunks(columns)
-        .map(|chunk| chunk.to_vec())
-        .collect()
-}
-
 /// Relative age label for "last run" stamps.
 pub fn relative_age(then_unix_ms: i64, now_unix_ms: i64) -> String {
     let seconds = (now_unix_ms - then_unix_ms).max(0) / 1000;
@@ -810,17 +932,10 @@ pub fn relative_age(then_unix_ms: i64, now_unix_ms: i64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sqlly_datatable::{ChartAggregate, ChartKind, ChartOrder};
-
-    fn temp_store() -> (tempfile::TempDir, SavedChartStore) {
-        let dir = tempfile::tempdir().unwrap();
-        let store = SavedChartStore::new(dir.path().join("nested").join(STORE_FILE_NAME));
-        (dir, store)
-    }
 
     fn spec() -> ResultChartSpec {
         ResultChartSpec {
-            kind: ChartKind::Line,
+            kind: sqlly_datatable::ChartKind::Line,
             label_name: Some("Month".into()),
             value_names: vec!["Sales".into(), "Profit".into()],
             aggregate: ChartAggregate::Sum,
@@ -831,261 +946,235 @@ mod tests {
         }
     }
 
-    fn draft(name: &str) -> SavedChartDraft {
-        SavedChartDraft {
-            name: name.to_string(),
-            connection_id: Some("11111111-2222-3333-4444-555555555555".into()),
+    fn old_chart(n: u128, connection: Option<Uuid>, sql: &str) -> SavedChart {
+        SavedChart {
+            id: Uuid::from_u128(n).to_string(),
+            name: format!("Chart {n}"),
+            created_unix_ms: n as i64 * 1_000,
+            updated_unix_ms: n as i64 * 1_000,
+            connection_id: connection.map(|id| id.to_string()),
             connection_name: "Prod (RO)".into(),
             database: Some("sales".into()),
-            sql: "SELECT Month, Sales, Profit FROM revenue".into(),
-            spec: spec(),
+            sql: sql.into(),
+            chart_directive: spec().directive(),
             refresh_secs: Some(60),
+            last_run_unix_ms: Some(5_000),
+        }
+    }
+
+    fn postgres(_: Uuid) -> Option<DatabaseType> {
+        Some(DatabaseType::Postgres)
+    }
+
+    fn unknown(_: Uuid) -> Option<DatabaseType> {
+        None
+    }
+
+    struct Moved {
+        _dir: tempfile::TempDir,
+        old: PathBuf,
+        store: SavedChartStore,
+    }
+
+    fn moved(charts: Vec<SavedChart>, engine_of: EngineOf) -> Moved {
+        let dir = tempfile::tempdir().unwrap();
+        let old = dir.path().join(STORE_FILE_NAME);
+        let library = OldLibrary {
+            version: STORE_VERSION,
+            charts,
+        };
+        std::fs::write(&old, serde_json::to_vec(&library).unwrap()).unwrap();
+        let boards = BoardStore::new(dir.path().join("boards.json"));
+        move_charts(&old, &boards, "Saved charts", engine_of).unwrap();
+        Moved {
+            _dir: dir,
+            old,
+            store: SavedChartStore {
+                boards,
+                engine_of,
+                not_moved: None,
+            },
         }
     }
 
     #[test]
-    fn save_list_get_round_trips_every_field() {
-        let (_dir, store) = temp_store();
-        let saved = store.save_new(draft("Monthly revenue")).unwrap();
-        assert_eq!(saved.name, "Monthly revenue");
-        assert_eq!(saved.connection_name, "Prod (RO)");
-        assert_eq!(saved.database.as_deref(), Some("sales"));
-        assert_eq!(saved.refresh_secs, Some(60));
-        assert!(saved.last_run_unix_ms.is_none());
-        let listed = store.list();
-        assert_eq!(listed, vec![saved.clone()]);
-        assert_eq!(store.get(&saved.id), Some(saved.clone()));
-        // The stored directive rebuilds the exact spec that was saved.
-        assert_eq!(saved.spec(), Some(spec()));
-        assert_eq!(saved.chart_directive, spec().directive());
-        // The file carries the current format version.
-        let text = std::fs::read_to_string(store.path()).unwrap();
-        let file: StoreFile = serde_json::from_str(&text).unwrap();
-        assert_eq!(file.version, STORE_VERSION);
+    fn old_charts_move_once_with_ids_intervals_and_layout() {
+        let (one, two) = (Uuid::from_u128(100), Uuid::from_u128(200));
+        let charts = vec![
+            old_chart(1, Some(one), "select 1"),
+            old_chart(2, Some(two), "select 2"),
+            old_chart(3, Some(one), "select 3"),
+            old_chart(4, None, "select 4"),
+        ];
+        let m = moved(charts.clone(), postgres);
+        let before = std::fs::read(&m.old).unwrap();
+        let boards = m.store.boards.list().unwrap();
+        assert_eq!(boards.len(), 3, "one per connection, one without");
+        for chart in &charts {
+            let found = m
+                .store
+                .list()
+                .into_iter()
+                .find(|c| c.id == chart.id)
+                .expect("no chart is lost");
+            assert_eq!(found.name, chart.name);
+            assert_eq!(found.sql, chart.sql);
+            assert_eq!(found.connection_id, chart.connection_id);
+            assert_eq!(found.database, chart.database);
+            assert_eq!(found.refresh_secs, chart.refresh_secs);
+            assert_eq!(found.last_run_unix_ms, chart.last_run_unix_ms);
+            assert_eq!(found.spec(), Some(spec()));
+        }
+        // Deleting a moved chart must not bring it back at the next start.
+        let board = boards
+            .iter()
+            .find(|b| b.connection_id == Some(two))
+            .unwrap();
+        m.store.boards.delete(board.id).unwrap();
+        move_charts(&m.old, &m.store.boards, "Saved charts", postgres).unwrap();
+        assert_eq!(m.store.list().len(), 3);
+        assert_eq!(std::fs::read(&m.old).unwrap(), before);
     }
 
     #[test]
-    fn newest_lists_first() {
-        let (_dir, store) = temp_store();
-        let first = store.save_new(draft("first")).unwrap();
-        std::thread::sleep(std::time::Duration::from_millis(2));
-        let second = store.save_new(draft("second")).unwrap();
-        let ids: Vec<String> = store.list().into_iter().map(|c| c.id).collect();
-        assert_eq!(ids, vec![second.id, first.id]);
+    fn a_chart_an_older_version_adds_later_is_moved_too() {
+        let connection = Some(Uuid::from_u128(1));
+        let mut odd = old_chart(1, connection, "select 1");
+        odd.id = "not-a-uuid".into();
+        let m = moved(vec![odd.clone()], postgres);
+        let again = |charts: Vec<SavedChart>| {
+            let library = OldLibrary {
+                version: STORE_VERSION,
+                charts,
+            };
+            std::fs::write(&m.old, serde_json::to_vec(&library).unwrap()).unwrap();
+            move_charts(&m.old, &m.store.boards, "Saved charts", postgres).unwrap();
+            m.store.list().len()
+        };
+        assert_eq!(again(vec![odd.clone()]), 1, "not doubled");
+        let later = old_chart(2, connection, "select 2");
+        assert_eq!(again(vec![odd.clone(), later.clone()]), 2);
+        assert_eq!(again(vec![odd, later]), 2);
+        // Damage after the move loses nothing and is no error.
+        std::fs::write(&m.old, "{").unwrap();
+        move_charts(&m.old, &m.store.boards, "Saved charts", postgres).unwrap();
     }
 
     #[test]
-    fn blank_names_are_rejected_and_duplicates_made_unique() {
-        let (_dir, store) = temp_store();
-        assert!(store.save_new(draft("   ")).is_err());
-        let a = store.save_new(draft("Revenue")).unwrap();
-        let b = store.save_new(draft("revenue")).unwrap();
-        let c = store.save_new(draft("Revenue ")).unwrap();
-        assert_eq!(a.name, "Revenue");
-        assert_eq!(b.name, "revenue (2)");
-        assert_eq!(c.name, "Revenue (3)");
+    fn a_chart_of_a_script_keeps_its_own_statement() {
+        let connection = Some(Uuid::from_u128(1));
+        let mut second = old_chart(1, connection, "select 1; select 2 as b");
+        second.chart_directive = ResultChartSpec {
+            result_set_index: 1,
+            ..spec()
+        }
+        .directive();
+        let m = moved(vec![second], postgres);
+        let chart = m.store.list().remove(0);
+        assert_eq!(chart.sql, "select 2 as b");
+        assert_eq!(chart.spec().unwrap().result_set_index, 0);
     }
 
     #[test]
-    fn rename_enforces_uniqueness_and_allows_own_name() {
-        let (_dir, store) = temp_store();
-        let a = store.save_new(draft("Alpha")).unwrap();
-        let b = store.save_new(draft("Beta")).unwrap();
-        assert!(store.rename(&a.id, "beta").is_err(), "clashes with Beta");
-        assert!(store.rename(&a.id, "  ").is_err(), "blank rejected");
-        store.rename(&a.id, "  alpha  ").unwrap();
-        assert_eq!(store.get(&a.id).unwrap().name, "alpha");
-        store.rename(&b.id, "Gamma").unwrap();
-        assert_eq!(store.get(&b.id).unwrap().name, "Gamma");
-        assert!(store.rename("missing", "x").is_err());
+    fn text_that_cannot_be_pinned_today_is_kept_as_it_was() {
+        let connection = Some(Uuid::from_u128(1));
+        let writes = "delete from t; select 1";
+        let m = moved(vec![old_chart(1, connection, writes)], postgres);
+        assert_eq!(m.store.list()[0].sql, writes);
+        let m = moved(vec![old_chart(1, connection, writes)], unknown);
+        assert_eq!(m.store.list()[0].sql, writes);
     }
 
     #[test]
-    fn duplicate_copies_everything_but_identity_and_run_stamp() {
-        let (_dir, store) = temp_store();
-        let a = store.save_new(draft("Alpha")).unwrap();
-        store.touch_last_run(&a.id, 42).unwrap();
-        let copy = store.duplicate(&a.id).unwrap();
-        assert_ne!(copy.id, a.id);
-        assert_eq!(copy.name, "Alpha (2)");
-        assert_eq!(copy.sql, a.sql);
-        assert_eq!(copy.chart_directive, a.chart_directive);
-        assert_eq!(copy.connection_id, a.connection_id);
-        assert_eq!(copy.refresh_secs, a.refresh_secs);
-        assert!(copy.last_run_unix_ms.is_none());
-        assert_eq!(store.list().len(), 2);
+    fn a_damaged_or_newer_library_is_reported_and_tried_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = dir.path().join(STORE_FILE_NAME);
+        let boards = BoardStore::new(dir.path().join("boards.json"));
+        let newer = format!("{{\"version\":{},\"charts\":[]}}", STORE_VERSION + 1);
+        for text in ["{\"version\":1,\"charts\":[{\"id\":", newer.as_str()] {
+            std::fs::write(&old, text).unwrap();
+            assert!(move_charts(&old, &boards, "Saved charts", postgres).is_err());
+            assert!(!boards.has_imported(STORE_FILE_NAME, &[]).unwrap());
+            assert_eq!(std::fs::read_to_string(&old).unwrap(), text);
+        }
+        std::fs::remove_file(&old).unwrap();
+        move_charts(&old, &boards, "Saved charts", postgres).unwrap();
+        assert!(boards.list().unwrap().is_empty());
     }
 
     #[test]
-    fn delete_set_refresh_and_touch_last_run() {
-        let (_dir, store) = temp_store();
-        let a = store.save_new(draft("Alpha")).unwrap();
-        store.set_refresh(&a.id, None).unwrap();
-        assert_eq!(store.get(&a.id).unwrap().refresh_secs, None);
-        store.touch_last_run(&a.id, 1_000).unwrap();
-        assert_eq!(store.get(&a.id).unwrap().last_run_unix_ms, Some(1_000));
-        // Touching a deleted chart is not an error.
-        store.delete(&a.id).unwrap();
-        assert!(store.list().is_empty());
-        assert!(store.delete(&a.id).is_err());
-        store.touch_last_run(&a.id, 2_000).unwrap();
+    fn a_chart_with_a_filter_is_not_offered_to_the_server_dashboard() {
+        let dir = tempfile::tempdir().unwrap();
+        let boards = BoardStore::new(dir.path().join("boards.json"));
+        let engine = DatabaseType::Postgres;
+        let mut board = Board::new("b", Some(Uuid::from_u128(1)), "c");
+        for (title, sql) in [("plain", "select 1"), ("asks", "select 1 where 1 = $n")] {
+            let tile = Tile::new(title, sql, engine, tile_view(&spec())).unwrap();
+            board.pin(tile, engine).unwrap();
+        }
+        boards.add(board).unwrap();
+        let names = |engine_of: EngineOf| -> Vec<String> {
+            let store = SavedChartStore {
+                boards: boards.clone(),
+                engine_of,
+                not_moved: None,
+            };
+            store.list().into_iter().map(|c| c.name).collect()
+        };
+        assert_eq!(names(postgres), ["plain"]);
+        // Not offered is not deleted: its pin stays.
+        let mut store = SavedChartStore {
+            boards: boards.clone(),
+            engine_of: postgres,
+            not_moved: None,
+        };
+        assert_eq!(store.ids().unwrap().len(), 2);
+        store.not_moved = Some("locked".into());
+        assert!(store.ids().is_err() && store.load_error().is_some());
+        assert!(names(unknown).is_empty(), "not known to be free of filters");
     }
 
     #[test]
-    fn newer_format_version_is_refused_without_clobbering() {
-        let (_dir, store) = temp_store();
-        std::fs::create_dir_all(store.path().parent().unwrap()).unwrap();
-        let text = format!("{{\"version\":{},\"charts\":[]}}", STORE_VERSION + 1);
-        std::fs::write(store.path(), &text).unwrap();
-        assert!(store.load_error().is_some());
-        assert!(store.list().is_empty());
-        assert!(store.save_new(draft("x")).is_err());
-        assert_eq!(std::fs::read_to_string(store.path()).unwrap(), text);
+    fn an_interval_set_on_a_widget_is_the_tiles_own() {
+        let m = moved(
+            vec![old_chart(1, Some(Uuid::from_u128(9)), "select 1")],
+            postgres,
+        );
+        let id = Uuid::from_u128(1).to_string();
+        m.store.set_refresh(&id, Some(300)).unwrap();
+        m.store.touch_last_run(&id, 9_000);
+        let tile = m.store.boards.list().unwrap()[0].tiles[0].clone();
+        assert_eq!(tile.refresh_secs, Some(300));
+        assert_eq!(tile.last_read_at.unwrap().timestamp_millis(), 9_000);
+        assert!(m.store.set_refresh("gone", None).is_err());
+        m.store.touch_last_run("gone", 1);
     }
 
     #[test]
-    fn corrupt_file_is_refused_without_clobbering() {
-        let (_dir, store) = temp_store();
-        std::fs::create_dir_all(store.path().parent().unwrap()).unwrap();
-        let corrupt = "{\"version\":1,\"charts\":[{\"id\":";
-        std::fs::write(store.path(), corrupt).unwrap();
-        assert!(store.load_error().is_some());
-        assert!(store.save_new(draft("x")).is_err());
-        assert_eq!(std::fs::read_to_string(store.path()).unwrap(), corrupt);
+    fn a_board_chart_goes_to_the_grid_only_when_it_can_draw_it() {
+        let mut chart = ChartSpec::new(ChartKind::Bar).x("a").y("b");
+        let grid = grid_spec(&chart, None).unwrap();
+        assert_eq!(grid.label_name.as_deref(), Some("a"));
+        assert_eq!(grid.value_names, ["b"]);
+        chart.series = Some(Encoding::new("c"));
+        assert_eq!(grid_spec(&chart, None), None);
+        assert_eq!(grid_spec(&ChartSpec::new(ChartKind::Funnel), None), None);
     }
 
     #[test]
-    fn older_entries_missing_optional_fields_still_load() {
-        let (_dir, store) = temp_store();
-        std::fs::create_dir_all(store.path().parent().unwrap()).unwrap();
-        let text = r#"{"version":1,"charts":[{"id":"a","name":"Old","created_unix_ms":1,"updated_unix_ms":1,"sql":"SELECT 1","chart_directive":"-- sqlly chart: kind:pie"}]}"#;
-        std::fs::write(store.path(), text).unwrap();
-        let charts = store.list();
-        assert_eq!(charts.len(), 1);
-        assert_eq!(charts[0].connection_id, None);
-        assert_eq!(charts[0].refresh_secs, None);
-        assert_eq!(charts[0].spec().unwrap().kind, ChartKind::Pie);
-    }
-
-    #[test]
-    fn writes_are_staged_then_renamed() {
-        let (_dir, store) = temp_store();
-        store.save_new(draft("a")).unwrap();
-        let leftovers: Vec<_> = std::fs::read_dir(store.path().parent().unwrap())
-            .unwrap()
-            .flatten()
-            .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
-            .collect();
-        assert!(leftovers.is_empty(), "temp files must be renamed away");
-    }
-
-    /// The library holds query text and connection names: owner-only on Unix,
-    /// for both stores (they share the atomic writer).
-    #[cfg(unix)]
-    #[test]
-    fn stores_are_written_owner_only() {
-        use std::os::unix::fs::PermissionsExt;
-        let (dir, store) = temp_store();
-        store.save_new(draft("a")).unwrap();
-        let mode = std::fs::metadata(store.path())
-            .unwrap()
-            .permissions()
-            .mode()
-            & 0o777;
-        assert_eq!(mode, 0o600);
-        let pins = WidgetPinStore::new(dir.path().join(WIDGET_PINS_FILE_NAME));
-        pins.pin("conn", "chart").unwrap();
-        let mode = std::fs::metadata(pins.path()).unwrap().permissions().mode() & 0o777;
-        assert_eq!(mode, 0o600);
-    }
-
-    #[test]
-    fn runnable_sql_leads_with_view_chart_and_carries_the_directive() {
-        let (_dir, store) = temp_store();
-        let saved = store.save_new(draft("a")).unwrap();
-        let sql = saved.runnable_sql();
-        let lines: Vec<&str> = sql.lines().collect();
-        assert_eq!(lines[0], "-- sqlly view: chart");
-        assert_eq!(lines[1], spec().directive());
-        assert_eq!(lines[2], "SELECT Month, Sales, Profit FROM revenue");
-        // The hint parser agrees: chart view by default with the saved spec.
+    fn chart_sql_leads_with_view_chart_and_replaces_old_directives() {
+        let sql = chart_sql(
+            "\n-- sqlly view: pivot\n-- sqlly chart: kind:bar\nSELECT 1;\n",
+            &spec(),
+        );
+        assert!(!sql.contains("view: pivot"));
+        assert!(!sql.contains("kind:bar"));
         let hints = crate::result_pivot::parse_view_hints(&sql);
         assert_eq!(
             hints.default_view,
             crate::result_pivot::ResultViewKind::Chart
         );
         assert_eq!(hints.chart, Some(spec()));
-    }
-
-    #[test]
-    fn runnable_sql_replaces_existing_view_and_chart_directives() {
-        let chart = SavedChart {
-            id: "x".into(),
-            name: "x".into(),
-            created_unix_ms: 0,
-            updated_unix_ms: 0,
-            connection_id: None,
-            connection_name: String::new(),
-            database: None,
-            sql: "\n-- sqlly view: pivot\n-- sqlly chart: kind:bar\nSELECT 1;\n".into(),
-            chart_directive: "-- sqlly chart: kind:donut".into(),
-            refresh_secs: None,
-            last_run_unix_ms: None,
-        };
-        let sql = chart.runnable_sql();
-        assert_eq!(
-            sql,
-            "-- sqlly view: chart\n\n-- sqlly chart: kind:donut\nSELECT 1;\n"
-        );
-        assert!(!sql.contains("view: pivot"));
-        assert!(!sql.contains("kind:bar"));
-    }
-
-    #[test]
-    fn runnable_sql_without_a_parsable_directive_still_opens_the_chart_tab() {
-        let chart = SavedChart {
-            id: "x".into(),
-            name: "x".into(),
-            created_unix_ms: 0,
-            updated_unix_ms: 0,
-            connection_id: None,
-            connection_name: String::new(),
-            database: None,
-            sql: "SELECT 1".into(),
-            chart_directive: "garbage".into(),
-            refresh_secs: None,
-            last_run_unix_ms: None,
-        };
-        assert!(chart.spec().is_none());
-        assert_eq!(chart.runnable_sql(), "-- sqlly view: chart\nSELECT 1");
-    }
-
-    #[test]
-    fn location_label_joins_connection_and_database() {
-        let mut chart = SavedChart {
-            id: "x".into(),
-            name: "x".into(),
-            created_unix_ms: 0,
-            updated_unix_ms: 0,
-            connection_id: None,
-            connection_name: "Prod".into(),
-            database: Some("sales".into()),
-            sql: String::new(),
-            chart_directive: String::new(),
-            refresh_secs: None,
-            last_run_unix_ms: None,
-        };
-        assert_eq!(chart.location_label(), "Prod · sales");
-        chart.database = Some(String::new());
-        assert_eq!(chart.location_label(), "Prod");
-    }
-
-    #[test]
-    fn unique_name_is_case_insensitive_and_counts_up() {
-        let taken = ["Sales", "sales (2)", "Other"];
-        assert_eq!(unique_name(taken.iter().copied(), "Profit"), "Profit");
-        assert_eq!(unique_name(taken.iter().copied(), "SALES"), "SALES (3)");
-        assert_eq!(unique_name(std::iter::empty(), "x"), "x");
     }
 
     #[test]
@@ -1113,19 +1202,6 @@ mod tests {
         );
         assert!(!tile_refresh_due(Some(30), false, true, Some(29)));
         assert!(tile_refresh_due(Some(30), false, true, Some(30)));
-    }
-
-    #[test]
-    fn dashboard_layout_math() {
-        assert_eq!(dashboard_columns(400.0), 1);
-        assert_eq!(dashboard_columns(619.9), 1);
-        assert_eq!(dashboard_columns(620.0), 2);
-        assert_eq!(dashboard_columns(1099.0), 2);
-        assert_eq!(dashboard_columns(1100.0), 3);
-        assert_eq!(dashboard_columns(2560.0), 3);
-        assert_eq!(tile_rows(0, 3), Vec::<Vec<usize>>::new());
-        assert_eq!(tile_rows(5, 2), vec![vec![0, 1], vec![2, 3], vec![4]]);
-        assert_eq!(tile_rows(3, 0), vec![vec![0], vec![1], vec![2]]);
     }
 
     #[test]

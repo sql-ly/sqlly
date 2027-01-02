@@ -217,6 +217,9 @@ pub struct ExecutionPlanView {
     /// reason. Pushed down by the app; drives the Re-capture button's
     /// disabled state and the empty-state text.
     capture_gate: crate::capabilities::PlanCaptureGate,
+    /// Shown inside a tool that brings its own plans: no controls for
+    /// opening or pasting one.
+    embedded: bool,
 }
 
 impl ExecutionPlanView {
@@ -254,6 +257,15 @@ impl ExecutionPlanView {
             body_bounds: Cell::new(None),
             focus_handle: cx.focus_handle(),
             capture_gate: crate::capabilities::PlanCaptureGate::default(),
+            embedded: false,
+        }
+    }
+
+    /// A pane for a tool that installs the plans itself.
+    pub fn embedded(cx: &mut Context<Self>) -> Self {
+        Self {
+            embedded: true,
+            ..Self::new(cx)
         }
     }
 
@@ -824,26 +836,29 @@ impl ExecutionPlanView {
                         .border_color(Theme::border()),
                 )
             })
-            .child(
-                Button::new("plan-open")
-                    .small()
-                    .label(crate::localization::text(
-                        "query.execution_plan.open_button",
-                    ))
-                    .on_click(cx.listener(|_, _, _window, cx| {
-                        cx.emit(ExecutionPlanViewEvent::OpenPlanRequested);
-                    })),
-            )
-            .child(
-                Button::new("plan-paste")
-                    .small()
-                    .label(crate::localization::text(
-                        "query.execution_plan.paste_button",
-                    ))
-                    .on_click(cx.listener(|_, _, _window, cx| {
-                        cx.emit(ExecutionPlanViewEvent::PastePlanRequested);
-                    })),
-            )
+            .when(!self.embedded, |header| {
+                header
+                    .child(
+                        Button::new("plan-open")
+                            .small()
+                            .label(crate::localization::text(
+                                "query.execution_plan.open_button",
+                            ))
+                            .on_click(cx.listener(|_, _, _window, cx| {
+                                cx.emit(ExecutionPlanViewEvent::OpenPlanRequested);
+                            })),
+                    )
+                    .child(
+                        Button::new("plan-paste")
+                            .small()
+                            .label(crate::localization::text(
+                                "query.execution_plan.paste_button",
+                            ))
+                            .on_click(cx.listener(|_, _, _window, cx| {
+                                cx.emit(ExecutionPlanViewEvent::PastePlanRequested);
+                            })),
+                    )
+            })
             .child({
                 // Re-capture repeats the kind of plan on screen; when the
                 // active engine cannot produce that kind the button stays

@@ -15,6 +15,8 @@ mod ai_inline_run;
 mod ai_panel;
 mod ai_playground;
 mod ai_review;
+#[cfg(not(target_arch = "wasm32"))]
+mod ai_send_preview;
 mod ai_templates;
 #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 mod announce;
@@ -53,6 +55,8 @@ mod backup_restore_dialog;
 #[cfg(not(target_arch = "wasm32"))]
 mod batch_insert_dialog;
 mod block_comment;
+#[cfg(not(target_arch = "wasm32"))]
+mod board_pin;
 #[cfg(target_arch = "wasm32")]
 mod browser_download;
 mod browser_open;
@@ -86,6 +90,7 @@ mod connection;
 mod connection_editor;
 mod connection_editor_kusto;
 mod connection_editor_oracle;
+mod connection_editor_vault;
 mod connection_editor_warehouse;
 #[cfg(not(target_arch = "wasm32"))]
 mod credential_export;
@@ -283,6 +288,8 @@ mod query_builder_model;
 mod ssh_challenge_dialog;
 mod vector_columns;
 mod view_designer_model;
+#[cfg(not(target_arch = "wasm32"))]
+mod workbench;
 // The pure half of SQLly Embedded's launch context; only the browser build
 // opens launch tabs, native builds compile it for its tests.
 #[cfg(not(target_arch = "wasm32"))]
@@ -357,6 +364,7 @@ pub use translator_locator::{
     highlight as highlight_translation_key, initialize as initialize_translation_locator,
     set_picking as set_translation_pick_mode,
 };
+mod docstore_review;
 mod log_console;
 mod lsp_debug;
 mod maintenance_dialog;
@@ -379,8 +387,8 @@ pub(crate) fn test_home() -> std::path::PathBuf {
 /// A test binary keeps everything it writes (preferences, query history,
 /// notebooks, recovery copies) in a home folder of its own, never the real
 /// one: CI runs these tests under a real user account. macOS and Linux find
-/// the data folder from `HOME` / `XDG_DATA_HOME`; the notebook and report
-/// server overrides also cover platforms that don't.
+/// the data folder from `HOME` / `XDG_DATA_HOME`; the overrides also cover
+/// Windows, which does not.
 #[cfg(all(test, not(target_arch = "wasm32")))]
 #[ctor::ctor(unsafe)]
 fn isolate_test_data() {
@@ -396,6 +404,17 @@ fn isolate_test_data() {
             home.join("sqlly-data").join("SQLLY").join("notebooks"),
         );
         std::env::set_var("SQLLY_REPORT_SERVERS_DIR", home.join("report-servers"));
+        std::env::set_var("SQLLY_AUDIT_DIR", home.join("audit-trail"));
+        std::env::set_var("SQLLY_BOARDS_FILE", home.join("boards.json"));
+        for (name, folder) in [
+            ("SQLLY_AGENT_HUB_DIR", "agent-hub"),
+            ("SQLLY_JOBS_DATA_DIR", "jobs"),
+            ("SQLLY_SPEND_DIR", "spend"),
+            ("SQLLY_STAGED_IMPORT_DIR", "staged-imports"),
+            ("SQLLY_WORKLOAD_DIR", "workload"),
+        ] {
+            std::env::set_var(name, home.join(folder));
+        }
     }
 }
 use notebook::view as notebook_view;
@@ -426,8 +445,6 @@ mod xlsx_workbook;
 // client stack). The browser build routes every connection Direct.
 mod cell_detail_model;
 mod cell_detail_panel;
-#[cfg(not(target_arch = "wasm32"))]
-mod chart_dashboard;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod clickhouse_live;
 mod data_compare;
@@ -478,8 +495,6 @@ mod row_key_picker;
 mod run_picker;
 #[cfg(not(target_arch = "wasm32"))]
 mod saved_charts;
-#[cfg(not(target_arch = "wasm32"))]
-mod saved_charts_panel;
 mod saved_filters;
 mod schema_compare;
 pub mod schema_compare_risk;
@@ -522,6 +537,8 @@ mod ads_migration;
 #[cfg(not(target_arch = "wasm32"))]
 mod central_management;
 mod explorer_search;
+#[cfg(not(target_arch = "wasm32"))]
+mod file_prompt;
 mod file_watch;
 mod query_profiler;
 mod sidebar;
@@ -878,6 +895,7 @@ pub fn run_native() {
         });
     }
 
+    sqlly_services::vault::install();
     crate::connection::ConnectionStore::install_tunnel_resolver();
     app.run(move |cx: &mut App| {
         init_ui(services, cx);
@@ -1028,6 +1046,11 @@ pub fn init_ui(services: Services, cx: &mut App) {
             cx.on_action(|_: &crate::app::OpenSourceLicenses, cx| {
                 open_source::open_open_source_window(cx);
             });
+            // With no window to ask in, a request goes out as before.
+            if workbench::Surface::Privacy.is_released() {
+                ai_send_preview::install(cx);
+            }
+            sqlly_services::ai_privacy::trail::keep_model_sends();
         }
 
         // Push the persisted spill threshold and preview memory budget into
@@ -1053,6 +1076,8 @@ pub fn init_ui(services: Services, cx: &mut App) {
         #[cfg(not(target_arch = "wasm32"))]
         cx.on_app_quit(|_cx| {
             sqlly_engines::ssh::TunnelManager::global().close_all();
+            // Waits only while temporary database logins are open.
+            sqlly_services::vault::shutdown(std::time::Duration::from_secs(2));
             async {}
         })
         .detach();

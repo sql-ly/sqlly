@@ -431,6 +431,7 @@ impl RunSqlFileDialog {
                 let mut cx = async_cx.clone();
                 weak.update(&mut cx, |this, cx| {
                     this.model.path = path.display().to_string();
+                    this.selects_dirty = true;
                     cx.notify();
                 })
                 .ok();

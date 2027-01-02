@@ -496,9 +496,54 @@ impl Default for AzureSqlConnectionDefaults {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "StoredSecretRef", into = "StoredSecretRef")]
 pub struct SecretRef {
     pub provider: SecretProvider,
     pub key: String,
+}
+
+/// [`SecretRef`] as it is written to disk. Releases before secret managers
+/// refuse a whole connections file over one unknown provider, so an
+/// [`SecretProvider::External`] reference is written as an environment
+/// variable that cannot exist: they keep it, and connecting with it fails.
+#[derive(Serialize, Deserialize)]
+struct StoredSecretRef {
+    provider: SecretProvider,
+    key: String,
+}
+
+const STORED_EXTERNAL_PREFIX: &str = "sqlly-secret-manager:";
+
+impl From<StoredSecretRef> for SecretRef {
+    fn from(stored: StoredSecretRef) -> Self {
+        if stored.provider == SecretProvider::Environment
+            && let Some(reference) = stored.key.strip_prefix(STORED_EXTERNAL_PREFIX)
+        {
+            return Self {
+                provider: SecretProvider::External,
+                key: reference.to_string(),
+            };
+        }
+        Self {
+            provider: stored.provider,
+            key: stored.key,
+        }
+    }
+}
+
+impl From<SecretRef> for StoredSecretRef {
+    fn from(secret_ref: SecretRef) -> Self {
+        match secret_ref.provider {
+            SecretProvider::External => Self {
+                provider: SecretProvider::Environment,
+                key: format!("{STORED_EXTERNAL_PREFIX}{}", secret_ref.key),
+            },
+            provider => Self {
+                provider,
+                key: secret_ref.key,
+            },
+        }
+    }
 }
 
 impl SecretRef {
@@ -534,6 +579,10 @@ pub enum SecretProvider {
     MacOsKeychain,
     Environment,
     InMemory,
+    /// A secret manager. The key is a [`crate::external_secret::ExternalSecret`],
+    /// which says where the secret is and never holds it. [`SecretRef`]
+    /// never writes this name: older releases cannot read it.
+    External,
 }
 
 /// How a [`ConnectionProfile`] reaches its target engine.
@@ -1805,6 +1854,13 @@ impl ConnectionProfile {
         errors
     }
 
+    /// Whether an AWS or Google token has to be made before connecting. The
+    /// document stores sign each request themselves, so one made for RDS would
+    /// only fail, or be made for nothing.
+    pub fn needs_cloud_iam_token(&self) -> bool {
+        self.authentication.is_cloud_iam() && !self.database_type.is_document_store()
+    }
+
     /// A libSQL / Turso profile signed in with a bearer token (or none: an
     /// empty in-memory reference is an anonymous local `sqld`).
     pub fn auth_token(
@@ -2246,6 +2302,13 @@ impl ConnectionProfile {
             return self.warehouse_catalog_identity();
         }
         let auth = match &self.authentication {
+            // Two references are two logins, and often neither has a typed name.
+            AuthenticationType::SqlLogin {
+                username,
+                secret_ref,
+            } if secret_ref.provider == SecretProvider::External => {
+                format!("sql:{username}|{}:{}", secret_ref.key.len(), secret_ref.key)
+            }
             AuthenticationType::SqlLogin { username, .. } => format!("sql:{username}"),
             AuthenticationType::EntraDeviceCode => "entra-device".to_string(),
             AuthenticationType::EntraBrowser => "entra-browser".to_string(),
@@ -2705,7 +2768,9 @@ fn duplicate_secret_ref(secret_ref: &SecretRef, secrets: &mut Vec<SecretCopy>) -
             });
             fresh
         }
-        SecretProvider::Environment | SecretProvider::InMemory => secret_ref.clone(),
+        SecretProvider::Environment | SecretProvider::InMemory | SecretProvider::External => {
+            secret_ref.clone()
+        }
     }
 }
 
@@ -2785,7 +2850,9 @@ impl ConnectionProfile {
     ///   deleting or re-keying one cannot break the other.
     /// - `status` starts untested: observed health belongs to the original.
     /// - `provenance` is `Manual`: the copy was made by hand, whatever the
-    ///   original was discovered or imported from.
+    ///   original was discovered or imported from. An imported connection
+    ///   with a secret manager reference stays `Imported`, so a copy still
+    ///   asks before it sends that secret anywhere.
     /// - Runtime-only tokens (`runtime_entra_access_token`,
     ///   `runtime_cloud_iam_token` and its `runtime_database_user`) are
     ///   dropped; they are session state.
@@ -2852,7 +2919,16 @@ impl ConnectionProfile {
             transport,
             ssh_tunnel,
             status: ConnectionStatus::default(),
-            provenance: ConnectionProvenance::Manual,
+            provenance: if self.provenance == ConnectionProvenance::Imported
+                && self
+                    .authentication
+                    .secret_ref()
+                    .is_some_and(|secret| secret.provider == SecretProvider::External)
+            {
+                ConnectionProvenance::Imported
+            } else {
+                ConnectionProvenance::Manual
+            },
             runtime_entra_access_token: None,
             runtime_cloud_iam_token: None,
             runtime_database_user: None,
@@ -3100,6 +3176,21 @@ mod tests {
         assert_eq!(back.runtime_database_user, None);
         let plain = ConnectionProfile::sql_login("a", "h", "u", SecretRef::empty_in_memory());
         assert!(!serde_json::to_string(&plain).unwrap().contains("warehouse"));
+    }
+
+    #[test]
+    fn a_document_store_signed_in_with_aws_needs_no_token_first() {
+        let mut p = ConnectionProfile::aws_rds_iam(
+            "a",
+            "dynamodb.us-east-1.amazonaws.com",
+            443,
+            DatabaseType::DynamoDb,
+            "",
+            "us-east-1",
+        );
+        assert!(!p.needs_cloud_iam_token());
+        p.database_type = DatabaseType::Postgres;
+        assert!(p.needs_cloud_iam_token());
     }
 
     #[test]

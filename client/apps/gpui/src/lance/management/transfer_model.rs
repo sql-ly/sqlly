@@ -122,7 +122,9 @@ pub fn query_source_profiles(profiles: Vec<ConnectionProfile>) -> Vec<Connection
     profiles
         .into_iter()
         .filter(|profile| {
-            !profile.database_type.is_lance() && !profile.database_type.is_command_engine()
+            !profile.database_type.is_lance()
+                && !profile.database_type.is_command_engine()
+                && !profile.database_type.is_document_store()
         })
         .collect()
 }

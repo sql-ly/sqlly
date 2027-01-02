@@ -189,7 +189,12 @@ impl ExecutionPlanView {
     }
 
     /// A block of generated SQL with Copy and Open-in-tab buttons.
-    fn sql_block(&self, id: (&'static str, usize), sql: &str, cx: &mut Context<Self>) -> Div {
+    pub(super) fn sql_block(
+        &self,
+        id: (&'static str, usize),
+        sql: &str,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let s = Theme::scaled;
         let (name, index) = id;
         div()
@@ -438,26 +443,34 @@ impl ExecutionPlanView {
             .min_h_0()
             .w_full()
             .child(self.render_overview(active, cx))
-            .children(active.graph_hops.as_ref().map(|hops| {
-                let view = cx.entity().downgrade();
-                let advice_view = view.clone();
-                crate::graph::plan_overlay::render_hops(
-                    &active.plan,
-                    hops,
-                    self.selected_node,
-                    move |id, _, app| {
-                        view.update(app, |this, cx| this.select_node(Some(id), cx))
-                            .ok();
-                    },
-                    move |evidence, _, app| {
-                        advice_view
-                            .update(app, |_, cx| {
-                                cx.emit(ExecutionPlanViewEvent::GraphIndexAdvice(evidence))
-                            })
-                            .ok();
-                    },
-                )
-            }))
+            // The strip ends in the app's graph index tool, which a tool pane
+            // cannot reach.
+            .children(
+                active
+                    .graph_hops
+                    .as_ref()
+                    .filter(|_| !self.embedded)
+                    .map(|hops| {
+                        let view = cx.entity().downgrade();
+                        let advice_view = view.clone();
+                        crate::graph::plan_overlay::render_hops(
+                            &active.plan,
+                            hops,
+                            self.selected_node,
+                            move |id, _, app| {
+                                view.update(app, |this, cx| this.select_node(Some(id), cx))
+                                    .ok();
+                            },
+                            move |evidence, _, app| {
+                                advice_view
+                                    .update(app, |_, cx| {
+                                        cx.emit(ExecutionPlanViewEvent::GraphIndexAdvice(evidence))
+                                    })
+                                    .ok();
+                            },
+                        )
+                    }),
+            )
             .child(columns)
             .into_any_element()
     }

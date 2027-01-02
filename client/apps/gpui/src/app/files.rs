@@ -875,6 +875,7 @@ impl AppView {
                     message = format!("{message} · {left_out}");
                 }
                 self.set_status(StatusLevel::Success, message.clone());
+                self.note_result_export(&label, path.as_deref(), rows, cx);
                 if let Some(path) = path {
                     self.record_export_saved_with_path(message, path, cx);
                 } else {
@@ -2455,8 +2456,7 @@ impl AppView {
                 };
                 (tab.editor.clone(), tab.file_path.clone())
             };
-            let fmt_prefs = crate::preferences::load_sql_formatting_preferences();
-            if fmt_prefs.format_on_save {
+            if let Some(fmt_prefs) = editor_entity.read(cx).formatting_for_save() {
                 editor_entity.update(cx, |ed, cx| ed.format_sql_document_with(&fmt_prefs, cx));
             }
             let text = editor_entity.read(cx).text().to_string();
@@ -2754,6 +2754,10 @@ impl AppView {
                         };
                         this.set_status(level, saved.clone());
                         this.record_export_saved(saved, cx);
+                        this.note_audit(
+                            super::production_rules::saved_entry(std::path::Path::new(&saved_path)),
+                            cx,
+                        );
                         if truncated {
                             results_entity
                                 .update(cx, |view, cx| view.note_truncated_export_active(cx));
@@ -2908,6 +2912,9 @@ impl AppView {
             return;
         };
         let qt = crate::table_actions::QualifiedTable::new(&name).with_schema(&schema);
+        if !self.admit_table_export(&profile, &qt.multipart_identifier(), cx) {
+            return;
+        }
         let db_type = profile.database_type;
         const SAVE_DATA_ROW_CAP: usize = 10_000;
         let select_sql =
@@ -3051,6 +3058,9 @@ impl AppView {
         };
 
         let qt = crate::table_actions::QualifiedTable::new(&name).with_schema(&schema);
+        if !self.admit_table_export(&profile, &qt.multipart_identifier(), cx) {
+            return;
+        }
         let db_type = profile.database_type;
         let select_sql = format!("SELECT * FROM {}", qt.schema_qualified_table_for(db_type));
         // The script's SELECT runs on the server, so it follows the profile's
@@ -3331,8 +3341,7 @@ impl AppView {
             };
             (tab.editor.clone(), tab.name.clone())
         };
-        let fmt_prefs = crate::preferences::load_sql_formatting_preferences();
-        if fmt_prefs.format_on_save {
+        if let Some(fmt_prefs) = editor_entity.read(cx).formatting_for_save() {
             editor_entity.update(cx, |ed, cx| ed.format_sql_document_with(&fmt_prefs, cx));
         }
         let mut text = editor_entity.read(cx).text().to_string();
@@ -3470,6 +3479,7 @@ impl AppView {
         // Picks up dbt projects behind restored or renamed tabs and reloads
         // a project whose files changed on disk.
         self.sync_dbt_contexts(cx);
+        self.sync_style_rules(cx);
         let paths: Vec<PathBuf> = self
             .tabs
             .iter()

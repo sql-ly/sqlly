@@ -66,8 +66,8 @@ pub(crate) enum TlsPathField {
 }
 
 use accounts::*;
+pub(crate) use entities::is_supported_icon_path;
 #[cfg(test)]
-use entities::*;
 #[cfg(test)]
 use tree::*;
 use widgets::FooterAction;
@@ -208,12 +208,20 @@ impl AuthMode {
         })
     }
 
-    /// [`Self::label`], in the words `engine` uses for it.
+    /// [`Self::label`], in the words `engine` uses for it: a store that takes a
+    /// key, or this computer's own Google sign-in, offers no "SQL Login".
     pub fn label_for(self, engine: DatabaseType) -> String {
-        if engine.is_dax() && self == AuthMode::SqlLogin {
+        if self == AuthMode::SqlLogin && engine.is_dax() {
             return crate::localization::text("semantic_model.form.user_and_password");
         }
-        self.label()
+        if self != AuthMode::SqlLogin || !engine.is_document_store() {
+            return self.label();
+        }
+        crate::localization::text(match engine {
+            DatabaseType::Firestore => "connections.auth.google_account",
+            DatabaseType::MongoDb | DatabaseType::Cassandra => "connections.auth.password",
+            _ => "connections.auth.key",
+        })
     }
 
     /// The mode a freshly chosen engine starts in.
@@ -287,6 +295,7 @@ impl AuthMode {
                     | DatabaseType::Redis
                     | DatabaseType::Kusto
                     | DatabaseType::AnalysisServices
+                    | DatabaseType::CosmosDb
             ),
             AuthMode::AwsRdsIam => {
                 matches!(
@@ -300,6 +309,7 @@ impl AuthMode {
                 !matches!(
                     engine.connection_kind(),
                     sqlly_lang::sqlmodel::ConnectionKind::Resp
+                        | sqlly_lang::sqlmodel::ConnectionKind::DocStore
                 ) && matches!(
                     crate::capabilities::cloud_iam_auth(engine),
                     crate::capabilities::Capability::Available
@@ -425,6 +435,8 @@ pub struct ConnectionManagement {
     database_list_error: Option<String>,
     /// Entity pane editor state (Clients / Projects / Environments).
     entity_selected: Option<Uuid>,
+    /// Goes up when the pane shows another entry, so a late file is dropped.
+    entity_loads: u64,
     entity_name: String,
     entity_color: String,
     entity_image_path: String,
@@ -529,6 +541,9 @@ pub struct ConnectionManagement {
     editing_id: Option<Uuid>,
     /// The connection's edit count when the form was filled.
     editing_edit: u64,
+    /// Goes up when the form shows another connection, so a late file is
+    /// dropped. Saving a new connection gives it an id and keeps the count.
+    form_loads: u64,
     /// The client and project the form was filled with.
     opened_groups: (String, String),
     /// Set while the form holds an unsaved copy of a saved connection (the
@@ -914,6 +929,9 @@ mod tests {
         assert!(AuthMode::AwsRdsIam.supported_for(DatabaseType::Redis));
         assert!(AuthMode::AwsRdsIam.supported_for(DatabaseType::AmazonElastiCache));
         assert!(AuthMode::AwsRdsIam.supported_for(DatabaseType::AmazonMemoryDb));
+        assert!(AuthMode::AwsRdsIam.supported_for(DatabaseType::DynamoDb));
+        assert!(!AuthMode::AwsRdsIam.supported_for(DatabaseType::MongoDb));
+        assert!(!AuthMode::GcpCloudSqlIam.supported_for(DatabaseType::DynamoDb));
         assert!(!AuthMode::GcpCloudSqlIam.supported_for(DatabaseType::Redis));
         assert!(!AuthMode::GcpCloudSqlIam.supported_for(DatabaseType::AmazonMemoryDb));
         assert!(AuthMode::GcpCloudSqlIam.supported_for(DatabaseType::Postgres));
@@ -1380,6 +1398,84 @@ mod tests {
         });
         let saved = ConnectionStore::global().get(profile.id.0).unwrap();
         assert_eq!(saved.project.as_deref(), Some("Invoices"));
+    }
+
+    /// Answers the open file dialog with `path`.
+    fn answer_file_dialog(cx: &mut gpui::VisualTestContext, path: &str) {
+        cx.run_until_parked();
+        cx.simulate_path_prompt_response(|_| Some(vec![path.into()]));
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn a_certificate_goes_only_to_the_connection_it_was_chosen_for(cx: &mut gpui::TestAppContext) {
+        let (view, cx, _temp) = make_management(cx);
+        let paths = |form: &ConnectionManagement| {
+            [
+                form.tls_ca_file.clone(),
+                form.tls_client_cert_file.clone(),
+                form.tls_client_key_file.clone(),
+            ]
+        };
+        for (at, field) in [
+            TlsPathField::Ca,
+            TlsPathField::ClientCert,
+            TlsPathField::ClientKey,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            view.update_in(cx, |form, window, cx| {
+                form.load_profile(postgres_profile(), window, cx);
+                form.handle_browse_tls_file(field, window, cx);
+            });
+            answer_file_dialog(cx, "/certs/a.pem");
+            view.read_with(cx, |form, _| assert_eq!(paths(form)[at], "/certs/a.pem"));
+
+            view.update_in(cx, |form, window, cx| {
+                form.load_profile(postgres_profile(), window, cx);
+                form.handle_browse_tls_file(field, window, cx);
+                form.load_profile(sql_server_profile(), window, cx);
+            });
+            answer_file_dialog(cx, "/certs/a.pem");
+            view.read_with(cx, |form, _| {
+                assert_eq!(paths(form), ["", "", ""], "another connection");
+            });
+
+            view.update_in(cx, |form, window, cx| {
+                form.load_profile(postgres_profile(), window, cx);
+                form.handle_browse_tls_file(field, window, cx);
+                form.add_server(window, cx);
+            });
+            answer_file_dialog(cx, "/certs/a.pem");
+            view.read_with(cx, |form, _| {
+                assert_eq!(paths(form), ["", "", ""], "a new connection");
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn a_folder_goes_only_to_the_connection_it_was_chosen_for(cx: &mut gpui::TestAppContext) {
+        let (view, cx, _temp) = make_management(cx);
+        let lance = |path: &str| {
+            ConnectionProfile::lance_local("Items", path, DatabaseType::Lance).unwrap()
+        };
+        view.update_in(cx, |form, window, cx| {
+            form.load_profile(lance("/data/a.lance"), window, cx);
+            form.handle_browse_lance_directory(window, cx);
+        });
+        answer_file_dialog(cx, "/data/new.lance");
+        view.read_with(cx, |form, _| assert_eq!(form.server, "/data/new.lance"));
+
+        let other = lance("/data/b.lance");
+        let server = other.server.clone();
+        view.update_in(cx, |form, window, cx| {
+            form.load_profile(lance("/data/a.lance"), window, cx);
+            form.handle_browse_lance_directory(window, cx);
+            form.load_profile(other, window, cx);
+        });
+        answer_file_dialog(cx, "/data/new.lance");
+        view.read_with(cx, |form, _| assert_eq!(form.server, server));
     }
 
     fn make_management(

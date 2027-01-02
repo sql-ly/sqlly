@@ -31,6 +31,19 @@ pub use ssm::{
 pub(crate) use tunnel::hops_for;
 pub use tunnel::{DialPoint, TunnelManager, open_chain};
 
+/// Open the profile's tunnel before its secret is read from a secret manager.
+/// A tunnel's refused sign-in then never looks like the database's, which
+/// would read the secret again and send the tunnel's password a second time.
+/// The driver finds the tunnel open. Other profiles pass straight through.
+pub(crate) async fn open_before_secret(
+    profile: &sqlly_core::ConnectionProfile,
+) -> sqlly_core::StudioResult<()> {
+    if sqlly_core::external_secret::is_wanted(profile)? {
+        TunnelManager::global().endpoint_for(profile).await?;
+    }
+    Ok(())
+}
+
 /// The server's own name when the driver dials somewhere else — the local
 /// end of an SSH tunnel, proxy or port-forward that
 /// [`TunnelManager::endpoint_for`] returned. TLS must check the server's
@@ -42,4 +55,44 @@ pub fn server_name_behind_tunnel<'a>(
 ) -> Option<&'a str> {
     let server = profile.server.trim();
     (!server.is_empty() && !server.eq_ignore_ascii_case(dialed_host.trim())).then_some(server)
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::test_secret::reads;
+    use sqlly_core::{SshAuth, SshHop, SshTunnelConfig, TransportChain};
+
+    #[tokio::test]
+    async fn a_secret_is_not_read_when_the_tunnel_does_not_open() {
+        const ROLE: &str = "tunnel-first";
+        let closed = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let mut profile = crate::test_secret::profile(ROLE);
+        profile.port = closed;
+        profile.database = Some("orders".into());
+        assert!(crate::pg::open_client(&profile).await.is_err());
+        assert_eq!(reads(ROLE), 1, "without a tunnel it is read");
+
+        profile.transport = TransportChain {
+            ssh: Some(SshTunnelConfig {
+                target: SshHop {
+                    host: "127.0.0.1".into(),
+                    port: closed,
+                    username: "ops".into(),
+                    auth: SshAuth::Agent,
+                },
+                jump: None,
+                keepalive: Default::default(),
+            }),
+            ..TransportChain::default()
+        };
+        assert!(crate::pg::open_client(&profile).await.is_err());
+        assert!(crate::mysql::open_client(&profile).await.is_err());
+        assert!(crate::tds::open_client(&profile).await.is_err());
+        assert!(crate::oracle::open_client(&profile).await.is_err());
+        assert_eq!(reads(ROLE), 1);
+    }
 }

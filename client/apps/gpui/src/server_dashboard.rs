@@ -34,14 +34,16 @@ use sqlly_datatable::SqllyDataTable;
 #[cfg(not(target_arch = "wasm32"))]
 use sqlly_datatable::{ChartCanvas, ChartState, MAX_SOURCE_ROWS};
 use sqlly_services::AdminToolsService;
+#[cfg(not(target_arch = "wasm32"))]
+use sqlly_services::tool_read::{ReadError, ToolTable, read_table};
 
 use crate::dialog::{Dialog, DialogFrame};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::saved_charts::{SavedChart, refresh_label, relative_age, tile_refresh_due};
 use crate::theme::Theme;
-#[cfg(not(target_arch = "wasm32"))]
-use crate::tool_dialog::ToolQueryOutcome;
 use crate::tool_dialog::{AdminToolLink, ToolDialogContext, ToolDialogEvent};
+#[cfg(not(target_arch = "wasm32"))]
+use crate::workbench::kit::CancelOnDrop;
 
 /// Seconds between automatic refreshes while the pane is open.
 const AUTO_REFRESH_SECS: u64 = 5;
@@ -381,6 +383,13 @@ struct WidgetTile {
     generation: u64,
     last_completed: Option<Instant>,
     last_completed_unix_ms: Option<i64>,
+    /// The columns of `state` and the masks they were drawn with.
+    columns: Vec<sqlly_core::ResultColumn>,
+    masks: crate::tool_dialog::SavedMasks,
+    /// How many rows the chart draws, when the query has more.
+    cut_short: Option<usize>,
+    /// Ends the read on the server when the tile or the pane goes.
+    running: Option<CancelOnDrop>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -397,6 +406,10 @@ impl WidgetTile {
             generation: 0,
             last_completed: None,
             last_completed_unix_ms: None,
+            columns: Vec::new(),
+            masks: Default::default(),
+            cut_short: None,
+            running: None,
         }
     }
 
@@ -408,13 +421,15 @@ impl WidgetTile {
 /// The profile a widget's query runs on: this dashboard's connection,
 /// retargeted to the database the chart was saved against (the Chart
 /// Dashboard's `resolve_profile` rule). A chart saved without a database runs
-/// on the connection's own default.
+/// on the connection's own default. Read-only like a tile of a board.
 #[cfg(not(target_arch = "wasm32"))]
 fn widget_profile(
     base: &sqlly_core::ConnectionProfile,
     chart: &SavedChart,
 ) -> sqlly_core::ConnectionProfile {
     let mut profile = base.clone();
+    profile.block_all_but_select = true;
+    profile.enforce_read_only = true;
     if let Some(database) = chart.database.clone().filter(|db| !db.is_empty()) {
         profile.database = Some(database);
     }
@@ -449,6 +464,10 @@ fn rebuild_widget_tiles(
                     if changed {
                         tile.select_only =
                             crate::saved_charts::widget_sql_is_select_only(&chart, db);
+                        // An answer to the old question no longer counts.
+                        tile.running = None;
+                        tile.loading = false;
+                        tile.generation += 1;
                         to_run.push(index);
                     }
                     tile.chart = chart;
@@ -489,6 +508,9 @@ pub struct ServerDashboardPane {
     /// Saved charts pinned to this connection's dashboard, in pin order.
     #[cfg(not(target_arch = "wasm32"))]
     widgets: Vec<WidgetTile>,
+    /// The time of the boards file the widgets were read from.
+    #[cfg(not(target_arch = "wasm32"))]
+    charts_changed_at: Option<std::time::SystemTime>,
     /// The "Add widget" chooser is showing (the connection's pinnable charts).
     #[cfg(not(target_arch = "wasm32"))]
     add_widget_open: bool,
@@ -838,6 +860,8 @@ impl ServerDashboardPane {
             #[cfg(not(target_arch = "wasm32"))]
             widgets: Vec::new(),
             #[cfg(not(target_arch = "wasm32"))]
+            charts_changed_at: None,
+            #[cfg(not(target_arch = "wasm32"))]
             add_widget_open: false,
             #[cfg(not(target_arch = "wasm32"))]
             widget_error: None,
@@ -1057,18 +1081,17 @@ impl ServerDashboardPane {
     /// the pin/unpin/move that triggered the reload; it is shown ahead of any
     /// store load error rather than being overwritten by it.
     fn load_widgets(&mut self, action_error: Option<String>, cx: &mut gpui::Context<Self>) {
+        self.charts_changed_at = crate::saved_charts::SavedChartStore::changed_at();
         let pins = crate::saved_charts::WidgetPinStore::default_store();
         let charts = crate::saved_charts::SavedChartStore::default_store();
         let chart_error = charts.load_error();
         let connection = self.connection_key();
         let library = charts.list();
-        let pin_ids = if chart_error.is_some() {
+        let pin_ids = match charts.ids() {
+            Ok(live) => pins.prune(&connection, &live),
             // The library could not be read, so every chart would look
             // deleted: never prune against it (that would wipe the pins).
-            pins.pins_for(&connection)
-        } else {
-            let live: Vec<String> = library.iter().map(|c| c.id.clone()).collect();
-            pins.prune(&connection, &live)
+            Err(_) => pins.pins_for(&connection),
         };
         self.widget_error = action_error.or_else(|| pins.load_error()).or(chart_error);
         let ordered = crate::saved_charts::resolve_pinned_charts(&library, &pin_ids);
@@ -1126,6 +1149,10 @@ impl ServerDashboardPane {
     /// run when its own saved interval has elapsed since its last completion
     /// (or it has never completed), never while a run is in flight.
     fn refresh_due_widgets(&mut self, cx: &mut gpui::Context<Self>) {
+        // A chart may have been changed or deleted on its board.
+        if self.charts_changed_at != crate::saved_charts::SavedChartStore::changed_at() {
+            self.load_widgets(None, cx);
+        }
         let due: Vec<usize> = self
             .widgets
             .iter()
@@ -1155,7 +1182,7 @@ impl ServerDashboardPane {
         // The chart dashboard's contract, verbatim: only read-only SELECT
         // runs from a dashboard tile, however the SQL got here.
         if !tile.select_only {
-            tile.error = Some(crate::chart_dashboard::not_select_message());
+            tile.error = Some(crate::saved_charts::not_select_message());
             cx.notify();
             return;
         }
@@ -1166,17 +1193,17 @@ impl ServerDashboardPane {
         let sql = tile.chart.sql.clone();
         // Same route and services as the dashboard, but on the database the
         // chart was saved against.
-        let context = ToolDialogContext::new(
-            widget_profile(&self.context.profile, &tile.chart),
-            self.context.services.clone(),
-        );
-        crate::tool_dialog::run_query_with_cap(
-            &context,
-            sql,
-            MAX_SOURCE_ROWS,
+        let profile = widget_profile(&self.context.profile, &tile.chart);
+        let executor = self.context.services.queries.clone();
+        tile.running = Some(crate::workbench::kit::run_task(
             cx,
-            move |this, outcome, cx| this.apply_widget_outcome(&chart_id, generation, outcome, cx),
-        );
+            move |cancel| async move {
+                read_table(executor, &profile, &sql, MAX_SOURCE_ROWS, &cancel).await
+            },
+            move |this: &mut Self, outcome, cx| {
+                this.apply_widget_outcome(&chart_id, generation, outcome, cx)
+            },
+        ));
         cx.notify();
     }
 
@@ -1184,7 +1211,7 @@ impl ServerDashboardPane {
         &mut self,
         chart_id: &str,
         generation: u64,
-        outcome: ToolQueryOutcome,
+        outcome: Result<ToolTable, ReadError>,
         cx: &mut gpui::Context<Self>,
     ) {
         let Some(index) = self
@@ -1195,38 +1222,45 @@ impl ServerDashboardPane {
             return;
         };
         let now_ms = chrono::Utc::now().timestamp_millis();
+        let profile = self.context.profile.clone();
         let tile = &mut self.widgets[index];
         if tile.generation != generation {
             return;
         }
         tile.loading = false;
+        tile.running = None;
         tile.last_completed = Some(Instant::now());
         tile.last_completed_unix_ms = Some(now_ms);
-        if let Some(error) = outcome.error {
-            tile.error = Some(error);
-            cx.notify();
-            return;
-        }
-        let spec = tile.chart.spec();
-        let set_index = spec.as_ref().map(|spec| spec.result_set_index).unwrap_or(0);
-        let mut sets = outcome.sets;
-        let chosen = if sets
-            .get(set_index)
-            .is_some_and(|set| !set.columns.is_empty())
-        {
-            set_index
-        } else {
-            0
+        let table = match outcome {
+            Ok(table) => table,
+            Err(error) => {
+                tile.error = Some(crate::tool_dialog::error_with_masks(
+                    &error.to_string(),
+                    &tile.chart.sql,
+                    &profile,
+                ));
+                cx.notify();
+                return;
+            }
         };
-        let set = if sets.get(chosen).is_some_and(|set| !set.columns.is_empty()) {
-            sets.swap_remove(chosen)
-        } else {
+        if table.columns.is_empty() {
             tile.error = Some(crate::localization::text(
                 "explorer.server_dashboard.widget_no_result_set",
             ));
             cx.notify();
             return;
-        };
+        }
+        let spec = tile.chart.spec();
+        let masked =
+            crate::tool_dialog::masked_in_results_of(&table.columns, &tile.chart.sql, &profile);
+        tile.cut_short = table.truncated.then_some(table.rows.len());
+        let set = crate::tool_dialog::ToolQuerySet {
+            columns: table.columns,
+            rows: table.rows,
+        }
+        .masked_for_display(&masked);
+        tile.columns.clone_from(&set.columns);
+        tile.masks = crate::tool_dialog::saved_masks([&profile]);
         let column_count = set.columns.len();
         let columns: Vec<sqlly_datatable::Column> = set
             .columns
@@ -1269,9 +1303,31 @@ impl ServerDashboardPane {
                 tile.canvas = Some(canvas);
             }
         }
-        let _ =
-            crate::saved_charts::SavedChartStore::default_store().touch_last_run(chart_id, now_ms);
+        crate::saved_charts::SavedChartStore::default_store().touch_last_run(chart_id, now_ms);
         cx.notify();
+    }
+
+    /// Take the widgets away that show a column masked since they were drawn,
+    /// and run them again.
+    fn sync_widget_masks(&mut self, cx: &mut gpui::Context<Self>) {
+        let now = crate::tool_dialog::saved_masks([&self.context.profile]);
+        for index in 0..self.widgets.len() {
+            let tile = &mut self.widgets[index];
+            if tile.state.is_none() || tile.masks == now {
+                continue;
+            }
+            tile.masks = now.clone();
+            let masked = crate::tool_dialog::masked_in_results_of(
+                &tile.columns,
+                &tile.chart.sql,
+                &self.context.profile,
+            );
+            if !masked.is_empty() {
+                tile.state = None;
+                tile.canvas = None;
+                self.refresh_widget(index, cx);
+            }
+        }
     }
 
     /// One widget tile: chart canvas (or its honest error), the saved refresh
@@ -1292,6 +1348,9 @@ impl ServerDashboardPane {
                 crate::localization::text("explorer.server_dashboard.widget_not_refreshed")
             }
         };
+        let cut_short = tile
+            .cut_short
+            .filter(|_| tile.canvas.is_some() && tile.error.is_none());
         let interval = refresh_label(tile.chart.refresh_secs);
         let can_refresh = tile.select_only && !tile.loading;
         let first = index == 0;
@@ -1437,6 +1496,17 @@ impl ServerDashboardPane {
                         )),
                     ),
             )
+            .children(cut_short.map(|rows| {
+                div()
+                    .px(px(s(8.0)))
+                    .py(px(s(2.0)))
+                    .text_size(px(Theme::font_size_ratio(0.70)))
+                    .text_color(Theme::warning())
+                    .child(crate::localization::format(
+                        "explorer.server_dashboard.widget_first_rows",
+                        &[("count", &rows.to_string())],
+                    ))
+            }))
             .child(div().flex_1().min_h(px(0.0)).child(body))
             .into_any_element()
     }
@@ -1569,6 +1639,8 @@ impl gpui::Focusable for ServerDashboardPane {
 
 impl Render for ServerDashboardPane {
     fn render(&mut self, window: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
+        #[cfg(not(target_arch = "wasm32"))]
+        self.sync_widget_masks(cx);
         let s = Theme::scaled;
 
         let command_engine = self.context.profile.database_type.connection_kind()
@@ -2268,6 +2340,7 @@ mod tests {
         let profile = widget_profile(&base, &chart);
         assert_eq!(profile.database.as_deref(), Some("Sales"));
         assert_eq!(profile.id, base.id, "same connection, same route");
+        assert!(profile.block_all_but_select && profile.enforce_read_only);
         chart.database = Some(String::new());
         assert_eq!(
             widget_profile(&base, &chart).database.as_deref(),
@@ -2312,8 +2385,64 @@ mod tests {
             ],
             sqlly_core::DatabaseType::Postgres,
         );
+        assert_eq!(tiles[1].generation, 8, "the old query's answer is dropped");
         assert_eq!(to_run, vec![1, 2], "edited a and new c run; b does not");
         assert!(!tiles[1].select_only, "an edit re-checks the SELECT rule");
+    }
+
+    #[gpui::test]
+    fn a_widget_leaves_the_values_of_masked_columns_out(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            if cx.try_global::<gpui_component::Theme>().is_none() {
+                gpui_component::init(cx);
+            }
+        });
+        let context =
+            crate::tool_dialog::unreachable_tool_context(sqlly_core::DatabaseType::Postgres);
+        let (view, cx) = cx.add_window_view(|_, cx| ServerDashboardPane::new(context, 0, cx));
+        view.update(cx, |pane, cx| {
+            let column = |name: &str, data_type: &str| sqlly_core::ResultColumn {
+                name: name.into(),
+                data_type: data_type.into(),
+                nullable: true,
+            };
+            let table = ToolTable {
+                columns: vec![column("label", "text"), column("n", "int")],
+                rows: vec![vec![
+                    sqlly_core::CellValue::String("SECRETNAME".into()),
+                    sqlly_core::CellValue::I64(1),
+                ]],
+                truncated: false,
+            };
+            let shown = |pane: &ServerDashboardPane, cx: &gpui::App| {
+                let state = pane.widgets[0].state.as_ref().expect("a chart").read(cx);
+                state.data().expect("data").categories.clone()
+            };
+            let mut tile = widget_chart("SELECT label, n FROM t");
+            tile.id = "a".into();
+            let engine = sqlly_core::DatabaseType::Postgres;
+            pane.widgets = vec![WidgetTile::new(tile, engine)];
+            // Held back, so that no query is sent.
+            pane.widgets[0].loading = true;
+            pane.apply_widget_outcome("a", 0, Ok(table.clone()), cx);
+            assert_eq!(shown(pane, cx), ["SECRETNAME"]);
+
+            crate::tool_dialog::mask_by_format_for_test("label");
+            crate::preferences::result_formats_changed_for_test();
+            pane.widgets[0].loading = true;
+            pane.sync_widget_masks(cx);
+            assert!(pane.widgets[0].state.is_none(), "taken off the screen");
+            pane.apply_widget_outcome("a", 0, Ok(table.clone()), cx);
+            assert!(!shown(pane, cx).contains(&"SECRETNAME".to_string()));
+            assert_eq!(pane.widgets[0].cut_short, None);
+
+            let part = ToolTable {
+                truncated: true,
+                ..table
+            };
+            pane.apply_widget_outcome("a", 0, Ok(part), cx);
+            assert_eq!(pane.widgets[0].cut_short, Some(1), "the tile says so");
+        });
     }
 
     /// The pane's grid, drawn in the real pane, gets room for its rows (a

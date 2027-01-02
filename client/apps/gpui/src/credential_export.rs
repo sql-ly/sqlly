@@ -112,6 +112,8 @@ fn lookup_secret(secret_ref: &SecretRef) -> Option<String> {
             .and_then(|id| crate::sql_credentials::load_password(id).ok().flatten()),
         SecretProvider::InMemory => Some(secret_ref.key.clone()).filter(|k| !k.is_empty()),
         SecretProvider::Environment => std::env::var(&secret_ref.key).ok(),
+        // The file carries the reference instead.
+        SecretProvider::External => None,
     }
 }
 
@@ -263,6 +265,7 @@ pub fn build_credential_file_with(
             if let Some(sqlly_core::credential_import::CredentialAuth::SqlLogin {
                 password: None,
                 account: None,
+                secret_reference: None,
                 ..
             }) = &exported.authentication
             {

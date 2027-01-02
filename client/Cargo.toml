@@ -17,6 +17,7 @@ members = [
     "crates/sqlly-remote",
     "crates/sqlly-fabric",
     "crates/sqlly-ssrs",
+    "crates/sqlly-docstore",
     "crates/sqlly-kusto",
     "crates/sqlly-diagram-model",
     "crates/sqlly-diagram-protocol",
@@ -41,7 +42,7 @@ members = [
 ]
 
 [workspace.package]
-version = "1.76.2"
+version = "1.77.1"
 edition = "2024"
 license = "PolyForm-Small-Business-1.0.0 OR LicenseRef-SQLly-Commercial"
 rust-version = "1.96"
@@ -138,20 +139,21 @@ miniz_oxide = "0.9"
 calamine = { version = "0.39", default-features = false, features = ["dates"] }
 lopdf = { version = "0.47", default-features = false }
 
-sqlly-core = { path = "crates/sqlly-core", version = "1.48.0" }
+sqlly-core = { path = "crates/sqlly-core", version = "1.49.0" }
 sqlly-lance = { path = "crates/sqlly-lance", version = "0.5.0" }
 sqlly-retrieval = { path = "crates/sqlly-retrieval", version = "0.4.0" }
-sqlly-ai = { path = "crates/sqlly-ai", version = "1.22.0" }
-sqlly-engines = { path = "crates/sqlly-engines", version = "1.60.0" }
-sqlly-intel = { path = "crates/sqlly-intel", version = "1.59.0" }
-sqlly-lang = { path = "crates/sqlly-lang", version = "1.43.0" }
+sqlly-ai = { path = "crates/sqlly-ai", version = "1.23.0" }
+sqlly-engines = { path = "crates/sqlly-engines", version = "1.61.0" }
+sqlly-intel = { path = "crates/sqlly-intel", version = "1.60.0" }
+sqlly-lang = { path = "crates/sqlly-lang", version = "1.44.0" }
 sqlly-testkit = { path = "crates/sqlly-testkit", version = "1.6.0" }
-sqlly-services = { path = "crates/sqlly-services", version = "1.85.0" }
-sqlly-lsp = { path = "crates/sqlly-lsp", version = "1.24.0" }
+sqlly-services = { path = "crates/sqlly-services", version = "1.87.0" }
+sqlly-lsp = { path = "crates/sqlly-lsp", version = "1.25.0" }
 sqlly-wire = { path = "crates/sqlly-wire", version = "1.5.0" }
-sqlly-remote = { path = "crates/sqlly-remote", version = "1.16.0" }
+sqlly-remote = { path = "crates/sqlly-remote", version = "1.17.0" }
 sqlly-fabric = { path = "crates/sqlly-fabric", version = "0.8.0" }
 sqlly-ssrs = { path = "crates/sqlly-ssrs", version = "0.3.0" }
+sqlly-docstore = { path = "crates/sqlly-docstore", version = "0.1.0" }
 sqlly-kusto = { path = "crates/sqlly-kusto", version = "0.1.0" }
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "logging", "tls12"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "logging", "std", "tls12"] }
@@ -253,7 +255,7 @@ gpui-pre = { path = "vendor/gpui-pre" }
 # gpui's macOS backend, vendored so the Mac App Store build can compile out
 # the private AppKit selectors App Review rejects (SQLLY_APP_STORE=1, set by
 # apps/gpui/scripts/app-store/build-app-store.sh). Identical to the registry
-# 0.3.14 release otherwise; see vendor/README.md before bumping gpui-pre.
+# 0.3.14 release otherwise, apart from two small patches; see vendor/README.md
 # gpui-component 0.11.x pins gpui-pre with an exact `=0.3.x`, so a
 # gpui-component bump always drags a gpui-pre bump and a re-vendor with it.
 gpui-pre-macos = { path = "vendor/gpui-pre-macos" }

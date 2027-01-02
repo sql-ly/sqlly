@@ -5,11 +5,12 @@ use serde::{Deserialize, Serialize};
 
 use crate::mlx::config::MlxSidecarConfig;
 use crate::mlx::error::MlxError;
+use crate::outbound::{Feature, send_to_model};
 
 /// A reusable client bound to one MLX sidecar base URL.
 #[derive(Clone, Debug)]
 pub struct MlxSidecarClient {
-    http: reqwest::Client,
+    http: crate::outbound::Client,
     base_url: String,
 }
 
@@ -135,12 +136,11 @@ pub struct EmbeddingData {
 impl MlxSidecarClient {
     /// Construct a client from config.
     pub fn new(config: &MlxSidecarConfig) -> Result<Self, MlxError> {
-        ensure_rustls_provider();
-        let http = reqwest::Client::builder()
-            .timeout(config.timeout)
-            .connect_timeout(config.connect_timeout)
-            .build()
-            .map_err(|err| MlxError::Build(err.to_string()))?;
+        let (timeout, connect_timeout) = (config.timeout, config.connect_timeout);
+        let http = crate::outbound::Client::new(Feature::AiSetup, move |builder| {
+            builder.timeout(timeout).connect_timeout(connect_timeout)
+        })
+        .map_err(|err| MlxError::Build(err.to_string()))?;
         Ok(Self {
             http,
             base_url: normalize_base_url(&config.base_url),
@@ -167,7 +167,13 @@ impl MlxSidecarClient {
         &self,
         request: ChatCompletionRequest,
     ) -> Result<ChatCompletionResponse, MlxError> {
-        self.post_json("/v1/chat/completions", &request).await
+        self.post_json(
+            Feature::AiChat,
+            &request.model,
+            "/v1/chat/completions",
+            &request,
+        )
+        .await
     }
 
     /// `POST /v1/embeddings`.
@@ -180,7 +186,8 @@ impl MlxSidecarClient {
             model: model.to_string(),
             input: inputs,
         };
-        self.post_json("/v1/embeddings", &request).await
+        self.post_json(Feature::AiEmbeddings, model, "/v1/embeddings", &request)
+            .await
     }
 
     async fn get_json<R: DeserializeOwned>(&self, path: &str) -> Result<R, MlxError> {
@@ -200,15 +207,14 @@ impl MlxSidecarClient {
 
     async fn post_json<B: Serialize, R: DeserializeOwned>(
         &self,
+        feature: Feature,
+        model: &str,
         path: &str,
         body: &B,
     ) -> Result<R, MlxError> {
         let url = format!("{}{}", self.base_url, path);
-        let resp = self
-            .http
-            .post(&url)
-            .json(body)
-            .send()
+        let request = self.http.for_feature(feature).post(&url).json(body);
+        let resp = send_to_model(feature, model, request)
             .await
             .map_err(|err| MlxError::Transport {
                 url: url.clone(),
@@ -250,14 +256,6 @@ fn truncate(s: &str, max: usize) -> String {
     let mut out: String = s.chars().take(max).collect();
     out.push('…');
     out
-}
-
-/// Install the process-default rustls crypto provider (ring — the only
-/// provider compiled into this workspace) before any TLS client is built.
-/// reqwest's `rustls-no-provider` feature requires an installed default;
-/// calling this more than once is harmless.
-fn ensure_rustls_provider() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
 }
 
 #[cfg(test)]

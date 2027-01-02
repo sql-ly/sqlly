@@ -268,8 +268,11 @@ pub fn tool_dialects(db: DatabaseType) -> ToolDialects {
         },
         // Kusto: SQLLY has no KQL plan, activity or security tooling yet
         // (the Kusto Studio surfaces arrive separately).
+        // Document stores: MongoDB's plans and indexes live on the Documents
+        // page, not in these SQL tools.
         Db2 | Access | Spanner | Teradata | Informix | SapHana | Kusto | Lance | LanceDb
-        | AnalysisServices => ToolDialects {
+        | AnalysisServices | MongoDb | DynamoDb | Firestore | CosmosDb | Cassandra | Qdrant
+        | Pinecone => ToolDialects {
             plan: None,
             index: None,
             disk: None,

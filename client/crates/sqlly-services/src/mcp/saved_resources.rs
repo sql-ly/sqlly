@@ -193,12 +193,33 @@ pub fn load_saved_queries() -> Vec<SavedQueryItem> {
 
 /// Test-friendly variant of [`load_saved_queries`] rooted at `data_dir`.
 pub fn load_saved_queries_in(data_dir: &Path) -> Vec<SavedQueryItem> {
+    read_saved_queries_in(data_dir).items
+}
+
+/// The saved queries, and how much of them could not be read.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SavedQueries {
+    pub items: Vec<SavedQueryItem>,
+    /// Files and folders that exist and could not be read, or are too large.
+    pub unreadable: usize,
+    /// The library may hold more files than are read.
+    pub truncated: bool,
+}
+
+/// [`load_saved_queries_in`] for callers whose answer depends on having seen
+/// everything. Something that is not there is not an error.
+pub fn read_saved_queries_in(data_dir: &Path) -> SavedQueries {
     let mut items = Vec::new();
+    let mut unreadable = 0;
 
     let pins_path = data_dir.join(PINS_FILE_NAME);
-    if let Ok(text) = std::fs::read_to_string(&pins_path)
-        && let Ok(pins) = serde_json::from_str::<Vec<RawPinEntry>>(&text)
-    {
+    let pins = match std::fs::read_to_string(&pins_path) {
+        Ok(text) => serde_json::from_str::<Vec<RawPinEntry>>(&text).ok(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(Vec::new()),
+        Err(_) => None,
+    };
+    unreadable += usize::from(pins.is_none());
+    if let Some(pins) = pins {
         for pin in pins {
             let trimmed = pin.sql.trim();
             if trimmed.is_empty() {
@@ -221,18 +242,31 @@ pub fn load_saved_queries_in(data_dir: &Path) -> Vec<SavedQueryItem> {
     }
 
     let library_root = resolve_library_root(data_dir);
+    let mut truncated = false;
     if library_root.is_dir() {
         let mut files = Vec::new();
-        collect_sql_files(&library_root, &mut files);
+        collect_sql_files(&library_root, &mut files, &mut unreadable);
         files.sort();
+        truncated = files.len() >= MAX_LIBRARY_FILES;
         for file in files.into_iter().take(MAX_LIBRARY_FILES) {
-            if let Some(item) = read_library_sql_file(&library_root, &file) {
-                items.push(item);
+            match read_library_sql_file(&library_root, &file) {
+                Ok(item) => items.extend(item),
+                Err(()) => unreadable += 1,
             }
         }
+    } else if library_root != data_dir.join(LIBRARY_DIR_NAME)
+        || std::fs::symlink_metadata(&library_root)
+            .is_err_and(|e| e.kind() != std::io::ErrorKind::NotFound)
+    {
+        // Only the default folder may be missing: nobody made a library yet.
+        unreadable += 1;
     }
 
-    items
+    SavedQueries {
+        items,
+        unreadable,
+        truncated,
+    }
 }
 
 fn resolve_library_root(data_dir: &Path) -> PathBuf {
@@ -249,14 +283,21 @@ fn resolve_library_root(data_dir: &Path) -> PathBuf {
     data_dir.join(LIBRARY_DIR_NAME)
 }
 
-fn collect_sql_files(dir: &Path, out: &mut Vec<PathBuf>) {
+fn collect_sql_files(dir: &Path, out: &mut Vec<PathBuf>, unreadable: &mut usize) {
     if out.len() >= MAX_LIBRARY_FILES {
         return;
     }
     let Ok(entries) = std::fs::read_dir(dir) else {
+        *unreadable += 1;
         return;
     };
-    let mut paths: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+    let mut paths: Vec<PathBuf> = Vec::new();
+    for entry in entries {
+        match entry {
+            Ok(entry) => paths.push(entry.path()),
+            Err(_) => *unreadable += 1,
+        }
+    }
     paths.sort();
     for path in paths {
         if out.len() >= MAX_LIBRARY_FILES {
@@ -266,7 +307,7 @@ fn collect_sql_files(dir: &Path, out: &mut Vec<PathBuf>) {
             if let Some(name) = path.file_name().and_then(|n| n.to_str())
                 && !SKIP_DIR_NAMES.contains(&name)
             {
-                collect_sql_files(&path, out);
+                collect_sql_files(&path, out, unreadable);
             }
         } else if path
             .extension()
@@ -278,16 +319,17 @@ fn collect_sql_files(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-fn read_library_sql_file(root: &Path, path: &Path) -> Option<SavedQueryItem> {
-    let meta = std::fs::metadata(path).ok()?;
+/// `Ok(None)` for a file without SQL, `Err` for one that was not read.
+fn read_library_sql_file(root: &Path, path: &Path) -> Result<Option<SavedQueryItem>, ()> {
+    let meta = std::fs::metadata(path).map_err(|_| ())?;
     if meta.len() > MAX_LIBRARY_FILE_BYTES {
-        return None;
+        return Err(());
     }
-    let raw = std::fs::read_to_string(path).ok()?;
+    let raw = std::fs::read_to_string(path).map_err(|_| ())?;
     let normalized = raw.replace("\r\n", "\n");
     let trimmed = normalized.trim();
     if trimmed.is_empty() {
-        return None;
+        return Ok(None);
     }
     let (connection, database) = parse_library_front_matter(trimmed);
     let rel_name = path
@@ -303,14 +345,14 @@ fn read_library_sql_file(root: &Path, path: &Path) -> Option<SavedQueryItem> {
     } else {
         rel_name
     };
-    Some(SavedQueryItem {
+    Ok(Some(SavedQueryItem {
         name,
         description: "SQL Library file".into(),
         tags: vec!["sql-library".into()],
         server: connection.unwrap_or_default(),
         database,
         sql: redact_sql_literals(trimmed),
-    })
+    }))
 }
 
 fn parse_library_front_matter(text: &str) -> (Option<String>, Option<String>) {

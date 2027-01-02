@@ -14,6 +14,8 @@ use std::net::{SocketAddr, ToSocketAddrs, UdpSocket};
 use std::time::Duration;
 
 use sqlly_core::ArcHostInfo;
+#[cfg(not(target_arch = "wasm32"))]
+use sqlly_lang::outbound::{Feature, Verdict, admit};
 
 /// SQL Server's default TCP port.
 pub const DEFAULT_SQL_PORT: u16 = 1433;
@@ -115,7 +117,12 @@ pub fn parse_browser_response(bytes: &[u8], instance: &str) -> Option<u16> {
 /// resolver; they run on the probe threads, in parallel.
 pub struct SystemProber;
 
+/// `None` when the name is unknown or offline mode is on.
 fn first_addr(host: &str, port: u16) -> Option<SocketAddr> {
+    #[cfg(not(target_arch = "wasm32"))]
+    if admit(Feature::CloudDiscovery, host) == Verdict::Block {
+        return None;
+    }
     (host, port).to_socket_addrs().ok()?.next()
 }
 

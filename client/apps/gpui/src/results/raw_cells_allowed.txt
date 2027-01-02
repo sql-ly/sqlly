@@ -34,6 +34,7 @@ app/mod.rs new | deletes or clears files, reads no value
 app/notebook_analysis_host.rs capture_plan | reads the text of a plan
 app/notebook_analysis_host.rs collect_rows | feeds a diff cell, which hides the masked columns
 app/notebook_analysis_host.rs run_rows | feeds a diff cell, which hides the masked columns
+app/production_rules.rs pass | counts rows and drops those past the limit, reads no value
 app/query_history.rs dispatch_completed_run_results_persist | keeps the rows with their masks for a later view
 app/redis_intellisense.rs connect_redis_intellisense | reads what the Redis server supports
 app/redis_intellisense.rs load_redis_value_sets | lists Redis keys and fields, which have no columns to mask
@@ -52,7 +53,6 @@ app/validation.rs collect_key_label_pairs | values_are_masked is asked before th
 app/validation.rs push_first_cells | values_are_masked is asked before the query is sent
 backup_restore_dialog.rs load_databases | reads names and settings from the server's catalog, not from tables
 central_management.rs load | reads names and settings from the server's catalog, not from tables
-chart_dashboard.rs refresh_tile | apply_outcome hides the masked columns
 dacpac/mod.rs ensure_tables | reads names and settings from the server's catalog, not from tables
 dacpac/mod.rs load_databases | reads names and settings from the server's catalog, not from tables
 data_compare.rs load_databases | reads names and settings from the server's catalog, not from tables
@@ -82,10 +82,34 @@ graph/studio/view.rs run_aux | a tool view that shows its own query's values as 
 import_export.rs parse_sqlly_export | reads a file to import into a table, without the columns it lists as masked
 index_analyzer.rs refresh | reads names and settings from the server's catalog, not from tables
 kql_debugger/run.rs fold_event | the debugger's grids mask with masked_columns
+kusto_studio/activity/mod.rs read | shows what the server records about queries and sessions, not the columns of a table
+kusto_studio/activity/shared.rs refresh | shows what the server records about queries and sessions, not the columns of a table
+kusto_studio/cost/mod.rs read | reads sizes, counts and settings of the cluster, not from tables
+kusto_studio/dashboards/board.rs load_lists | list_loaded hides a masked column and then offers no list
+kusto_studio/dashboards/board.rs start | finished hides the masked columns before anything is shown
+kusto_studio/health.rs refresh | reads the state of the cluster, not tables
+kusto_studio/history.rs search | shows what the server records about queries and sessions, not the columns of a table
+kusto_studio/ingest/forms.rs run_compare | reads the columns of a query and of a table, no rows
+kusto_studio/ingest/forms.rs run_test | AnswerMasks hides the masked columns before anything is shown
+kusto_studio/ingest/load.rs count_landed | reads the number of rows a load brought
+kusto_studio/ingest/load.rs look_up | reads names, sizes and settings from the server's catalog, not from tables
+kusto_studio/ingest/load.rs read_columns | reads names, sizes and settings from the server's catalog, not from tables
+kusto_studio/ingest/load.rs read_streaming | reads names, sizes and settings from the server's catalog, not from tables
+kusto_studio/ingest/load.rs verify_columns | reads names, sizes and settings from the server's catalog, not from tables
+kusto_studio/ingest_failures.rs refresh | shows what the server records about loads that failed, not the columns of a table
 kusto_studio/ingest_failures.rs render_body | names a message, reads no value
 kusto_studio/kit.rs fetch | dashboards, form tests and the table profile hide masked columns; the rest reads names, counts and management commands
+kusto_studio/kit.rs refresh | its callers ask for the statistics of a table and the volume of a workspace, which hold no values
 kusto_studio/kit.rs render | names a message, reads no value
 kusto_studio/policies/read.rs fetch | reads policies, not tables
+kusto_studio/recipes.rs load_columns | reads names, sizes and settings from the server's catalog, not from tables
+kusto_studio/recipes.rs load_tables | reads names, sizes and settings from the server's catalog, not from tables
+kusto_studio/recipes.rs load_views | reads names, sizes and settings from the server's catalog, not from tables
+kusto_studio/recipes.rs new | reads the names of the plugins
+kusto_studio/schema.rs load_databases | reads names, sizes and settings from the server's catalog, not from tables
+kusto_studio/table_profile.rs load_tables | reads names, sizes and settings from the server's catalog, not from tables
+kusto_studio/table_profile.rs next_query | show_profiles hides the values of masked columns
+kusto_studio/table_profile.rs show_table | reads names, sizes and settings from the server's catalog, not from tables
 lance/management/query_source.rs stage_query_rows | writes the rows of a query into a dataset, which needs the values
 lance/view_support.rs content_height | counts rows or reads column names, shows no value
 lance/view_support.rs grid_rows_height | counts rows or reads column names, shows no value
@@ -189,9 +213,9 @@ result_grid_menu.rs open_top_values | counts a masked column as one hidden value
 result_grid_menu.rs raw_cell | gives the mask for a masked cell
 result_grid_menu.rs resolve_export_payload | masks with apply_export_masks before the rows leave
 result_grid_menu.rs result_set | is one of the ways to the rows; its callers are listed here
+result_grid_menu.rs save_later | holds the row for a later edit and shows nothing of it
 result_grid_menu/kql_datatable.rs kql_datatable_action | resolve_export_payload puts the masks in, as for a copy
 result_grid_menu/kql_share.rs kql_share_action | resolve_export_payload puts the masks in, and the file lists them
-result_grid_menu.rs save_later | holds the row for a later edit and shows nothing of it
 result_grid_menu/kql_stages.rs kql_stage_action | raw_cell gives the mask for a masked cell
 result_grid_menu/redis_keys.rs redis_selected_keys_action | reads the key names the action is for
 results/cell_copy.rs copy_focused_cell_value | cell_copy_text masks
@@ -240,8 +264,8 @@ results/mod.rs form_source_row | is one of the ways to the rows; its callers are
 results/mod.rs grid_find_replace | edits the row, which needs its values
 results/mod.rs grid_source_row | is one of the ways to the rows; its callers are listed here
 results/mod.rs grid_source_rows | is one of the ways to the rows; its callers are listed here
-results/mod.rs handle_event | fills the grid, whose columns have the masks in their formats
 results/mod.rs grow_spill_window | only counts the rows, and has reload_spill_window fill the grid again
+results/mod.rs handle_event | fills the grid, whose columns have the masks in their formats
 results/mod.rs handle_spill_window | fills the grid, whose columns have the masks in their formats
 results/mod.rs has_active_result_set | counts rows or reads column names, shows no value
 results/mod.rs install_retained_sets | keeps the rows with their masks for a later view
@@ -272,6 +296,7 @@ results/mod.rs request_cell_action | refuses to save a masked cell; the other ac
 results/mod.rs request_cell_hydration | refuses a masked cell
 results/mod.rs request_follow_foreign_key | follows the key, which needs its value
 results/mod.rs request_paste | edits the row, which needs its values
+results/mod.rs request_pin_to_board | hide_masked replaces the masked values before the dialog gets them
 results/mod.rs request_stage_delete_many | edits the row, which needs its values
 results/mod.rs resident_source_rows_for_slot | is one of the ways to the rows; its callers are listed here
 results/mod.rs resolve_visible_rows | is one of the ways to the rows; its callers are listed here
@@ -329,6 +354,7 @@ results/staging.rs row_of_result | is one of the ways to the rows; its callers a
 schema_compare.rs load_databases | reads names and settings from the server's catalog, not from tables
 schema_compare.rs run_side | reads names and settings from the server's catalog, not from tables
 schema_history.rs save | reads names and settings from the server's catalog, not from tables
+schema_tree/docstore.rs load_children | reads names from the server's catalog, not from tables
 schema_tree/kusto.rs read_whole | reads names and settings from the server's catalog, not from tables
 schema_tree/redis.rs list_indexes | reads names and settings from the server's catalog, not from tables
 schema_tree/redis.rs load_redis_children | reads names and settings from the server's catalog, not from tables
@@ -339,7 +365,7 @@ security_dialog.rs collect | reads names and settings from the server's catalog,
 security_dialog.rs run_query | reads names and settings from the server's catalog, not from tables
 server_dashboard.rs finish_metrics | shows what the server records about queries and sessions, not the columns of a table
 server_dashboard.rs refresh | shows what the server records about queries and sessions, not the columns of a table
-server_dashboard.rs refresh_widget | reads server metrics
+server_dashboard.rs refresh_widget | hands the rows to apply_widget_outcome, which masks them
 session_stats.rs event_index | passes events on
 session_stats.rs process | reads session statistics, passes the rest on
 session_stats.rs renumber | passes events on
@@ -358,5 +384,68 @@ tool_dialog.rs execute_collect_cancellable | is one of the ways to the rows; its
 tool_dialog.rs execute_collect_whole | is one of the ways to the rows; its callers are listed here
 tool_dialog.rs run_query | is one of the ways to the rows; its callers are listed here
 top_values.rs start_spill_count | counts a masked column as one hidden value
+workbench/agent_hub/mod.rs activity_table | shows how many rows an agent read, no value
+workbench/agent_hub/mod.rs fill_grid | shows the log of what agents did, not the columns of a table
+workbench/audit_trail/mod.rs table | shows how many rows a statement gave, no value
+workbench/boards/mod.rs edit_tile | the rows of a tile, which boards::run masks before it hands them out
+workbench/boards/tile.rs body | the rows of a tile, which boards::run masks before it hands them out
+workbench/boards/tile.rs live | the rows of a tile, which boards::run masks before it hands them out
+workbench/documents/backend.rs extract | Mask::rows replaces masked values before the rows are written to the local copy
+workbench/documents/backend.rs local_query | reads the local copy, which extract fills with masked rows only
+workbench/documents/local_sql.rs render_sql | reads the number of rows
+workbench/documents/local_sql.rs run_local_sql | counts the rows; what they hold comes masked from the local copy
+workbench/documents/model.rs table | this is what replaces the masked values of documents
+workbench/documents/model.rs tool_table | turns a table of documents that Mask has gone over into one for the grid
+workbench/documents/record.rs ended | reads the number of rows
+workbench/documents/record.rs entry | reads the number of rows
+workbench/documents/record.rs remember | reads the number of rows
+workbench/drift/mod.rs check_migrations | shows findings about migration files, reads no table
+workbench/jobs/mod.rs history_table | the heading of a column with the number of rows
+workbench/kit.rs grid | shows the table its caller read; the callers of run_read are listed one by one
+workbench/kit.rs run_read | hands the rows to its caller, which is listed itself, and masks the values in errors
+workbench/lakehouse/mod.rs pull_with | reads the number of rows
+workbench/lakehouse/mod.rs refresh | reads the number of rows
+workbench/lakehouse/mod.rs show | lakehouse::session masks the rows before it hands them out
+workbench/lakehouse/view.rs extracts_view | reads the number of rows
+workbench/lakehouse/view.rs result_view | reads the number of rows
+workbench/pg_cockpit/indexes.rs (top) | an import
+workbench/pg_cockpit/indexes.rs measure | gets the share of right answers and times, no rows; errors are masked
+workbench/pg_cockpit/indexes.rs new | reads the estimated number of rows
+workbench/pg_cockpit/indexes.rs question | reads the estimated number of rows
+workbench/pg_cockpit/jobs.rs load | reads the server's catalog, not the columns of a table
+workbench/pg_cockpit/jobs.rs load_jobs | reads the list of scheduled jobs, not the columns of a table
+workbench/pg_cockpit/jobs.rs load_runs | read_runs masks the messages of the runs by the masking rules
+workbench/pg_cockpit/map.rs (top) | an import
+workbench/pg_cockpit/map.rs run | label_choice offers no masked column, hides_key leaves a masked key out, and errors are masked
+workbench/pg_cockpit/mod.rs read_extensions | reads the server's catalog, not the columns of a table
+workbench/pg_cockpit/mod.rs reload | reads the server's catalog, not the columns of a table
+workbench/pg_cockpit/policies.rs read | reads the server's catalog, not the columns of a table
+workbench/pg_cockpit/search.rs random_row | the button is off when the key is masked
+workbench/pg_cockpit/search.rs run | shown leaves masked keys out, and label_choice offers no masked column
+workbench/pg_cockpit/search.rs shown | Hidden::key_cells replaces masked keys, and label_choice offers no masked column
+workbench/pg_cockpit/ui.rs scan_question | reads the estimated number of rows
+workbench/pg_cockpit/vectors.rs load | reads the server's catalog, not the columns of a table
+workbench/pg_cockpit/vectors.rs load_indexes | reads the server's catalog, not the columns of a table
+workbench/pg_cockpit/vectors.rs overview | reads the estimated number of rows
+workbench/publish/mod.rs read_inputs | reads the row limit that the user typed
+workbench/publish/view.rs render_preview | reads the number of rows
+workbench/publish/view.rs render_settings | the field for the row limit
+workbench/refactor/collect.rs changes | the rows are planned edits of names in SQL files
+workbench/refactor/collect.rs has_changes | the rows are planned edits of names in SQL files
+workbench/refactor/collect.rs ticked | the rows are planned edits of names in SQL files
+workbench/refactor/collect.rs ticked_names | the rows are planned edits of names in SQL files
+workbench/refactor/mod.rs lines | the rows are planned edits of names in SQL files
+workbench/refactor/mod.rs render_line | the rows are planned edits of names in SQL files
+workbench/refactor/mod.rs render_preview | the rows are planned edits of names in SQL files
+workbench/refactor/mod.rs tick | the rows are planned edits of names in SQL files
+workbench/staged_import/mod.rs row_table | shows the file that the user is importing, not what a database holds
+workbench/staged_import/render.rs build_row_editor | shows the file that the user is importing, not what a database holds
+workbench/staged_import/render.rs rows_section | reads the number of rows
+workbench/sync/mod.rs list_databases | reads the names of databases
+workbench/sync/view.rs render_busy | reads the number of rows
+workbench/team/forms.rs draft | the field for the row limit of a link
+workbench/team/forms.rs new | the field for the row limit of a link
+workbench/team/forms.rs render | the field for the row limit of a link
+workbench/workload/top.rs row | reads the number of rows a statement gave
 xevents.rs load_sessions | shows what the server records about queries and sessions, not the columns of a table
 xevents.rs show_detail | shows what the server records about queries and sessions, not the columns of a table

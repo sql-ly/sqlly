@@ -17,6 +17,7 @@ use sqlly_intel::metadata::{
 use crate::intellisense::procedures::ProcedureParameter;
 use crate::query::{QueryEvent, QueryExecutor, STOPPED_EARLY, take_spilled_rows};
 
+pub mod dependencies;
 #[cfg(not(target_arch = "wasm32"))]
 mod lance;
 

@@ -13,6 +13,7 @@ use sqlly_ai::catalog::{
     McpServerSpec, SCRUBBED_ENV_KEYS, SCRUBBED_ENV_PREFIXES, build_launch, parse_events_for_kind,
     validate_env_key,
 };
+use sqlly_ai::outbound::{Feature, permit_program};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
 
@@ -139,6 +140,11 @@ pub fn start_run(
     }
     for (key, _) in &req.extra_env {
         validate_env_key(key)?;
+    }
+    if !permit_program(Feature::AgentCli, &req.exe_path.display().to_string()) {
+        return Err(crate::localization::text(
+            "workbench.privacy.not_started_offline",
+        ));
     }
     let cancel = Arc::new(AtomicBool::new(false));
     let raw_lines = Arc::new(Mutex::new(Vec::new()));

@@ -807,6 +807,8 @@ fn cluster_tls(profile: &ConnectionProfile) -> Option<(redis::TlsMode, bool)> {
 /// Node connections ask for RESP3 like a standalone connection does, and
 /// the whole cluster falls back to RESP2 when a node refuses `HELLO 3`.
 pub async fn open_cluster(profile: &ConnectionProfile) -> StudioResult<RedisClient> {
+    let ready = sqlly_core::external_secret::ready(profile).await?;
+    let profile = ready.as_ref();
     let client = connect_cluster_any(profile, None).await?;
     // Entra (Azure Redis): keep every node signed in as tokens rotate (see
     // [`rebuild_with_token`]).

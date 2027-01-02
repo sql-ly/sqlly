@@ -13,6 +13,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use base64::Engine;
 use serde::{Deserialize, Serialize};
+use sqlly_ai::outbound::{Client, Feature, SendError, send_to_model};
 use sqlly_retrieval::{EmbeddingSpaceId, Modality, ModelId, ModelRef, VectorNormalization};
 
 use super::multimodal::{
@@ -132,7 +133,7 @@ pub struct HttpMultimodalEncoder {
     declaration: MultimodalModelDeclaration,
     endpoint: url::Url,
     model: String,
-    client: reqwest::Client,
+    client: Client,
 }
 
 impl HttpMultimodalEncoder {
@@ -150,13 +151,13 @@ impl HttpMultimodalEncoder {
             EmbeddingSpaceId::from(settings.embedding_space()),
         );
         model.endpoint_ref = Some(endpoint.to_string());
-        let _ = rustls::crypto::ring::default_provider().install_default();
-        let client = reqwest::Client::builder()
-            .timeout(REQUEST_TIMEOUT)
-            .connect_timeout(CONNECT_TIMEOUT)
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .map_err(|error| HttpEncoderConfigError::InvalidUrl(error.to_string()))?;
+        let client = Client::new(Feature::AiEmbeddings, |builder| {
+            builder
+                .timeout(REQUEST_TIMEOUT)
+                .connect_timeout(CONNECT_TIMEOUT)
+                .redirect(reqwest::redirect::Policy::none())
+        })
+        .map_err(|error| HttpEncoderConfigError::InvalidUrl(error.to_string()))?;
         Ok(Self {
             declaration: MultimodalModelDeclaration {
                 model,
@@ -182,18 +183,18 @@ impl HttpMultimodalEncoder {
             encoding_format: "float",
             modality,
         };
-        let response = self
-            .client
-            .post(self.endpoint.clone())
-            .json(&body)
-            .send()
+        let request = self.client.post(&self.endpoint).json(&body);
+        let response = send_to_model(Feature::AiEmbeddings, &self.model, request)
             .await
             .map_err(|error| {
-                EncoderError::Failed(format!(
-                    "could not reach the encoder at {}: {}",
-                    self.endpoint,
-                    without_url(error)
-                ))
+                EncoderError::Failed(match error {
+                    SendError::NotSent(why) => why.to_string(),
+                    SendError::Http(error) => format!(
+                        "could not reach the encoder at {}: {}",
+                        self.endpoint,
+                        without_url(error)
+                    ),
+                })
             })?;
         let status = response.status();
         let bytes =

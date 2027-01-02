@@ -46,8 +46,8 @@ async fn collect(
             return outcome;
         }
     };
-    while let Some(event) = handle.events.recv().await {
-        match event {
+    loop {
+        match handle.events.recv().await.unwrap_or(QueryEvent::Cancelled) {
             QueryEvent::ResultSet { index, columns } => {
                 if outcome.sets.len() <= index {
                     outcome.sets.resize_with(index + 1, ToolQuerySet::default);
@@ -66,7 +66,13 @@ async fn collect(
                 outcome.cut_rows.extend(cells.iter().map(|cell| cell.row));
             }
             QueryEvent::Error { message } => outcome.error = Some(message),
-            QueryEvent::Completed { .. } | QueryEvent::Cancelled => break,
+            QueryEvent::Completed { .. } => break,
+            QueryEvent::Cancelled => {
+                outcome
+                    .error
+                    .get_or_insert_with(|| sqlly_services::query::STOPPED_EARLY.to_string());
+                break;
+            }
             _ => {}
         }
     }

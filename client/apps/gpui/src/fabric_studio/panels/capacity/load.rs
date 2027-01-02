@@ -1,6 +1,9 @@
 //! Reading capacities, prices, limits and events, and keeping what the next
 //! start needs.
 
+#[cfg(not(target_arch = "wasm32"))]
+use sqlly_ai::outbound::{Client, Feature, error_text};
+
 use super::*;
 
 fn table_of(set: ToolQuerySet, row_cap: usize) -> Table {
@@ -46,18 +49,18 @@ fn save_prices(new: &RetailPrices) {
 
 /// Reads the public price list. It holds no token and follows no redirect.
 #[cfg(not(target_arch = "wasm32"))]
-struct PriceFetch(reqwest::Client);
+struct PriceFetch(Client);
 
 #[cfg(not(target_arch = "wasm32"))]
 impl PriceFetch {
     fn new() -> Result<Self, String> {
-        let _ = rustls::crypto::ring::default_provider().install_default();
-        reqwest::Client::builder()
-            .timeout(Duration::from_secs(30))
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .map(Self)
-            .map_err(|e| e.to_string())
+        Client::new(Feature::CloudDiscovery, |builder| {
+            builder
+                .timeout(Duration::from_secs(30))
+                .redirect(reqwest::redirect::Policy::none())
+        })
+        .map(Self)
+        .map_err(|e| e.to_string())
     }
 }
 
@@ -65,7 +68,7 @@ impl PriceFetch {
 #[async_trait::async_trait(?Send)]
 impl sqlly_fabric::capacity::retail::PublicFetch for PriceFetch {
     async fn get(&self, url: &str) -> Result<sqlly_fabric::rest::HttpReply, String> {
-        let reply = self.0.get(url).send().await.map_err(|e| e.to_string())?;
+        let reply = self.0.get(url).send().await.map_err(|e| error_text(&e))?;
         let status = reply.status().as_u16();
         let headers = reply
             .headers()

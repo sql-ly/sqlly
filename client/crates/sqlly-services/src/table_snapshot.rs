@@ -1,6 +1,6 @@
 //! Load a [`TableSnapshot`] from live catalog metadata.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::alter::script::comments::string_literal;
 use crate::alter::{
@@ -73,7 +73,8 @@ fn extract_fk_action(text: &str, label: &str) -> Option<String> {
 /// words (`CASCADE`, `SET_NULL`, `no action`, possibly followed by more DDL)
 /// or PostgreSQL's one-letter `pg_constraint.confdeltype` codes.
 fn canonical_fk_action(raw: &str) -> Option<&'static str> {
-    let upper = raw.trim().replace('_', " ").to_ascii_uppercase();
+    // SQL Server's text of a key ends with a semicolon.
+    let upper = raw.replace(['_', ';'], " ").to_ascii_uppercase();
     let words = upper.split_whitespace().collect::<Vec<_>>();
     match words.as_slice() {
         ["A"] => Some("NO ACTION"),
@@ -188,6 +189,12 @@ async fn load_shape_with_extras(
     if !defaults_included {
         let defaults = load_defaults(queries, profile, database, &schema_q, table).await?;
         columns = merge_defaults(columns, defaults);
+        if dialect == MetadataDialect::Sqlite {
+            // The catalog leaves out the parentheses an expression needs.
+            for default in columns.iter_mut().filter_map(|c| c.default.as_mut()) {
+                *default = crate::alter::sqlite_default_sql(default);
+            }
+        }
     }
     if dialect == MetadataDialect::Oracle {
         oracle_virtual_columns(&mut columns, &mut extras);
@@ -224,12 +231,16 @@ pub async fn load_table_snapshot(
                 schema: snapshot_schema,
                 columns: columns_merged,
                 primary_key,
-                pk_constraint_name,
+                mut pk_constraint_name,
                 ..
             },
         extras: mut column_extras,
         warnings: mut load_warnings,
     } = load_shape_with_extras(queries, profile, database, schema, table).await?;
+    if dialect == MetadataDialect::Postgres && !primary_key.is_empty() {
+        pk_constraint_name =
+            load_pg_primary_key_name(queries, profile, database, &schema_q, table).await;
+    }
     if dialect == MetadataDialect::SqlServer {
         let sql = column_properties_sql(Some((&schema_q, table)));
         let rows = collect_rows(queries, profile_with_db(profile, database), &sql).await;
@@ -255,7 +266,7 @@ pub async fn load_table_snapshot(
     }
     let (indexes, opaque_index_ddl) =
         load_indexes(queries, profile, database, &schema_q, table).await?;
-    let foreign_keys =
+    let (foreign_keys, foreign_key_rules_unread) =
         load_foreign_keys(queries, profile, database, dialect, &schema_q, table).await?;
     let referenced_by = load_referenced_by(queries, profile, database, &schema_q, table).await?;
     let stored_index_ddl =
@@ -335,6 +346,7 @@ pub async fn load_table_snapshot(
         pk_constraint_name,
         indexes,
         foreign_keys,
+        foreign_key_rules_unread,
         stored_index_ddl,
         stored_trigger_ddl,
         opaque_index_ddl,
@@ -365,6 +377,17 @@ async fn load_stored_table_ddl(
     schema: &str,
     table: &str,
 ) -> StudioResult<Option<String>> {
+    if dialect == MetadataDialect::Sqlite {
+        let sql = format!(
+            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = '{}'",
+            table.replace('\'', "''")
+        );
+        let rows = collect_rows(queries, profile_with_db(profile, database), &sql).await?;
+        return Ok(rows
+            .into_iter()
+            .next()
+            .and_then(|row| cell_to_string(row.into_iter().next())));
+    }
     if dialect != MetadataDialect::MySql {
         return Ok(None);
     }
@@ -1060,7 +1083,8 @@ async fn load_columns(
                         let mut cells = row.into_iter();
                         let name = cell_to_string(cells.next())?;
                         let type_name = cell_to_string(cells.next()).unwrap_or_default();
-                        let nullable = cell_to_bool(cells.next()).unwrap_or(true);
+                        // Length, precision and scale come before it.
+                        let nullable = cell_to_bool(cells.nth(3)).unwrap_or(true);
                         Some(ColumnDef {
                             name,
                             data_type: type_name,
@@ -1416,6 +1440,32 @@ async fn load_primary_key(
     Ok((cols, None))
 }
 
+/// PostgreSQL drops a key by its constraint's name only. `None` on a
+/// wire-compatible engine that cannot answer; the rest of the table is still
+/// good then.
+async fn load_pg_primary_key_name(
+    queries: &dyn QueryExecutor,
+    profile: &ConnectionProfile,
+    database: &str,
+    schema: &str,
+    table: &str,
+) -> Option<String> {
+    let sql = format!(
+        "SELECT pk.conname FROM pg_catalog.pg_constraint pk WHERE pk.contype = 'p' AND pk.conrelid = {}::regclass",
+        pg_regclass_literal(schema, table)
+    );
+    match collect_rows(queries, profile_with_db(profile, database), &sql).await {
+        Ok(rows) => rows
+            .into_iter()
+            .next()
+            .and_then(|row| cell_to_string(row.into_iter().next())),
+        Err(err) => {
+            tracing::debug!(%err, schema, table, "primary key name read failed");
+            None
+        }
+    }
+}
+
 async fn load_indexes(
     queries: &dyn QueryExecutor,
     profile: &ConnectionProfile,
@@ -1594,6 +1644,20 @@ async fn load_dependent_views(
         .collect())
 }
 
+/// Whether `ddl` adds the key `name`. The server writes the name with every
+/// closing bracket doubled, so another key's statement cannot start like it.
+fn adds_foreign_key(ddl: &str, schema: &str, table: &str, name: &str) -> bool {
+    let quoted = |name: &str| sqlly_core::DatabaseType::SqlServer.quote_identifier(name);
+    ddl.starts_with(&format!(
+        "ALTER TABLE {}.{} ADD CONSTRAINT {} FOREIGN KEY (",
+        quoted(schema),
+        quoted(table),
+        quoted(name)
+    ))
+}
+
+/// The keys `table` declares, and whether the rules of any of them could not
+/// be read.
 async fn load_foreign_keys(
     queries: &dyn QueryExecutor,
     profile: &ConnectionProfile,
@@ -1601,7 +1665,7 @@ async fn load_foreign_keys(
     dialect: MetadataDialect,
     schema: &str,
     table: &str,
-) -> StudioResult<Vec<ForeignKeyDef>> {
+) -> StudioResult<(Vec<ForeignKeyDef>, bool)> {
     let fk_rows = run_metadata(queries, profile, database, &MetadataQuery::AllForeignKeys).await?;
 
     let mut map: BTreeMap<String, ForeignKeyDef> = BTreeMap::new();
@@ -1632,6 +1696,7 @@ async fn load_foreign_keys(
         entry.ref_columns.push(to_column);
     }
 
+    let mut unread: BTreeSet<String> = BTreeSet::new();
     if dialect == MetadataDialect::SqlServer && !map.is_empty() {
         let ddl_rows = collect_rows(
             queries,
@@ -1639,14 +1704,17 @@ async fn load_foreign_keys(
             &table_foreign_keys_ddl_sql(schema, table),
         )
         .await?;
+        unread.extend(map.keys().cloned());
         for row in ddl_rows {
             let ddl = cell_to_string(row.into_iter().next()).unwrap_or_default();
-            for fk in map.values_mut() {
-                if ddl.contains(&fk.name) {
-                    let (on_delete, on_update) = parse_fk_actions(&ddl);
-                    fk.on_delete = on_delete;
-                    fk.on_update = on_update;
-                }
+            let added = map
+                .values_mut()
+                .find(|fk| adds_foreign_key(&ddl, schema, table, &fk.name));
+            if let Some(fk) = added {
+                // The rules follow the last column list.
+                let rules = ddl.rfind(')').map_or("", |at| &ddl[at..]);
+                (fk.on_delete, fk.on_update) = parse_fk_actions(rules);
+                unread.remove(&fk.name);
             }
         }
     }
@@ -1654,8 +1722,9 @@ async fn load_foreign_keys(
     if !map.is_empty()
         && let Some(sql) = fk_actions_sql(dialect, schema, table)
     {
-        // Best effort: an unreadable action catalog leaves the keys without
-        // actions (as before) rather than failing the whole snapshot.
+        // An unreadable action catalog leaves the keys without actions rather
+        // than failing the whole snapshot; the caller is told.
+        unread.extend(map.keys().cloned());
         match collect_rows(queries, profile_with_db(profile, database), &sql).await {
             Ok(rows) => {
                 for row in rows {
@@ -1668,6 +1737,7 @@ async fn load_foreign_keys(
                     if let Some(fk) = map.get_mut(&name) {
                         fk.on_delete = on_delete;
                         fk.on_update = on_update;
+                        unread.remove(&name);
                     }
                 }
             }
@@ -1677,7 +1747,7 @@ async fn load_foreign_keys(
         }
     }
 
-    Ok(map.into_values().collect())
+    Ok((map.into_values().collect(), !unread.is_empty()))
 }
 
 async fn load_referenced_by(
@@ -1739,8 +1809,9 @@ async fn load_stored_trigger_ddl(
     if dialect != MetadataDialect::Sqlite {
         return Ok(Vec::new());
     }
+    // A trigger keeps the table's name as its own text spells it.
     let sql = format!(
-        "SELECT sql FROM sqlite_master WHERE type = 'trigger' AND tbl_name = '{}' AND sql IS NOT NULL ORDER BY name",
+        "SELECT sql FROM sqlite_master WHERE type = 'trigger' AND tbl_name = '{}' COLLATE NOCASE AND sql IS NOT NULL ORDER BY name",
         table.replace('\'', "''")
     );
     let _ = schema;
@@ -2374,6 +2445,31 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn postgres_snapshot_names_the_primary_key_so_it_can_be_dropped() {
+        let queries = FakeQueries {
+            routes: vec![
+                ("pk.conname".into(), vec![vec![s("orders_pkey")]]),
+                (
+                    "con.contype = 'p'".into(),
+                    vec![vec![s("public"), s("orders"), s("id"), s("1")]],
+                ),
+            ],
+            executed: Mutex::new(Vec::new()),
+        };
+        let snap = load_table_snapshot(
+            &queries,
+            &profile_for(sqlly_core::DatabaseType::Postgres),
+            "app",
+            Some("public"),
+            "orders",
+        )
+        .await
+        .unwrap();
+        assert_eq!(snap.primary_key, ["id"]);
+        assert_eq!(snap.pk_constraint_name.as_deref(), Some("orders_pkey"));
+    }
+
+    #[tokio::test]
     async fn postgres_snapshot_keeps_foreign_key_actions() {
         let queries = FakeQueries {
             routes: vec![
@@ -2453,6 +2549,94 @@ mod tests {
             "{}",
             rendered.sql
         );
+    }
+
+    #[tokio::test]
+    async fn sql_server_rules_go_to_the_key_of_exactly_that_name() {
+        let ddl = |name: &str, rules: &str| {
+            vec![s(&format!(
+                "ALTER TABLE [public].[orders] ADD CONSTRAINT {name} FOREIGN KEY ([a]) REFERENCES [public].[p] ([id]){rules};"
+            ))]
+        };
+        let keys = vec![
+            fk_route("FK_a", "a", "p"),
+            fk_route("FK_a_b", "b", "p"),
+            fk_route("FK_a]", "c", "p"),
+            fk_route("FK_a] FOREIGN KEY (", "d", "p"),
+        ];
+        let rules = vec![
+            ddl("[FK_a]", ""),
+            ddl("[FK_a_b]", " ON DELETE CASCADE"),
+            ddl("[FK_a]]]", " ON UPDATE SET NULL"),
+            ddl("[FK_a]] FOREIGN KEY (]", " ON DELETE SET DEFAULT"),
+        ];
+        let load = async |rules: Vec<Vec<CellValue>>| {
+            let queries = FakeQueries {
+                routes: vec![
+                    ("AS fk_ddl".into(), rules),
+                    ("sys.foreign_key_columns".into(), keys.clone()),
+                ],
+                executed: Mutex::new(Vec::new()),
+            };
+            load_foreign_keys(
+                &queries,
+                &profile_for(sqlly_core::DatabaseType::SqlServer),
+                "app",
+                MetadataDialect::SqlServer,
+                "public",
+                "orders",
+            )
+            .await
+            .unwrap()
+        };
+        let (found, unread) = load(rules.clone()).await;
+        assert!(!unread);
+        let rule = |name: &str| {
+            let key = found.iter().find(|key| key.name == name).expect("the key");
+            (key.on_delete.as_deref(), key.on_update.as_deref())
+        };
+        assert_eq!(rule("FK_a"), (None, None));
+        assert_eq!(rule("FK_a_b"), (Some("CASCADE"), None));
+        assert_eq!(rule("FK_a]"), (None, Some("SET NULL")));
+        assert_eq!(rule("FK_a] FOREIGN KEY ("), (Some("SET DEFAULT"), None));
+
+        let (_, unread) = load(rules[1..].to_vec()).await;
+        assert!(unread, "FK_a has no row");
+    }
+
+    #[tokio::test]
+    async fn rules_that_cannot_be_read_are_marked_and_do_not_fail_the_table() {
+        for missing in ["confdeltype", "not in any query"] {
+            let queries = OldServerQueries {
+                inner: FakeQueries {
+                    routes: vec![
+                        (
+                            "confdeltype".into(),
+                            vec![vec![s("orders_customer_fk"), s("c"), s("a")]],
+                        ),
+                        (
+                            "unnest(con.conkey".into(),
+                            vec![fk_route("orders_customer_fk", "customer_id", "customers")],
+                        ),
+                    ],
+                    executed: Mutex::new(Vec::new()),
+                },
+                missing,
+            };
+            let snap = load_table_snapshot(
+                &queries,
+                &profile_for(sqlly_core::DatabaseType::Postgres),
+                "app",
+                Some("public"),
+                "orders",
+            )
+            .await
+            .unwrap();
+            let refused = missing == "confdeltype";
+            assert_eq!(snap.foreign_keys.len(), 1);
+            assert_eq!(snap.foreign_key_rules_unread, refused);
+            assert_eq!(snap.foreign_keys[0].on_delete.is_none(), refused);
+        }
     }
 
     #[tokio::test]
@@ -2905,6 +3089,8 @@ mod tests {
                 .iter()
                 .any(|c| c.name == "org_id" && c.default == Some("0".into()))
         );
+        let nullable: Vec<bool> = snap.columns.iter().map(|c| c.nullable).collect();
+        assert_eq!(nullable, [false, true]);
         assert!(snap.indexes.iter().any(|i| i.name == "IX_org"));
         assert!(snap.foreign_keys.iter().any(|f| f.name == "fk_t_org"));
         assert!(snap.sqlite_foreign_keys_on);

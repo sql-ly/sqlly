@@ -89,6 +89,11 @@ pub(super) fn build_profile(params: ConnectionParams) -> Result<ConnectionProfil
         })?,
         None => sqlly_lang::sqlmodel::DatabaseType::default(),
     };
+    if database_type.is_document_store() {
+        return Err(format!(
+            "{database_type:?} has its own query language; this server checks SQL only"
+        ));
+    }
     if database_type.is_lance() {
         if matches!(&auth, AuthenticationType::SqlLogin { .. })
             || params.encrypt
@@ -224,8 +229,11 @@ mod tests {
         assert_eq!(p.database_type, DatabaseType::SqlServer);
 
         // Unknown names error instead of silently validating as T-SQL.
+        let err = build_profile(params(Some("neo4j"), None)).unwrap_err();
+        assert!(err.contains("neo4j"), "{err}");
+        // A document store does not read SQL.
         let err = build_profile(params(Some("mongodb"), None)).unwrap_err();
-        assert!(err.contains("mongodb"), "{err}");
+        assert!(err.contains("MongoDb"), "{err}");
     }
 
     #[test]

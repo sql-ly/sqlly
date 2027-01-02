@@ -23,7 +23,7 @@ use sqlly_services::{
 use crate::app::StatusLevel;
 use crate::connection::ConnectionStore;
 use crate::dialog::{Dialog, DialogFrame};
-use crate::schema_compare_risk::{Risk, base_risk};
+use crate::schema_compare_risk::{Risk, RiskLabel as _, base_risk};
 use crate::schema_snapshots::{CompareSource, SchemaSnapshotMeta, picker_label, snapshot_title};
 use crate::service_router::ServiceRouter;
 use crate::theme::Theme;
@@ -599,6 +599,11 @@ fn picker_entry(profiles: usize, snapshots: usize, row: Option<usize>) -> Option
 }
 
 impl SchemaComparePane {
+    #[cfg(test)]
+    pub(crate) fn offered(&self) -> &[ConnectionProfile] {
+        &self.profiles
+    }
+
     pub fn new(
         context: ToolDialogContext,
         router: ServiceRouter,
@@ -606,7 +611,7 @@ impl SchemaComparePane {
         cx: &mut gpui::Context<Self>,
     ) -> Self {
         let mut profiles = ConnectionStore::global()
-            .list()
+            .list_to_pick()
             .into_iter()
             .filter(|profile| collect_objects_sql(profile.database_type, "probe").is_ok())
             .take(MAX_COMPARE_PROFILES)

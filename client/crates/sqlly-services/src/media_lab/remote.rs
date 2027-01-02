@@ -12,6 +12,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
+use sqlly_ai::outbound::{Client, Feature, error_text, is_blocked};
 use url::{Host, Url};
 
 pub const DEFAULT_REMOTE_TIMEOUT_SECS: u64 = 15;
@@ -293,41 +294,44 @@ fn classify_reqwest_error(err: reqwest::Error) -> RemoteBlockReason {
         current = source.source();
     }
     RemoteBlockReason::Transport {
-        detail: err.without_url().to_string(),
+        detail: if is_blocked(&err) {
+            error_text(&err)
+        } else {
+            err.without_url().to_string()
+        },
     }
 }
 
 /// Builds a shared `reqwest::Client` configured with HTTPS-only, no redirects,
 /// timeout from `policy`, and SSRF-validating DNS resolution.
-pub fn build_remote_media_client(
-    policy: &RemoteMediaPolicy,
-) -> Result<reqwest::Client, RemoteBlockReason> {
+pub fn build_remote_media_client(policy: &RemoteMediaPolicy) -> Result<Client, RemoteBlockReason> {
     policy
         .validate()
         .map_err(|detail| RemoteBlockReason::Transport { detail })?;
-    let _ = rustls::crypto::ring::default_provider().install_default();
-    reqwest::Client::builder()
-        .https_only(true)
-        .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(policy.timeout_secs))
-        .dns_resolver(Arc::new(SsrfValidatingResolver))
-        .build()
-        .map_err(|err| RemoteBlockReason::Transport {
-            detail: err.to_string(),
-        })
+    let timeout = Duration::from_secs(policy.timeout_secs);
+    Client::new(Feature::MediaFetch, move |builder| {
+        builder
+            .https_only(true)
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(timeout)
+            .dns_resolver(Arc::new(SsrfValidatingResolver))
+    })
+    .map_err(|err| RemoteBlockReason::Transport {
+        detail: err.to_string(),
+    })
 }
 
 /// Fetches at most `limit` bytes using an already-built SSRF-validating client.
 pub async fn fetch_remote_media_with_client(
-    client: &reqwest::Client,
+    client: &Client,
     raw: &str,
     policy: &RemoteMediaPolicy,
     limit: usize,
 ) -> Result<Vec<u8>, RemoteBlockReason> {
     let checked = check_remote_media_url(raw, policy)?;
     let response = client
-        .get(checked.url.clone())
+        .get(&checked.url)
         .send()
         .await
         .map_err(classify_reqwest_error)?;
@@ -482,21 +486,16 @@ mod tests {
         assert!(enabled(&["cdn-1.example-2.com"]).validate().is_ok());
     }
 
+    /// `localhost` needs no network, and only this resolver refuses it. The
+    /// lookup of a name that does not exist can take longer than the timeout.
     #[tokio::test]
     async fn build_remote_media_client_resolves_through_ssrf_resolver_without_proxy() {
-        let policy = enabled(&["nonexistent.invalid"]);
-        let client = build_remote_media_client(&policy).unwrap();
-        let err = fetch_remote_media_with_client(
-            &client,
-            "https://nonexistent.invalid/a.png",
-            &policy,
-            10,
-        )
-        .await
-        .unwrap_err();
+        let client = build_remote_media_client(&enabled(&["cdn.example.com"])).unwrap();
+        let url = Url::parse("https://localhost:1/a.png").unwrap();
+        let err = classify_reqwest_error(client.get(&url).send().await.unwrap_err());
         assert!(
-            matches!(err, RemoteBlockReason::ResolutionFailed { .. }),
-            "expected DNS resolution failure via SsrfValidatingResolver, got {err:?}"
+            matches!(err, RemoteBlockReason::ForbiddenAddress { .. }),
+            "expected SsrfValidatingResolver to refuse the address, got {err:?}"
         );
     }
 

@@ -22,10 +22,13 @@
 //!   dialect-parameterised; it never feeds the dialect-invariant surfaces.
 
 pub mod dax;
+pub mod docstore;
 pub mod fsmodel;
 pub mod graph;
 pub mod kql;
 pub mod message;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod outbound;
 pub mod redis;
 pub mod seclex;
 pub mod sqlcmd;

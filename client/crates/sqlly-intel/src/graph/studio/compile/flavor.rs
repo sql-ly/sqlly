@@ -63,7 +63,8 @@ impl Flavor {
             Databricks => Flavor::Databricks,
             Teradata | Informix | SapHana => Flavor::Ansi,
             Redis | Valkey | KeyDb | DragonflyDb | AmazonElastiCache | AmazonMemoryDb | Kusto
-            | AnalysisServices | Lance | LanceDb => {
+            | AnalysisServices | Lance | LanceDb | MongoDb | DynamoDb | Firestore | CosmosDb
+            | Cassandra | Qdrant | Pinecone => {
                 return None;
             }
             // PostgreSQL's literal, bytea and recursion forms are not safe to

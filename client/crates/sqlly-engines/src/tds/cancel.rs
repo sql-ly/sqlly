@@ -209,7 +209,13 @@ impl TdsCancelHandle {
                 return Err(not_sent("the server did not say which session this is"));
             }
         };
-        let login = connect_to(&self.dial, &self.profile, ColdStart::GiveUp);
+        // The password may be kept in a secret manager, so it is read like for
+        // any other connection.
+        let dial = self.dial.clone();
+        let login = sqlly_core::external_secret::open(&self.profile, move |ready| {
+            let dial = dial.clone();
+            Box::pin(async move { connect_to(&dial, ready, ColdStart::GiveUp).await })
+        });
         let mut side = tokio::time::timeout(LOGIN_LIMIT, login)
             .await
             .map_err(|_| gave_up("log in"))??;
@@ -393,6 +399,27 @@ mod tests {
         }
         let asked = tokio::time::timeout(Duration::from_millis(200), listener.accept());
         assert!(asked.await.is_err());
+    }
+
+    /// A cancel opens a second connection, and that one needs the password too.
+    #[tokio::test]
+    async fn a_cancel_reads_a_password_kept_in_a_secret_manager() {
+        let (port, seen) = crate::test_secret::silent_server().await;
+        let mut profile = crate::test_secret::profile("tds-cancel");
+        profile.port = port;
+        profile.timeout_seconds = 5;
+        let dial = crate::ssh::TunnelManager::global()
+            .dial(&profile)
+            .await
+            .unwrap();
+        let handle = TdsCancelHandle {
+            profile,
+            ..handle_to(port, dial)
+        };
+        let kill = handle.fire().expect("still running");
+        assert!(kill.send().await.is_err(), "nobody answers the login");
+        assert_eq!(crate::test_secret::reads("tds-cancel"), 1);
+        assert_eq!(seen.load(Ordering::SeqCst), 1);
     }
 
     fn handle_to(port: u16, dial: DialPoint) -> TdsCancelHandle {

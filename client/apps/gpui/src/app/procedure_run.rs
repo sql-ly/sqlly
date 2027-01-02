@@ -212,11 +212,25 @@ impl AppView {
         }
 
         let queries = self.services_for_profile(&profile).queries;
+        let statement = super::production_rules::Statement::new(&profile, &plan.script);
+        let mut hold = super::production_rules::Hold::of(&profile);
         let (tx, mut rx) = tokio::sync::mpsc::channel::<crate::procedure_mode::ProcRunUpdate>(64);
         cx.background_spawn(async move {
             crate::tokio_handle()
                 .spawn(async move {
+                    if let Err(message) = statement.clone().admit().await {
+                        let _ = tx
+                            .send(crate::procedure_mode::ProcRunUpdate::Event(
+                                sqlly_services::QueryEvent::Error { message },
+                            ))
+                            .await;
+                        return;
+                    }
                     crate::procedure_mode::run_proc_sequence(queries, profile, plan, tx).await;
+                    let ended = crate::query_history::HistoryOutcome::Unknown;
+                    if let Err(error) = statement.ended(ended, None).await {
+                        tracing::error!(%error, "the end of a call is missing from the audit log");
+                    }
                 })
                 .await
                 .ok();
@@ -228,6 +242,7 @@ impl AppView {
         let log = self.log.clone();
         let tab_id_for_pump = tab_id.clone();
         cx.spawn(async move |_this, _cx| {
+            let mut was_cut = None;
             while let Some(update) = rx.recv().await {
                 let mut cx = async_cx.clone();
                 let keep_going = weak_self
@@ -239,7 +254,14 @@ impl AppView {
                             return false;
                         };
                         match update {
-                            crate::procedure_mode::ProcRunUpdate::Event(event) => {
+                            crate::procedure_mode::ProcRunUpdate::Event(mut event) => {
+                                // Its outputs come last, so the call goes on.
+                                if let Some(text) = hold.pass(&mut event) {
+                                    was_cut = Some(text.clone());
+                                    let note = sqlly_services::QueryEvent::Message { text };
+                                    results_entity
+                                        .update(cx, |r, cx| r.handle_event_for_run(run, note, cx));
+                                }
                                 let mut error_message: Option<String> = None;
                                 if let sqlly_services::QueryEvent::Error { ref message } = event {
                                     log.log_error("query", message);
@@ -281,14 +303,14 @@ impl AppView {
                                     tab.active_query_id = None;
                                     tab.proc_mode.running = false;
                                 }
-                                this.set_status(
-                                    if ok {
-                                        StatusLevel::Success
-                                    } else {
-                                        StatusLevel::Error
-                                    },
-                                    crate::localization::message(status),
-                                );
+                                let (level, status) = match was_cut.take() {
+                                    Some(note) if ok => (StatusLevel::Warning, note),
+                                    _ if ok => {
+                                        (StatusLevel::Success, crate::localization::message(status))
+                                    }
+                                    _ => (StatusLevel::Error, crate::localization::message(status)),
+                                };
+                                this.set_status(level, status);
                                 cx.notify();
                                 return false;
                             }

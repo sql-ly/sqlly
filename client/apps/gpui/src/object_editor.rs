@@ -524,14 +524,18 @@ impl ObjectEditorView {
                         let mut events = handle.events;
                         let mut rows = Vec::new();
                         let mut failure = None;
-                        while let Some(event) = events.recv().await {
-                            match event {
+                        loop {
+                            match events.recv().await.unwrap_or(QueryEvent::Cancelled) {
                                 QueryEvent::Rows { rows: batch, .. } => rows.extend(batch),
                                 QueryEvent::Error { message } => {
                                     failure = Some(message);
                                     break;
                                 }
-                                QueryEvent::Completed { .. } | QueryEvent::Cancelled => break,
+                                QueryEvent::Completed { .. } => break,
+                                QueryEvent::Cancelled => {
+                                    failure = Some(stopped_early());
+                                    break;
+                                }
                                 _ => {}
                             }
                         }
@@ -1821,6 +1825,7 @@ impl ObjectEditorView {
                 |this, window, cx| {
                     this.setting_value_input.update(cx, |input, cx| {
                         input.set_value("", window, cx);
+                        cx.emit(InputEvent::Change);
                     });
                 },
             ));
@@ -3074,5 +3079,73 @@ mod tests {
             empty_copy(EditorObjectKind::Procedure, EditorPage::Parameters),
             "This procedure has no parameters."
         );
+    }
+
+    /// Shows only the strip that edits the selected server setting.
+    struct SettingStripHost(Entity<ObjectEditorView>);
+
+    impl Render for SettingStripHost {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let strip = self
+                .0
+                .update(cx, |view, cx| view.render_setting_edit_strip(window, cx));
+            div().w_full().child(strip)
+        }
+    }
+
+    #[gpui::test]
+    fn reset_stages_the_settings_default(cx: &mut gpui::TestAppContext) {
+        let (view, cx, _) = open_editor(
+            cx,
+            sqlly_core::DatabaseType::Postgres,
+            EditorObjectKind::View,
+            InventoryReply::Rows(Vec::new()),
+        );
+        view.update(cx, |view, cx| {
+            view.production_read_only = false;
+            let setting = object_editor_model::SettingInfo {
+                name: "work_mem".into(),
+                value: "4096".into(),
+                source: None,
+                is_dynamic: true,
+                advanced: false,
+            };
+            view.states.insert(
+                EditorPage::Configuration,
+                PageEntry {
+                    state: PageState::Loaded(PageData::Settings(vec![setting])),
+                    generation: 0,
+                },
+            );
+            view.rebuild_settings_grids(cx);
+            let grid = view.grids[&EditorPage::Configuration]
+                .read(cx)
+                .state
+                .clone();
+            grid.update(cx, |grid, _| {
+                grid.selection = sqlly_datatable::Selection::Row(0);
+            });
+        });
+        let strip_of = view.clone();
+        let (_host, cx) = cx.add_window_view(|_, _| SettingStripHost(strip_of));
+        cx.run_until_parked();
+        let input = view.read_with(cx, |view, _| view.setting_value_input.clone());
+        let text = |cx: &mut gpui::VisualTestContext| {
+            input.read_with(cx, |input, _| input.value().to_string())
+        };
+        assert_eq!(text(cx), "4096");
+        // The Reset button stands right of the field.
+        let field = input.read_with(cx, |input, _| input.input_bounds());
+        let mut x = field.right();
+        while !text(cx).is_empty() && x < field.right() + px(800.0) {
+            x += px(4.0);
+            cx.simulate_click(gpui::point(x, field.center().y), gpui::Modifiers::default());
+            cx.run_until_parked();
+        }
+        assert_eq!(text(cx), "", "Reset was clicked");
+        view.read_with(cx, |view, _| {
+            let staged = view.changes.server_settings.get("work_mem");
+            assert!(staged.is_some_and(|change| change.is_reset()));
+        });
     }
 }

@@ -478,6 +478,15 @@ impl DatabaseDialog {
             )
     }
 
+    fn connection_and_server(&self) -> String {
+        let profile = &self.context.profile;
+        match profile.server.trim() {
+            "" => profile.name.clone(),
+            server if server == profile.name => server.to_string(),
+            server => format!("{} ({server}:{})", profile.name, profile.port),
+        }
+    }
+
     fn script_allowed(&self) -> bool {
         self.drop_confirmed() && self.preview_sql().is_ok()
     }
@@ -496,7 +505,12 @@ impl DatabaseDialog {
         }
     }
 
-    fn run_sql(&mut self, cx: &mut gpui::Context<Self>) {
+    #[cfg(test)]
+    pub(crate) fn set_new_name(&mut self, name: &str) {
+        self.rename_spec.new_name = name.into();
+    }
+
+    pub(crate) fn run_sql(&mut self, cx: &mut gpui::Context<Self>) {
         match self.preview_sql() {
             Ok(sql) => {
                 let profile = Box::new(self.maintenance_profile());
@@ -963,14 +977,14 @@ impl Render for DatabaseDialog {
                 "explorer.database_dialog.drop_title",
                 &[
                     ("database", name),
-                    ("connection", &self.context.profile.name),
+                    ("connection", &self.connection_and_server()),
                 ],
             ),
             DatabaseDialogMode::Rename { name, .. } => crate::localization::format(
                 "explorer.database_dialog.rename_title",
                 &[
                     ("database", name),
-                    ("connection", &self.context.profile.name),
+                    ("connection", &self.connection_and_server()),
                 ],
             ),
         };

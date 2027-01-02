@@ -81,6 +81,14 @@ pub fn run_import(
                 diagnostics: 0,
             })
         }
+        ImportFormat::DesignText => {
+            let diagram = io::design_text::from_design_text(&text)
+                .map_err(|error| import_failed(&error.to_string()))?;
+            Ok(ImportOutcome {
+                diagram,
+                diagnostics: 0,
+            })
+        }
         ImportFormat::SqlDdl => {
             let name = stem_of(&payload.suggested_name, "sql");
             let import = io::sql::import_ddl(
@@ -91,10 +99,7 @@ pub fn run_import(
                 &mut io::sql::RandomIds,
                 None,
             );
-            Ok(ImportOutcome {
-                diagram: import.diagram,
-                diagnostics: import.diagnostics.len(),
-            })
+            opened(import.diagram, import.diagnostics.len())
         }
         ImportFormat::Dbml => {
             let name = stem_of(&payload.suggested_name, "dbml");
@@ -106,10 +111,7 @@ pub fn run_import(
                 &mut io::sql::RandomIds,
                 None,
             );
-            Ok(ImportOutcome {
-                diagram: import.diagram,
-                diagnostics: import.diagnostics.len(),
-            })
+            opened(import.diagram, import.diagnostics.len())
         }
         ImportFormat::SmartQueryJson => {
             let name = stem_of(&payload.suggested_name, "json");
@@ -121,12 +123,24 @@ pub fn run_import(
                 &mut io::sql::RandomIds,
             )
             .map_err(|error| import_failed(&error.to_string()))?;
-            Ok(ImportOutcome {
-                diagram: import.diagram,
-                diagnostics: import.diagnostics.len(),
-            })
+            opened(import.diagram, import.diagnostics.len())
         }
     }
+}
+
+/// A file of another kind reads as text without a single table. Opening that
+/// would replace the diagram on screen with an empty one.
+fn opened(
+    diagram: sqlly_diagram_model::Diagram,
+    diagnostics: usize,
+) -> Result<ImportOutcome, String> {
+    if diagram.entities.is_empty() && diagram.custom_types.is_empty() {
+        return Err(import_failed("the file has no tables"));
+    }
+    Ok(ImportOutcome {
+        diagram,
+        diagnostics,
+    })
 }
 
 /// Produces the export artifact for `format` from the session's current
@@ -165,6 +179,12 @@ pub fn run_export(
                 is_text: true,
             })
         }
+        ExportFormat::DesignText => Ok(ExportArtifact {
+            format,
+            suggested_stem: stem,
+            bytes: io::design_text::to_design_text(diagram).into_bytes(),
+            is_text: true,
+        }),
         ExportFormat::Svg => {
             let exportable = with_materialized_layout(diagram);
             let options = io::SvgExportOptions::default();
@@ -350,6 +370,31 @@ mod tests {
             })
             .expect("snapshot applies");
         session
+    }
+
+    #[test]
+    fn a_file_of_another_kind_opens_nothing() {
+        for (name, bytes) in [
+            ("notes.txt", b"Buy milk, call the bank.".as_slice()),
+            ("picture.png", b"\x89PNG\r\n\x1a\n\xff\xfe".as_slice()),
+            ("empty.sql", b"".as_slice()),
+        ] {
+            for format in [
+                ImportFormat::NativeContainer,
+                ImportFormat::Json,
+                ImportFormat::DesignText,
+                ImportFormat::SqlDdl,
+                ImportFormat::Dbml,
+                ImportFormat::SmartQueryJson,
+            ] {
+                let payload = ImportPayload {
+                    bytes: bytes.to_vec(),
+                    suggested_name: name.to_owned(),
+                };
+                let answer = run_import(&payload, format, Dialect::Postgres);
+                assert!(answer.is_err(), "{name} as {format:?}");
+            }
+        }
     }
 
     #[test]

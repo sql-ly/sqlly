@@ -207,6 +207,11 @@ fn open_temp_path(path: PathBuf) -> Result<PathBuf, sqlly_core::DisplayMessage> 
             "results.open_in_spreadsheet.no_opener_error",
         ));
     };
+    // It leaves SQLly here, so not without its entry.
+    if let Err(message) = crate::app::production_rules::record_saved(&path) {
+        let _ = std::fs::remove_file(&path);
+        return Err(message);
+    }
     if let Err(err) = cmd.spawn() {
         let _ = std::fs::remove_file(&path);
         return Err(crate::localization::deferred(

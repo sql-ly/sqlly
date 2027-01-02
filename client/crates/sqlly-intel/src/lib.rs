@@ -35,6 +35,7 @@ pub mod plans;
 pub mod query;
 pub mod redis_complete;
 pub mod semantic_model;
+pub mod style_rules;
 
 // Native-only: nothing in the browser build reaches the model engine or the
 // verification suite, and keeping them off wasm keeps a native rusqlite and

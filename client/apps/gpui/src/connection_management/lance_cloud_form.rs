@@ -320,6 +320,10 @@ impl LanceCloudForm {
             }
             None => LanceCloudDraft::new(LanceRemoteProvider::S3, &mut mint),
         };
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.file_prompt = None;
+        }
         self.provider = None;
         self.clear_secret_fields = false;
         self.set_location(&profile.server, cx);
@@ -331,6 +335,10 @@ impl LanceCloudForm {
         let mut mint = Uuid::new_v4;
         self.draft =
             LanceCloudDraft::new(self.provider.unwrap_or(LanceRemoteProvider::S3), &mut mint);
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.file_prompt = None;
+        }
         self.reset_test();
         self.clear_secret_fields = false;
         self.select_stale = true;
@@ -639,5 +647,170 @@ mod failure_scrub_tests {
         assert!(!disk_json.contains(secret), "{disk_json}");
         assert!(!disk_json.contains(token), "{disk_json}");
         assert!(!disk_json.contains("eyJfake.jwt.payload"), "{disk_json}");
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod file_choice_tests {
+    use sqlly_core::DatabaseType;
+    use sqlly_core::lance_remote::{LanceRemoteConfig, LanceRemoteCredentials};
+    use sqlly_core::{SecretProvider, SecretRef};
+
+    use super::*;
+
+    #[gpui::test]
+    fn a_file_goes_only_to_the_connection_it_was_chosen_for(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            if cx.try_global::<gpui_component::Theme>().is_none() {
+                gpui_component::init(cx);
+            }
+        });
+        let profile = |name: &str| {
+            ConnectionProfile::lance_remote(
+                name,
+                "s3://bucket/db",
+                DatabaseType::LanceDb,
+                LanceRemoteConfig::for_provider(LanceRemoteProvider::S3),
+            )
+            .unwrap()
+        };
+        let (form, cx) = cx.add_window_view(LanceCloudForm::new);
+        for (switches, expected) in [(false, "/certs/a.pem"), (true, "")] {
+            form.update_in(cx, |form, window, cx| {
+                form.load(&profile("a"), window, cx);
+                form.browse_file(Field::CaFile, window, cx);
+                if switches {
+                    form.load(&profile("b"), window, cx);
+                }
+            });
+            cx.run_until_parked();
+            cx.simulate_path_prompt_response(|_| Some(vec!["/certs/a.pem".into()]));
+            cx.run_until_parked();
+            form.read_with(cx, |form, cx| {
+                assert_eq!(form.ca_file_input.read(cx).value().as_ref(), expected);
+            });
+        }
+    }
+
+    /// Chooses a file for `field` in the connection manager, saves, and
+    /// returns the chosen path with the one the form shows after loading the
+    /// connection again. `profile` gets the path saved before.
+    fn choose_save_and_load(
+        field: Field,
+        profile: impl FnOnce(&std::path::Path) -> ConnectionProfile,
+        cx: &mut gpui::TestAppContext,
+    ) -> (String, String) {
+        cx.update(|cx| {
+            if cx.try_global::<gpui_component::Theme>().is_none() {
+                gpui_component::init(cx);
+            }
+        });
+        keyring::mock::install();
+        let dir = tempfile::tempdir().unwrap();
+        let (old, new) = (dir.path().join("old.pem"), dir.path().join("new.pem"));
+        std::fs::write(&old, "old").unwrap();
+        std::fs::write(&new, "new").unwrap();
+        let file = dir.path().join("connections.json");
+        let saved = profile(&old);
+        let id = saved.id.0;
+        let store = crate::connection::ConnectionStore::from_path(&file);
+        store.add(saved.clone());
+        let _store = crate::connection::TestStoreGuard::with(store);
+        let registry = crate::azure_registry::EntraAccountRegistryStore::from_path(
+            dir.path().join("accounts.json"),
+        )
+        .unwrap();
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            crate::connection_management::ConnectionManagement::new(
+                crate::service_router::ServiceRouter::new(sqlly_services::Services::new()),
+                crate::log_console::DiagnosticLog::new(
+                    crate::log_console::DiagnosticLogLevel::Error,
+                ),
+                registry,
+                window,
+                cx,
+            )
+        });
+        view.update_in(cx, |view, window, cx| {
+            view.load_profile(saved, window, cx);
+            view.lance_cloud
+                .update(cx, |form, cx| form.browse_file(field, window, cx));
+        });
+        cx.run_until_parked();
+        let answer = new.clone();
+        cx.simulate_path_prompt_response(move |_| Some(vec![answer]));
+        cx.run_until_parked();
+        view.update_in(cx, |view, _, cx| {
+            assert!(view.save_profile(cx), "{}", view.status_message);
+        });
+        cx.run_until_parked();
+
+        let again = crate::connection::ConnectionStore::from_path(&file)
+            .get(id)
+            .expect("the saved connection");
+        let shown = view.update_in(cx, |view, window, cx| {
+            view.load_profile(again, window, cx);
+            let form = view.lance_cloud.read(cx);
+            let input = match field {
+                Field::KeyFile => &form.key_file_input,
+                _ => &form.ca_file_input,
+            };
+            input.read(cx).value().to_string()
+        });
+        (new.to_string_lossy().into_owned(), shown)
+    }
+
+    #[gpui::test]
+    fn a_chosen_key_file_is_still_there_after_saving(cx: &mut gpui::TestAppContext) {
+        let (chosen, shown) = choose_save_and_load(
+            Field::KeyFile,
+            |old| {
+                let config = LanceRemoteConfig {
+                    credentials: LanceRemoteCredentials::GcsServiceAccountFile {
+                        path: old.to_path_buf(),
+                    },
+                    ..LanceRemoteConfig::for_provider(LanceRemoteProvider::Gcs)
+                };
+                ConnectionProfile::lance_remote(
+                    "a",
+                    "gs://bucket/db",
+                    DatabaseType::LanceDb,
+                    config,
+                )
+                .unwrap()
+            },
+            cx,
+        );
+        assert_eq!(shown, chosen);
+    }
+
+    #[gpui::test]
+    fn a_chosen_ca_file_is_still_there_after_saving(cx: &mut gpui::TestAppContext) {
+        let (chosen, shown) = choose_save_and_load(
+            Field::CaFile,
+            |old| {
+                let config = LanceRemoteConfig {
+                    region: Some("us-east-1".into()),
+                    credentials: LanceRemoteCredentials::ApiKey {
+                        secret_ref: SecretRef {
+                            provider: SecretProvider::Environment,
+                            key: "LANCEDB_API_KEY".into(),
+                        },
+                    },
+                    ..LanceRemoteConfig::for_provider(LanceRemoteProvider::Managed)
+                };
+                let mut profile = ConnectionProfile::lance_remote(
+                    "a",
+                    "db://prod",
+                    DatabaseType::LanceDb,
+                    config,
+                )
+                .unwrap();
+                profile.tls_ca_file = Some(old.to_path_buf());
+                profile
+            },
+            cx,
+        );
+        assert_eq!(shown, chosen);
     }
 }

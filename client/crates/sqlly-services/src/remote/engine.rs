@@ -695,6 +695,10 @@ pub(crate) fn engine_connection_json(profile: &ConnectionProfile) -> StudioResul
             ),
         ));
     }
+    // The far side cannot read this machine's secret manager: the login is
+    // read here and travels inside the encrypted session, like any password.
+    let ready = sqlly_core::external_secret::ready_blocking(profile)?;
+    let profile = ready.as_ref();
     let (auth, username, password, access_token) = match &profile.authentication {
         AuthenticationType::SqlLogin {
             username,

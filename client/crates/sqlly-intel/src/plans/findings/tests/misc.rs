@@ -421,3 +421,55 @@ fn planning_time_fires_only_when_planning_outlasts_execution() {
         K::PlanningTime,
     );
 }
+
+fn pg_page(offset: f64, estimated_only: bool) -> ExecutionPlan {
+    let mut nodes = vec![
+        node(1, "Limit", 20.0, 1.0, 2_000.0),
+        node(2, "Sort", offset + 20.0, 1.0, 1_990.0),
+    ];
+    if estimated_only {
+        for node in &mut nodes {
+            node.estimated_rows = node.actual_rows.take().unwrap_or(0.0);
+            node.actual_time_ms = None;
+        }
+    }
+    plan(PlanDialect::Postgres, nodes, &[(1, 2)])
+}
+
+#[test]
+fn large_offset_fires_only_on_rows_that_were_really_skipped() {
+    let findings = findings_for_plan(&pg_page(100_000.0, false));
+    let finding = get(&findings, K::LargeOffset);
+    assert_eq!(variant(finding), "skipped");
+    assert_eq!(finding.node_id, Some(1));
+
+    // A first page, and an estimate that cannot tell.
+    assert_none(&findings_for_plan(&pg_page(0.0, false)), K::LargeOffset);
+    assert_none(
+        &findings_for_plan(&pg_page(100_000.0, true)),
+        K::LargeOffset,
+    );
+}
+
+#[test]
+fn index_wishes_name_the_table_and_leave_out_what_exists() {
+    let mut scan = read(1, "Seq Scan", "orders", 5.0, 1.0, 4_000.0);
+    scan.schema = Some("shop".into());
+    scan.filter = Some("(customer_id = 42)".into());
+    scan.rows_removed_by_filter = Some(900_000.0);
+    let plan = timed(plan(PlanDialect::Postgres, vec![scan], &[]), 4_000.0);
+    let context = crate::plans::context::PlanContext::new();
+    let wishes = index_wishes(&plan, &context);
+    assert!(!wishes.is_empty());
+    assert_eq!(wishes[0].table, "orders");
+    assert_eq!(wishes[0].key, ["customer_id"]);
+    assert_eq!(wishes[0].exists, None);
+
+    let schema = SchemaContext::from_ddl(
+        "CREATE TABLE shop.orders (id bigint PRIMARY KEY, customer_id bigint);\n\
+         CREATE INDEX orders_customer ON shop.orders (customer_id);",
+        PlanDialect::Postgres,
+    );
+    let wishes = index_wishes(&plan, &context.with_schema(Some(&schema)));
+    assert!(wishes.iter().all(|wish| wish.exists.is_some()));
+}

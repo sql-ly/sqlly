@@ -448,6 +448,7 @@ impl AppView {
             return;
         };
         let name = profile.name.clone();
+        let profile = ConnectionStore::global().with_its_tunnel(profile);
         self.with_explorer_target_active(Some(profile), cx, move |app, cx| {
             app.new_tab(cx, kql);
             app.announce_fabric_tab(created, &name, cx);
@@ -469,6 +470,7 @@ impl AppView {
             return;
         };
         let name = profile.name.clone();
+        let profile = ConnectionStore::global().with_its_tunnel(profile);
         self.with_explorer_target_active(Some(profile), cx, move |app, cx| {
             app.new_tab(cx, sql);
             app.announce_fabric_tab(created, &name, cx);

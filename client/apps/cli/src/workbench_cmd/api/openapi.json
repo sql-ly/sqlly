@@ -1,0 +1,1719 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "SQLly local API",
+    "version": "1",
+    "summary": "SQLly's saved connections for programs on this computer.",
+    "description": "Started with `sqlly-cli api`. It listens on 127.0.0.1 only, needs the token on every request, refuses web pages and offers reads only. The rules under Settings ▸ AI ▸ MCP apply to it: which connections and tables may be used, row limits, masking, requests per minute, and production connections staying closed until you open them. Every read is written to the same activity log."
+  },
+  "servers": [
+    {
+      "url": "http://127.0.0.1:47850"
+    }
+  ],
+  "security": [
+    {
+      "token": []
+    }
+  ],
+  "paths": {
+    "/v1/health": {
+      "get": {
+        "operationId": "health",
+        "summary": "Version and limits",
+        "responses": {
+          "200": {
+            "description": "The server is running.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ok": {
+                      "const": true
+                    },
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "version": {
+                          "type": "string"
+                        },
+                        "page_limit": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "description": "Most rows one answer may hold."
+                        },
+                        "max_rows": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "description": "Most rows one query may keep."
+                        }
+                      },
+                      "required": [
+                        "version",
+                        "page_limit",
+                        "max_rows"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "ok",
+                    "data"
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Refused"
+          }
+        }
+      }
+    },
+    "/v1/openapi.json": {
+      "get": {
+        "operationId": "openapi",
+        "summary": "This document",
+        "responses": {
+          "200": {
+            "description": "The OpenAPI document, without the usual envelope.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Refused"
+          }
+        }
+      }
+    },
+    "/v1/dialects": {
+      "get": {
+        "operationId": "listDialects",
+        "summary": "SQL dialects",
+        "responses": {
+          "200": {
+            "description": "Dialects that completion, checks and formatting accept.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ok": {
+                      "const": true
+                    },
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "dialects": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "id": {
+                                "type": "string"
+                              },
+                              "name": {
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "id",
+                              "name"
+                            ]
+                          }
+                        }
+                      },
+                      "required": [
+                        "dialects"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "ok",
+                    "data"
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Refused"
+          }
+        }
+      }
+    },
+    "/v1/connections": {
+      "get": {
+        "operationId": "listConnections",
+        "summary": "Saved connections",
+        "responses": {
+          "200": {
+            "description": "Connections the MCP policy lets programs see. Never a password, token or key.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ok": {
+                      "const": true
+                    },
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "connections": {
+                          "type": "array",
+                          "items": {
+                            "$ref": "#/components/schemas/Connection"
+                          }
+                        }
+                      },
+                      "required": [
+                        "connections"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "ok",
+                    "data"
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Refused"
+          },
+          "422": {
+            "$ref": "#/components/responses/Failed"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooMany"
+          }
+        }
+      }
+    },
+    "/v1/connections/{connection}/databases": {
+      "get": {
+        "operationId": "listDatabases",
+        "summary": "Databases",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Connection"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Database names.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ok": {
+                      "const": true
+                    },
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "databases": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
+                        }
+                      },
+                      "required": [
+                        "databases"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "ok",
+                    "data"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Refused"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "422": {
+            "$ref": "#/components/responses/Failed"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooMany"
+          }
+        }
+      }
+    },
+    "/v1/connections/{connection}/schemas": {
+      "get": {
+        "operationId": "listSchemas",
+        "summary": "Schemas",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Connection"
+          },
+          {
+            "$ref": "#/components/parameters/Database"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Schema names.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ok": {
+                      "const": true
+                    },
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "schemas": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
+                        }
+                      },
+                      "required": [
+                        "schemas"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "ok",
+                    "data"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Refused"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "422": {
+            "$ref": "#/components/responses/Failed"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooMany"
+          }
+        }
+      }
+    },
+    "/v1/connections/{connection}/objects": {
+      "get": {
+        "operationId": "listObjects",
+        "summary": "Tables and views",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Connection"
+          },
+          {
+            "$ref": "#/components/parameters/Database"
+          },
+          {
+            "name": "schema",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Only this schema."
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0
+            },
+            "description": "First object to return."
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2000,
+              "default": 500
+            },
+            "description": "Most objects to return."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "One page of tables and views.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ok": {
+                      "const": true
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/ObjectPage"
+                    }
+                  },
+                  "required": [
+                    "ok",
+                    "data"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Refused"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "422": {
+            "$ref": "#/components/responses/Failed"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooMany"
+          }
+        }
+      }
+    },
+    "/v1/connections/{connection}/columns": {
+      "get": {
+        "operationId": "listColumns",
+        "summary": "Columns of a table or view",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Connection"
+          },
+          {
+            "$ref": "#/components/parameters/Database"
+          },
+          {
+            "name": "schema",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Schema of the object. Defaults to the engine's usual one."
+          },
+          {
+            "name": "object",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Table or view name, without quotes."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Columns in table order.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ok": {
+                      "const": true
+                    },
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "columns": {
+                          "type": "array",
+                          "items": {
+                            "$ref": "#/components/schemas/Column"
+                          }
+                        }
+                      },
+                      "required": [
+                        "columns"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "ok",
+                    "data"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Refused"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "422": {
+            "$ref": "#/components/responses/Failed"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooMany"
+          }
+        }
+      }
+    },
+    "/v1/connections/{connection}/query": {
+      "post": {
+        "operationId": "runQuery",
+        "summary": "Run a read-only query",
+        "description": "Runs the statement once and keeps up to `max_rows` masked rows for 15 minutes, so later pages come from the same run. Anything but a read is refused, and the database runs it read-only as well. Closing the connection cancels the query. With several result sets, the first is returned.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Connection"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/QueryRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The first page.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ok": {
+                      "const": true
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/ResultPage"
+                    }
+                  },
+                  "required": [
+                    "ok",
+                    "data"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Refused"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "415": {
+            "$ref": "#/components/responses/NotJson"
+          },
+          "422": {
+            "$ref": "#/components/responses/Failed"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooMany"
+          },
+          "504": {
+            "$ref": "#/components/responses/Timeout"
+          }
+        }
+      }
+    },
+    "/v1/connections/{connection}/explain": {
+      "post": {
+        "operationId": "explainQuery",
+        "summary": "Estimated plan",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Connection"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "sql": {
+                    "type": "string"
+                  },
+                  "database": {
+                    "type": "string"
+                  },
+                  "raw": {
+                    "type": "boolean",
+                    "default": false,
+                    "description": "Return the engine's own plan document."
+                  }
+                },
+                "required": [
+                  "sql"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The plan as text. The statement is not run.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ok": {
+                      "const": true
+                    },
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "plan": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "plan"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "ok",
+                    "data"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Refused"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "415": {
+            "$ref": "#/components/responses/NotJson"
+          },
+          "422": {
+            "$ref": "#/components/responses/Failed"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooMany"
+          },
+          "504": {
+            "$ref": "#/components/responses/Timeout"
+          }
+        }
+      }
+    },
+    "/v1/queries/{query_id}/rows": {
+      "get": {
+        "operationId": "readRows",
+        "summary": "Another page of a finished query",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/QueryId"
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0
+            },
+            "description": "First row, usually `next_offset` of the page before."
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "description": "Most rows to return, up to `page_limit`."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The page.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ok": {
+                      "const": true
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/ResultPage"
+                    }
+                  },
+                  "required": [
+                    "ok",
+                    "data"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Refused"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        }
+      }
+    },
+    "/v1/queries/{query_id}": {
+      "delete": {
+        "operationId": "endQuery",
+        "summary": "Cancel a running query or forget a finished one",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/QueryId"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "What was done.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ok": {
+                      "const": true
+                    },
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "query_id": {
+                          "type": "string",
+                          "format": "uuid"
+                        },
+                        "state": {
+                          "enum": [
+                            "cancelling",
+                            "forgotten"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "query_id",
+                        "state"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "ok",
+                    "data"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Refused"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        }
+      }
+    },
+    "/v1/complete": {
+      "post": {
+        "operationId": "complete",
+        "summary": "Completion at a position",
+        "description": "Needs `connection` or `dialect`.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "sql": {
+                    "type": "string"
+                  },
+                  "position": {
+                    "$ref": "#/components/schemas/Position"
+                  },
+                  "connection": {
+                    "type": "string",
+                    "description": "Name or id of a saved connection. Names are then checked against its schema."
+                  },
+                  "database": {
+                    "type": "string",
+                    "description": "Database to look in, when the connection does not name one."
+                  },
+                  "dialect": {
+                    "type": "string",
+                    "description": "An id or usual name from `/v1/dialects`, for SQL without a connection."
+                  },
+                  "manual": {
+                    "type": "boolean",
+                    "default": false,
+                    "description": "The user asked for suggestions, rather than typing."
+                  },
+                  "refresh_schema": {
+                    "type": "boolean",
+                    "default": false,
+                    "description": "Load the schema again instead of using the copy kept for ten minutes."
+                  }
+                },
+                "required": [
+                  "sql",
+                  "position"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Suggestions, best first.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ok": {
+                      "const": true
+                    },
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "items": {
+                          "type": "array",
+                          "items": {
+                            "$ref": "#/components/schemas/CompletionItem"
+                          }
+                        },
+                        "schema": {
+                          "$ref": "#/components/schemas/SchemaState"
+                        }
+                      },
+                      "required": [
+                        "items",
+                        "schema"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "ok",
+                    "data"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Refused"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "415": {
+            "$ref": "#/components/responses/NotJson"
+          }
+        }
+      }
+    },
+    "/v1/diagnose": {
+      "post": {
+        "operationId": "diagnose",
+        "summary": "Check SQL without running it",
+        "description": "Needs `connection` or `dialect`.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "sql": {
+                    "type": "string"
+                  },
+                  "connection": {
+                    "type": "string",
+                    "description": "Name or id of a saved connection. Names are then checked against its schema."
+                  },
+                  "database": {
+                    "type": "string",
+                    "description": "Database to look in, when the connection does not name one."
+                  },
+                  "dialect": {
+                    "type": "string",
+                    "description": "An id or usual name from `/v1/dialects`, for SQL without a connection."
+                  },
+                  "file": {
+                    "type": "string",
+                    "description": "Full path of the SQL file on this computer. The team's `.sqlly-style.yml` in its folder or a folder above then applies."
+                  },
+                  "refresh_schema": {
+                    "type": "boolean",
+                    "default": false,
+                    "description": "Load the schema again instead of using the copy kept for ten minutes."
+                  }
+                },
+                "required": [
+                  "sql"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Problems found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ok": {
+                      "const": true
+                    },
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "checked_as": {
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "description": "Grammar family used. For an engine without a grammar of its own, problems are at most warnings."
+                        },
+                        "read_only": {
+                          "type": "boolean"
+                        },
+                        "diagnostics": {
+                          "type": "array",
+                          "items": {
+                            "$ref": "#/components/schemas/Diagnostic"
+                          }
+                        },
+                        "schema": {
+                          "$ref": "#/components/schemas/SchemaState"
+                        }
+                      },
+                      "required": [
+                        "checked_as",
+                        "read_only",
+                        "diagnostics",
+                        "schema"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "ok",
+                    "data"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Refused"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "415": {
+            "$ref": "#/components/responses/NotJson"
+          }
+        }
+      }
+    },
+    "/v1/format": {
+      "post": {
+        "operationId": "format",
+        "summary": "Format SQL",
+        "description": "With a team style for `file`, its layout is used instead of `tab_size` and `insert_spaces`. A style file with a mistake in it is a bad request.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "sql": {
+                    "type": "string"
+                  },
+                  "connection": {
+                    "type": "string",
+                    "description": "Name or id of a saved connection. Names are then checked against its schema."
+                  },
+                  "dialect": {
+                    "type": "string",
+                    "description": "An id or usual name from `/v1/dialects`, for SQL without a connection."
+                  },
+                  "file": {
+                    "type": "string",
+                    "description": "Full path of the SQL file on this computer. The team's `.sqlly-style.yml` in its folder or a folder above then applies."
+                  },
+                  "tab_size": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 16
+                  },
+                  "insert_spaces": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "sql"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The formatted text.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ok": {
+                      "const": true
+                    },
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "sql": {
+                          "type": "string"
+                        },
+                        "changed": {
+                          "type": "boolean"
+                        },
+                        "note": {
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "description": "Why the text was left as it is, when the formatter could not lay it out in the team's style."
+                        }
+                      },
+                      "required": [
+                        "sql",
+                        "changed",
+                        "note"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "ok",
+                    "data"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Refused"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "415": {
+            "$ref": "#/components/responses/NotJson"
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "token": {
+        "type": "http",
+        "scheme": "bearer"
+      }
+    },
+    "parameters": {
+      "Connection": {
+        "name": "connection",
+        "in": "path",
+        "required": true,
+        "schema": {
+          "type": "string"
+        },
+        "description": "Id or name of a saved connection. The id is safer: names can repeat."
+      },
+      "Database": {
+        "name": "database",
+        "in": "query",
+        "required": false,
+        "schema": {
+          "type": "string"
+        },
+        "description": "Needed when the connection does not name one."
+      },
+      "QueryId": {
+        "name": "query_id",
+        "in": "path",
+        "required": true,
+        "schema": {
+          "type": "string",
+          "format": "uuid"
+        }
+      }
+    },
+    "responses": {
+      "BadRequest": {
+        "description": "The request is not valid: `bad_request`, `database_required`, `unknown_dialect` or `not_sql`.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "Unauthorized": {
+        "description": "`unauthorized`: the token is missing or wrong.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "Refused": {
+        "description": "`refused`: a rule forbids it. `wrong_host` or `browser_refused`: the request did not come from a local program.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "NotFound": {
+        "description": "`unknown_connection`, `unknown_query` or `no_route`.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "Conflict": {
+        "description": "`cancelled`, or `duplicate_query` for a `query_id` already in use.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "NotJson": {
+        "description": "The body is not sent as `application/json`.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "Failed": {
+        "description": "`failed`: the database or the connection reported an error.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "TooMany": {
+        "description": "`rate_limited` or `busy`.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        },
+        "headers": {
+          "Retry-After": {
+            "schema": {
+              "type": "integer"
+            },
+            "description": "Seconds to wait. Sent with `rate_limited`."
+          }
+        }
+      },
+      "Timeout": {
+        "description": "`timeout`: the query was stopped.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      }
+    },
+    "schemas": {
+      "Error": {
+        "type": "object",
+        "properties": {
+          "ok": {
+            "const": false
+          },
+          "error": {
+            "type": "object",
+            "properties": {
+              "code": {
+                "type": "string"
+              },
+              "message": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code",
+              "message"
+            ]
+          }
+        },
+        "required": [
+          "ok",
+          "error"
+        ]
+      },
+      "Connection": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "type": "string"
+          },
+          "engine": {
+            "type": "string"
+          },
+          "server": {
+            "type": "string"
+          },
+          "database": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "environment": {
+            "type": "string"
+          },
+          "production": {
+            "type": "boolean"
+          },
+          "read_only": {
+            "type": "boolean",
+            "description": "Whether agents may not propose changes. This API never changes anything."
+          },
+          "client": {
+            "type": "string"
+          },
+          "project": {
+            "type": "string"
+          },
+          "access": {
+            "enum": [
+              "open",
+              "needs_break_glass",
+              "break_glass",
+              "app_only",
+              "through_running_app"
+            ],
+            "description": "Whether it can be read now. `app_only` asks for Touch ID; `through_running_app` needs SQLly to be open."
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "engine",
+          "server",
+          "database",
+          "environment",
+          "production",
+          "read_only",
+          "access"
+        ]
+      },
+      "ObjectPage": {
+        "type": "object",
+        "properties": {
+          "database": {
+            "type": "string"
+          },
+          "objects": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "schema": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "name": {
+                  "type": "string"
+                },
+                "kind": {
+                  "enum": [
+                    "table",
+                    "view",
+                    "materialized_view"
+                  ]
+                }
+              },
+              "required": [
+                "schema",
+                "name",
+                "kind"
+              ]
+            }
+          },
+          "offset": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "total": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "next_offset": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0
+          },
+          "notes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Kinds that could not be listed."
+          }
+        },
+        "required": [
+          "database",
+          "objects",
+          "offset",
+          "total",
+          "next_offset",
+          "notes"
+        ]
+      },
+      "Column": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "detail": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Type and nullability, such as `int, nullable`."
+          },
+          "masked": {
+            "type": "boolean",
+            "description": "Its values are hidden."
+          }
+        },
+        "required": [
+          "name",
+          "detail",
+          "masked"
+        ]
+      },
+      "QueryRequest": {
+        "type": "object",
+        "properties": {
+          "sql": {
+            "type": "string"
+          },
+          "database": {
+            "type": "string"
+          },
+          "query_id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Choose the id yourself to be able to cancel before the answer arrives."
+          },
+          "max_rows": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 10000,
+            "default": 1000,
+            "description": "Most rows to read."
+          },
+          "page_size": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Rows in the answer, up to `page_limit`."
+          },
+          "timeout_seconds": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 3600,
+            "default": 60
+          }
+        },
+        "required": [
+          "sql"
+        ],
+        "additionalProperties": false
+      },
+      "ResultPage": {
+        "type": "object",
+        "properties": {
+          "query_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "columns": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "data_type": {
+                  "type": "string"
+                },
+                "masked": {
+                  "type": "boolean",
+                  "description": "At least one value was hidden."
+                }
+              },
+              "required": [
+                "name",
+                "data_type",
+                "masked"
+              ]
+            }
+          },
+          "rows": {
+            "type": "array",
+            "items": {
+              "type": "array",
+              "items": {
+                "type": [
+                  "string",
+                  "number",
+                  "boolean",
+                  "null"
+                ]
+              }
+            },
+            "description": "Values in column order. Whole numbers beyond 2^53 are text; binary values are shown as their size."
+          },
+          "offset": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "next_offset": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "description": "Offset of the next page, or null after the last."
+          },
+          "row_count": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Rows kept from this run."
+          },
+          "truncated": {
+            "enum": [
+              "row_limit",
+              "size_limit",
+              null
+            ],
+            "description": "Why the query had more rows than were kept."
+          },
+          "shortened_values": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Long values that were cut to a preview."
+          },
+          "elapsed_ms": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "notes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "query_id",
+          "columns",
+          "rows",
+          "offset",
+          "next_offset",
+          "row_count",
+          "truncated",
+          "shortened_values",
+          "elapsed_ms",
+          "notes"
+        ]
+      },
+      "Position": {
+        "type": "object",
+        "properties": {
+          "line": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "From 0."
+          },
+          "character": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "UTF-16 code units from 0, as in the Language Server Protocol."
+          }
+        },
+        "required": [
+          "line",
+          "character"
+        ]
+      },
+      "Range": {
+        "type": "object",
+        "properties": {
+          "start": {
+            "$ref": "#/components/schemas/Position"
+          },
+          "end": {
+            "$ref": "#/components/schemas/Position"
+          }
+        },
+        "required": [
+          "start",
+          "end"
+        ]
+      },
+      "CompletionItem": {
+        "type": "object",
+        "properties": {
+          "label": {
+            "type": "string"
+          },
+          "insert_text": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "CompletionItemKind of the Language Server Protocol."
+          },
+          "detail": {
+            "type": "string"
+          },
+          "range": {
+            "$ref": "#/components/schemas/Range"
+          }
+        },
+        "required": [
+          "label",
+          "insert_text",
+          "kind",
+          "detail",
+          "range"
+        ]
+      },
+      "Diagnostic": {
+        "type": "object",
+        "properties": {
+          "severity": {
+            "enum": [
+              "error",
+              "warning",
+              "hint"
+            ]
+          },
+          "code": {
+            "type": "string"
+          },
+          "class": {
+            "type": "string",
+            "description": "`Style` for the team's rules."
+          },
+          "message": {
+            "type": "string"
+          },
+          "note": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "range": {
+            "$ref": "#/components/schemas/Range"
+          }
+        },
+        "required": [
+          "severity",
+          "code",
+          "class",
+          "message",
+          "note",
+          "range"
+        ]
+      },
+      "SchemaState": {
+        "type": "object",
+        "properties": {
+          "state": {
+            "enum": [
+              "none",
+              "loaded",
+              "failed"
+            ]
+          },
+          "objects": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "reason": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "state"
+        ],
+        "description": "Whether names were checked against a database. `failed` means only the language itself was used."
+      }
+    }
+  }
+}

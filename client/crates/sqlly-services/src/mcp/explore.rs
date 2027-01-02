@@ -55,6 +55,13 @@ pub(in crate::mcp) struct SchemaCache {
     definitions: Cached<Vec<Definition>>,
 }
 
+impl SchemaCache {
+    pub fn clear(&self) {
+        self.models.lock().unwrap().clear();
+        self.definitions.lock().unwrap().clear();
+    }
+}
+
 /// The text of one view or routine.
 pub(in crate::mcp) struct Definition {
     pub schema: String,
@@ -428,6 +435,7 @@ impl McpHost {
             session.profile.id.0,
             &session.database,
             None,
+            self.note_author(),
         )
         .unwrap_or_default()
         .into_iter()
@@ -1256,6 +1264,7 @@ impl McpHost {
                 &session.database,
                 title,
                 text,
+                self.note_author(),
             )?;
             Ok(format!("saved as {}: {}", note.id, note.title))
         })
@@ -1273,6 +1282,7 @@ impl McpHost {
                 session.profile.id.0,
                 &session.database,
                 about,
+                self.note_author(),
             )?;
             Ok(if notes.is_empty() {
                 "(nothing saved for this database)".into()
@@ -1298,7 +1308,7 @@ impl McpHost {
         self.audited("forget", Some(connection), None, None, async {
             self.check_rate_limit(RateClass::Query)?;
             let (profile, _) = self.resolve_runtime_profile(connection, None, Purpose::Open)?;
-            if memory::forget(&memory::memory_path(), profile.id.0, id)? {
+            if memory::forget(&memory::memory_path(), profile.id.0, id, self.note_author())? {
                 Ok(("forgotten".to_string(), None))
             } else {
                 Err("no note with that id on this connection".into())
@@ -1325,6 +1335,7 @@ impl McpHost {
             Some(database).filter(|database| !database.is_empty()),
             None,
         );
+        proposal.agent_key = self.agent_key();
         fill(&mut proposal)?;
         write_proposal(&proposal)?;
         Ok((proposal, None))
@@ -1460,7 +1471,10 @@ impl McpHost {
 fn speaks_sql(engine: DatabaseType) -> bool {
     !matches!(
         engine.connection_kind(),
-        ConnectionKind::Resp | ConnectionKind::KustoHttp | ConnectionKind::AnalysisServicesHttp
+        ConnectionKind::Resp
+            | ConnectionKind::KustoHttp
+            | ConnectionKind::DocStore
+            | ConnectionKind::AnalysisServicesHttp
     )
 }
 

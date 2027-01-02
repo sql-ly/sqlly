@@ -200,13 +200,13 @@ layout_tabbed :: Tabbed Layout
 mask_include_on_connection :: Mask name on this connection
 mask_manage_rules :: Masking Rules…
 open_in_spreadsheet :: Open in Spreadsheet
+pin_to_board :: Pin to board
 quick_filter_contains :: Filter: name contains hello
 quick_filter_eq :: Filter: name = hello
 quick_filter_is_not_null :: Filter: name IS NOT NULL
 quick_filter_is_null :: Filter: name IS NULL
 quick_filter_ne :: Filter: name <> hello
 reset_column_layout :: Reset Column Layout
-save_chart_to_library :: Save Chart to Library…
 save_snapshot :: Save as Snapshot…
 select_all :: Select All
 show_as_graph :: Show as Graph
@@ -258,13 +258,13 @@ layout_tabbed :: Tabbed Layout
 mask_include_on_connection :: Mask name on this connection
 mask_manage_rules :: Masking Rules…
 open_in_spreadsheet :: Open in Spreadsheet
+pin_to_board :: Pin to board
 quick_filter_contains :: Filter: name contains hello
 quick_filter_eq :: Filter: name = hello
 quick_filter_is_not_null :: Filter: name IS NOT NULL
 quick_filter_is_null :: Filter: name IS NULL
 quick_filter_ne :: Filter: name <> hello
 reset_column_layout :: Reset Column Layout
-save_chart_to_library :: Save Chart to Library…
 save_snapshot :: Save as Snapshot…
 select_all :: Select All
 show_as_graph :: Show as Graph
@@ -298,13 +298,13 @@ layout_tabbed :: Tabbed Layout
 mask_include_on_connection :: Mask id on this connection
 mask_manage_rules :: Masking Rules…
 open_in_spreadsheet :: Open in Spreadsheet
+pin_to_board :: Pin to board
 quick_filter_contains :: Filter: id contains 7
 quick_filter_eq :: Filter: id = 7
 quick_filter_is_not_null :: Filter: id IS NOT NULL
 quick_filter_is_null :: Filter: id IS NULL
 quick_filter_ne :: Filter: id <> 7
 reset_column_layout :: Reset Column Layout
-save_chart_to_library :: Save Chart to Library…
 save_snapshot :: Save as Snapshot…
 select_all :: Select All
 show_as_graph :: Show as Graph
@@ -347,13 +347,13 @@ layout_tabbed :: Tabbed Layout
 mask_include_on_connection :: Mask id on this connection
 mask_manage_rules :: Masking Rules…
 open_in_spreadsheet :: Open in Spreadsheet
+pin_to_board :: Pin to board
 quick_filter_contains :: Filter: id contains 7
 quick_filter_eq :: Filter: id = 7
 quick_filter_is_not_null :: Filter: id IS NOT NULL
 quick_filter_is_null :: Filter: id IS NULL
 quick_filter_ne :: Filter: id <> 7
 reset_column_layout :: Reset Column Layout
-save_chart_to_library :: Save Chart to Library…
 save_snapshot :: Save as Snapshot…
 select_all :: Select All
 show_as_graph :: Show as Graph
@@ -398,10 +398,10 @@ layout_tabbed :: Tabbed Layout
 mask_include_on_connection :: Mask name on this connection
 mask_manage_rules :: Masking Rules…
 open_in_spreadsheet :: Open in Spreadsheet
+pin_to_board :: Pin to board
 quick_filter_is_not_null :: Filter: name IS NOT NULL
 quick_filter_is_null :: Filter: name IS NULL
 reset_column_layout :: Reset Column Layout
-save_chart_to_library :: Save Chart to Library…
 save_snapshot :: Save as Snapshot…
 select_all :: Select All
 show_as_graph :: Show as Graph
@@ -440,13 +440,13 @@ layout_tabbed :: Tabbed Layout
 mask_include_on_connection :: Mask active on this connection
 mask_manage_rules :: Masking Rules…
 open_in_spreadsheet :: Open in Spreadsheet
+pin_to_board :: Pin to board
 quick_filter_contains :: Filter: active contains true
 quick_filter_eq :: Filter: active = true
 quick_filter_is_not_null :: Filter: active IS NOT NULL
 quick_filter_is_null :: Filter: active IS NULL
 quick_filter_ne :: Filter: active <> true
 reset_column_layout :: Reset Column Layout
-save_chart_to_library :: Save Chart to Library…
 save_snapshot :: Save as Snapshot…
 select_all :: Select All
 show_as_graph :: Show as Graph
@@ -497,13 +497,13 @@ layout_tabbed :: Tabbed Layout
 mask_include_on_connection :: Mask status on this connection
 mask_manage_rules :: Masking Rules…
 open_in_spreadsheet :: Open in Spreadsheet
+pin_to_board :: Pin to board
 quick_filter_contains :: Filter: status contains shipped
 quick_filter_eq :: Filter: status = shipped
 quick_filter_is_not_null :: Filter: status IS NOT NULL
 quick_filter_is_null :: Filter: status IS NULL
 quick_filter_ne :: Filter: status <> shipped
 reset_column_layout :: Reset Column Layout
-save_chart_to_library :: Save Chart to Library…
 save_snapshot :: Save as Snapshot…
 select_all :: Select All
 show_as_graph :: Show as Graph
@@ -556,13 +556,13 @@ layout_tabbed :: Tabbed Layout
 mask_include_on_connection :: Mask status on this connection
 mask_manage_rules :: Masking Rules…
 open_in_spreadsheet :: Open in Spreadsheet
+pin_to_board :: Pin to board
 quick_filter_contains :: Filter: status contains shipped
 quick_filter_eq :: Filter: status = shipped
 quick_filter_is_not_null :: Filter: status IS NOT NULL
 quick_filter_is_null :: Filter: status IS NULL
 quick_filter_ne :: Filter: status <> shipped
 reset_column_layout :: Reset Column Layout
-save_chart_to_library :: Save Chart to Library…
 save_snapshot :: Save as Snapshot…
 select_all :: Select All
 show_as_graph :: Show as Graph
@@ -614,13 +614,13 @@ layout_tabbed :: Tabbed Layout
 mask_include_on_connection :: Mask doc on this connection
 mask_manage_rules :: Masking Rules…
 open_in_spreadsheet :: Open in Spreadsheet
+pin_to_board :: Pin to board
 quick_filter_contains :: Filter: doc contains {"a": 1}
 quick_filter_eq :: Filter: doc = {"a": 1}
 quick_filter_is_not_null :: Filter: doc IS NOT NULL
 quick_filter_is_null :: Filter: doc IS NULL
 quick_filter_ne :: Filter: doc <> {"a": 1}
 reset_column_layout :: Reset Column Layout
-save_chart_to_library :: Save Chart to Library…
 save_snapshot :: Save as Snapshot…
 select_all :: Select All
 show_as_graph :: Show as Graph
@@ -673,10 +673,10 @@ layout_tabbed :: Tabbed Layout
 mask_include_on_connection :: Mask notes on this connection
 mask_manage_rules :: Masking Rules…
 open_in_spreadsheet :: Open in Spreadsheet
+pin_to_board :: Pin to board
 quick_filter_is_not_null :: Filter: notes IS NOT NULL
 quick_filter_is_null :: Filter: notes IS NULL
 reset_column_layout :: Reset Column Layout
-save_chart_to_library :: Save Chart to Library…
 save_snapshot :: Save as Snapshot…
 select_all :: Select All
 show_as_graph :: Show as Graph
@@ -718,10 +718,10 @@ layout_tabbed :: Tabbed Layout
 mask_include_on_connection :: Mask hash on this connection
 mask_manage_rules :: Masking Rules…
 open_in_spreadsheet :: Open in Spreadsheet
+pin_to_board :: Pin to board
 quick_filter_is_not_null :: Filter: hash IS NOT NULL
 quick_filter_is_null :: Filter: hash IS NULL
 reset_column_layout :: Reset Column Layout
-save_chart_to_library :: Save Chart to Library…
 save_snapshot :: Save as Snapshot…
 select_all :: Select All
 show_as_graph :: Show as Graph
@@ -769,13 +769,13 @@ layout_tabbed :: Tabbed Layout
 mask_include_on_connection :: Mask wallet on this connection
 mask_manage_rules :: Masking Rules…
 open_in_spreadsheet :: Open in Spreadsheet
+pin_to_board :: Pin to board
 quick_filter_contains :: Filter: wallet contains 0x52908400098527886E0F7030069857D2E4169EE7
 quick_filter_eq :: Filter: wallet = 0x52908400098527886E0F7030069857D2E4169EE7
 quick_filter_is_not_null :: Filter: wallet IS NOT NULL
 quick_filter_is_null :: Filter: wallet IS NULL
 quick_filter_ne :: Filter: wallet <> 0x52908400098527886E0F7030069857D2E4169EE7
 reset_column_layout :: Reset Column Layout
-save_chart_to_library :: Save Chart to Library…
 save_snapshot :: Save as Snapshot…
 select_all :: Select All
 show_as_graph :: Show as Graph
@@ -826,13 +826,13 @@ mask_remask :: Re-mask this result
 mask_reveal_cell :: Reveal cell
 mask_reveal_column :: Reveal column for this result
 open_in_spreadsheet :: Open in Spreadsheet
+pin_to_board :: Pin to board
 quick_filter_contains :: Filter: name contains ••••abcd
 quick_filter_eq :: Filter: name = ••••abcd
 quick_filter_is_not_null :: Filter: name IS NOT NULL
 quick_filter_is_null :: Filter: name IS NULL
 quick_filter_ne :: Filter: name <> ••••abcd
 reset_column_layout :: Reset Column Layout
-save_chart_to_library :: Save Chart to Library…
 save_snapshot :: Save as Snapshot…
 select_all :: Select All
 show_as_graph :: Show as Graph
@@ -878,13 +878,13 @@ layout_tabbed :: Tabbed Layout
 mask_include_on_connection :: Mask id on this connection
 mask_manage_rules :: Masking Rules…
 open_in_spreadsheet :: Open in Spreadsheet
+pin_to_board :: Pin to board
 quick_filter_contains :: Filter: id contains 7
 quick_filter_eq :: Filter: id = 7
 quick_filter_is_not_null :: Filter: id IS NOT NULL
 quick_filter_is_null :: Filter: id IS NULL
 quick_filter_ne :: Filter: id <> 7
 reset_column_layout :: Reset Column Layout
-save_chart_to_library :: Save Chart to Library…
 save_snapshot :: Save as Snapshot…
 select_all :: Select All
 show_as_graph :: Show as Graph
@@ -939,13 +939,13 @@ layout_tabbed :: Tabbed Layout
 mask_include_on_connection :: Mask after on this connection
 mask_manage_rules :: Masking Rules…
 open_in_spreadsheet :: Open in Spreadsheet
+pin_to_board :: Pin to board
 quick_filter_contains :: Filter: after contains {"a":2}
 quick_filter_eq :: Filter: after = {"a":2}
 quick_filter_is_not_null :: Filter: after IS NOT NULL
 quick_filter_is_null :: Filter: after IS NULL
 quick_filter_ne :: Filter: after <> {"a":2}
 reset_column_layout :: Reset Column Layout
-save_chart_to_library :: Save Chart to Library…
 save_snapshot :: Save as Snapshot…
 select_all :: Select All
 show_as_graph :: Show as Graph
@@ -990,13 +990,13 @@ layout_tabbed :: Tabbed Layout
 mask_include_on_connection :: Mask id on this connection
 mask_manage_rules :: Masking Rules…
 open_in_spreadsheet :: Open in Spreadsheet
+pin_to_board :: Pin to board
 quick_filter_contains :: Filter: id contains 7
 quick_filter_eq :: Filter: id = 7
 quick_filter_is_not_null :: Filter: id IS NOT NULL
 quick_filter_is_null :: Filter: id IS NULL
 quick_filter_ne :: Filter: id <> 7
 reset_column_layout :: Reset Column Layout
-save_chart_to_library :: Save Chart to Library…
 save_snapshot :: Save as Snapshot…
 select_all :: Select All
 show_as_graph :: Show as Graph
@@ -1038,8 +1038,8 @@ layout_canvas :: Canvas Layout
 layout_stacked :: Stacked Layout
 layout_tabbed :: Tabbed Layout
 open_in_spreadsheet :: Open in Spreadsheet
+pin_to_board :: Pin to board
 reset_column_layout :: Reset Column Layout
-save_chart_to_library :: Save Chart to Library…
 save_snapshot :: Save as Snapshot…
 select_all :: Select All
 show_as_graph :: Show as Graph
@@ -1076,8 +1076,8 @@ layout_canvas :: Canvas Layout
 layout_stacked :: Stacked Layout
 layout_tabbed :: Tabbed Layout
 open_in_spreadsheet :: Open in Spreadsheet
+pin_to_board :: Pin to board
 reset_column_layout :: Reset Column Layout
-save_chart_to_library :: Save Chart to Library…
 save_snapshot :: Save as Snapshot…
 select_all :: Select All
 show_as_graph :: Show as Graph
@@ -1125,6 +1125,7 @@ layout_tabbed :: Tabbed Layout
 mask_include_on_connection :: Mask key on this connection
 mask_manage_rules :: Masking Rules…
 open_in_spreadsheet :: Open in Spreadsheet
+pin_to_board :: Pin to board
 quick_filter_contains :: Filter: key contains user:1
 quick_filter_eq :: Filter: key = user:1
 quick_filter_is_not_null :: Filter: key IS NOT NULL
@@ -1137,7 +1138,6 @@ redis_persist_selected_keys :: Remove Expiry from Selected Keys…
 redis_set_ttl_selected_keys :: Set TTL on Selected Keys…
 redis_view_selected_key :: View Key…
 reset_column_layout :: Reset Column Layout
-save_chart_to_library :: Save Chart to Library…
 save_snapshot :: Save as Snapshot…
 select_all :: Select All
 show_as_graph :: Show as Graph

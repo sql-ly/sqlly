@@ -1040,7 +1040,7 @@ fn sqlite_sql(query: &MetadataQuery) -> String {
             lit(table)
         ),
         MetadataQuery::Triggers { table, .. } => format!(
-            "SELECT name, NULL AS create_date, NULL AS modify_date, 0 AS is_disabled FROM sqlite_master WHERE type = 'trigger' AND tbl_name = '{}' ORDER BY name",
+            "SELECT name, NULL AS create_date, NULL AS modify_date, 0 AS is_disabled FROM sqlite_master WHERE type = 'trigger' AND tbl_name = '{}' COLLATE NOCASE ORDER BY name",
             lit(table)
         ),
         MetadataQuery::Constraints { table, .. } => format!(

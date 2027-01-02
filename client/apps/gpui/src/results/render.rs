@@ -424,6 +424,7 @@ impl Render for ResultsView {
             None
         };
         let snapshot_prompt_el = self.render_snapshot_prompt(window, cx);
+        let unmask_prompt_el = self.render_unmask_prompt(window, cx);
         let result_settings_el = self.render_result_settings(window, cx);
         let result_name_menu_el = self.render_result_name_menu(cx);
         let filter_builder_el = self.render_filter_builder(window, cx);
@@ -474,9 +475,11 @@ impl Render for ResultsView {
             .children(conditional_formatting_el)
             .children(filter_builder_el)
             .children(snapshot_prompt_el)
+            .children(unmask_prompt_el)
             .children(result_settings_el)
             .children(result_name_menu_el)
             .children(self.render_historical_banner(cx))
+            .children(self.render_hidden_whole_line())
             .children(grid_find_bar_el)
             .children(formula_bar_el)
             .children(goto_column_el)
@@ -574,7 +577,7 @@ impl Render for ResultsView {
                         .children(self.chart_suggestion_chip(cx.entity(), cx))
                         .children(self.kusto_chart_chip_or_none(cx))
                         .children(self.chart_count_chip(cx.entity(), cx))
-                        .children(self.save_chart_chip(cx.entity(), cx))
+                        .children(self.pin_chip(cx.entity(), cx))
                         .children(self.masked_toolbar_chip(cx.entity()))
                         .children(self.restriction_chip())
                         .children(self.render_graph_control(cx))
@@ -616,7 +619,7 @@ impl Render for ResultsView {
                         .children(self.chart_suggestion_chip(entity.clone(), cx))
                         .children(self.kusto_chart_chip_or_none(cx))
                         .children(self.chart_count_chip(entity.clone(), cx))
-                        .children(self.save_chart_chip(entity.clone(), cx))
+                        .children(self.pin_chip(entity.clone(), cx))
                         .children(self.masked_toolbar_chip(entity.clone()))
                         .children(self.restriction_chip())
                         .child(self.render_result_layout_control(cx))
@@ -3234,14 +3237,11 @@ impl ResultsView {
         ))
     }
 
-    /// "Save chart to library…" — shown while the active slot's Chart tab is
-    /// in front (the chart tab's own header belongs to the grid widget, so
-    /// the library action lives beside the other result-toolbar chips).
-    fn save_chart_chip(
-        &self,
-        entity: Entity<ResultsView>,
-        cx: &gpui::App,
-    ) -> Option<gpui::AnyElement> {
+    /// "Pin to board…", shown while the active slot's Chart tab is in front
+    /// (the chart tab's own header belongs to the grid widget, so the action
+    /// lives beside the other result-toolbar chips). The grid menu pins a
+    /// result in any view.
+    fn pin_chip(&self, entity: Entity<ResultsView>, cx: &gpui::App) -> Option<gpui::AnyElement> {
         let slot = self.active_tab;
         // Only while the chart itself is on screen: not above Stats or History.
         if self.active_output_tab() != OutputPanelTab::Results || !self.chart_tab_in_front(slot, cx)
@@ -3256,19 +3256,17 @@ impl ResultsView {
             .is_none_or(|chart| chart.read(cx).is_chartable());
         let enabled = chartable && self.query_sql.is_some() && self.result_sets.get(slot).is_some();
         let tooltip = if chartable {
-            "results.toolbar.save_chart_library_tooltip"
+            "workbench.boards.pin_tooltip"
         } else {
-            "results.toolbar.save_chart_library_nothing_tooltip"
+            "workbench.boards.pin_nothing_tooltip"
         };
         Some(result_toolbar_chip(
-            "results-chart-save-library",
-            SharedString::from(crate::localization::text(
-                "results.toolbar.save_chart_library",
-            )),
+            "results-pin-to-board",
+            SharedString::from(crate::localization::text("workbench.boards.pin_action")),
             crate::localization::text(tooltip),
             enabled,
             entity,
-            Self::request_save_active_chart,
+            Self::request_pin_active,
         ))
     }
 
@@ -3330,6 +3328,24 @@ impl ResultsView {
         ) {
             cx.emit(ResultsViewEvent::KqlStageRequested(stage));
         }
+    }
+
+    /// Why the grid shows no value at all.
+    fn render_hidden_whole_line(&self) -> Option<gpui::AnyElement> {
+        if self.active_output_tab() != OutputPanelTab::Results || !self.is_hidden_whole() {
+            return None;
+        }
+        let line = div()
+            .id("results-hidden-whole")
+            .px(px(Theme::scaled(12.0)))
+            .py(px(Theme::scaled(6.0)))
+            .border_b_1()
+            .border_color(Theme::border())
+            .font(Theme::ui_font())
+            .text_size(px(Theme::font_size()))
+            .text_color(Theme::text())
+            .child(crate::localization::text("results.toolbar.all_masked"));
+        Some(line.into_any_element())
     }
 
     fn masked_toolbar_chip(&self, entity: Entity<ResultsView>) -> Option<gpui::AnyElement> {

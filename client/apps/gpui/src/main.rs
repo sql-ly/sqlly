@@ -10,6 +10,9 @@ fn main() -> std::process::ExitCode {
     // (store, Azure, AI providers) is constructed.
     let _ = rustls::crypto::ring::default_provider().install_default();
 
+    // AWS and Google sign-in for the document stores.
+    sqlly_services::cloud_auth::docstore::install();
+
     // AI clients launch `SQLLY mcp`: serve MCP on stdio and never open a window.
     #[cfg(not(feature = "app-store"))]
     if std::env::args_os().nth(1).is_some_and(|arg| arg == "mcp") {

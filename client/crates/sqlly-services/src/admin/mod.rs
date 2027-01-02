@@ -22,6 +22,7 @@ pub mod oracle_dependencies;
 pub mod query_profiler;
 pub mod restore;
 pub mod schema_plan;
+pub mod schema_risk;
 pub mod security_sql;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

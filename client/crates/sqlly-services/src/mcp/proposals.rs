@@ -48,6 +48,10 @@ pub struct Proposal {
     pub title: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub command: Option<String>,
+    /// The agent key it was made with. The app asks whether that key may
+    /// still change anything before it runs the proposal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_key: Option<Uuid>,
 }
 
 /// Time-boxed approval that skips the proposal review dialog (never the
@@ -398,6 +402,10 @@ pub fn sweep_expired_in(dir: &std::path::Path, now: DateTime<Utc>) -> usize {
                     proposal_id: Some(proposal.id),
                     approval: Some(crate::mcp::audit::AuditApproval::Expired),
                     note: None,
+                    agent: proposal.agent_key.map(|key| crate::mcp::audit::AuditAgent {
+                        key,
+                        name: proposal.client.clone().unwrap_or_default(),
+                    }),
                 };
                 let _ = crate::mcp::audit::append(&record);
             }
@@ -507,6 +515,7 @@ pub fn new_proposal_with_client(
         include_related: false,
         title: None,
         command: None,
+        agent_key: None,
     }
 }
 

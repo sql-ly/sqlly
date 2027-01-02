@@ -29,8 +29,6 @@ mod client;
 mod embed;
 mod llm;
 
-pub(crate) use client::ensure_rustls_provider;
-
 pub use client::{
     BASE_URL_ENV, ChatMessage, ChatOptions, ChatRequest, ChatResponse, ChatResponseMessage,
     DEFAULT_BASE_URL, DEFAULT_PROBE_TIMEOUT_SECS, DEFAULT_TIMEOUT_SECS, OLLAMA_HOST_ENV,
@@ -78,7 +76,14 @@ mod tests {
                 };
                 // Drain whatever the client sent; we don't need to parse it.
                 let mut buf = [0u8; 4096];
-                let _ = socket.read(&mut buf).await;
+                let read = socket.read(&mut buf).await.unwrap_or(0);
+                // Asked before a model request, to learn where the model runs.
+                if buf[..read].starts_with(b"POST /api/show ") {
+                    let _ = socket
+                        .write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}")
+                        .await;
+                    continue;
+                }
 
                 let idx = served.fetch_add(1, Ordering::SeqCst);
                 let canned = responses
@@ -144,43 +149,50 @@ mod tests {
         assert_eq!(count.load(Ordering::SeqCst), 1);
     }
 
-    /// Answer one request with `body` and hand back the raw request text.
+    /// Answer the model request with `body` and hand back its raw text. The
+    /// question before it, where the model runs, gets an empty answer.
     async fn capture_one(body: &'static str) -> (String, tokio::task::JoinHandle<String>) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let handle = tokio::spawn(async move {
-            let (mut socket, _) = listener.accept().await.unwrap();
-            let mut seen = Vec::new();
-            let mut buf = [0u8; 4096];
             loop {
-                let n = socket.read(&mut buf).await.unwrap_or(0);
-                if n == 0 {
-                    break;
-                }
-                seen.extend_from_slice(&buf[..n]);
-                let text = String::from_utf8_lossy(&seen).to_string();
-                if let Some(split) = text.find("\r\n\r\n") {
-                    let length = text[..split]
-                        .lines()
-                        .find_map(|l| {
-                            l.to_ascii_lowercase()
-                                .strip_prefix("content-length:")
-                                .map(|v| v.trim().parse::<usize>().unwrap_or(0))
-                        })
-                        .unwrap_or(0);
-                    if seen.len() >= split + 4 + length {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut seen = Vec::new();
+                let mut buf = [0u8; 4096];
+                loop {
+                    let n = socket.read(&mut buf).await.unwrap_or(0);
+                    if n == 0 {
                         break;
                     }
+                    seen.extend_from_slice(&buf[..n]);
+                    let text = String::from_utf8_lossy(&seen).to_string();
+                    if let Some(split) = text.find("\r\n\r\n") {
+                        let length = text[..split]
+                            .lines()
+                            .find_map(|l| {
+                                l.to_ascii_lowercase()
+                                    .strip_prefix("content-length:")
+                                    .map(|v| v.trim().parse::<usize>().unwrap_or(0))
+                            })
+                            .unwrap_or(0);
+                        if seen.len() >= split + 4 + length {
+                            break;
+                        }
+                    }
+                }
+                let asks_where = seen.starts_with(b"POST /api/show ");
+                let body = if asks_where { "{}" } else { body };
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = socket.write_all(response.as_bytes()).await;
+                let _ = socket.flush().await;
+                if !asks_where {
+                    return String::from_utf8_lossy(&seen).to_string();
                 }
             }
-            let response = format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                body.len(),
-                body
-            );
-            let _ = socket.write_all(response.as_bytes()).await;
-            let _ = socket.flush().await;
-            String::from_utf8_lossy(&seen).to_string()
         });
         (format!("http://{addr}"), handle)
     }

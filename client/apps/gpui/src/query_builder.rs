@@ -450,6 +450,7 @@ impl QueryBuilderView {
             alias: None,
             expression: Some(expr),
         });
+        self.custom_column_text.clear();
         self.custom_column_input
             .update(cx, |s, cx| s.set_value("", window, cx));
         self.refresh_preview(cx);
@@ -461,6 +462,7 @@ impl QueryBuilderView {
             return;
         }
         self.state.where_raw.push(cond);
+        self.custom_where_text.clear();
         self.custom_where_input
             .update(cx, |s, cx| s.set_value("", window, cx));
         self.refresh_preview(cx);
@@ -3215,6 +3217,53 @@ mod tests {
             v.state.group_by.push((0, "Id".into()));
             v.refresh_preview(cx);
             assert_eq!(v.preview, Err(BuildError::EmptyGroupByWithAggregates));
+        });
+    }
+
+    /// Sets the field's text and sends the change event, as typing does.
+    fn type_into(
+        input: &gpui::Entity<InputState>,
+        text: &str,
+        window: &mut gpui::Window,
+        cx: &mut gpui::App,
+    ) {
+        input.update(cx, |input, cx| {
+            input.set_value(text.to_string(), window, cx);
+            cx.emit(InputEvent::Change);
+        });
+    }
+
+    #[gpui::test]
+    fn an_added_expression_is_not_added_again(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = open_view(cx);
+        view.update_in(cx, |view, window, cx| {
+            type_into(&view.custom_column_input, "now()", window, cx);
+        });
+        cx.run_until_parked();
+        for _ in 0..2 {
+            view.update_in(cx, |view, window, cx| view.add_custom_column(window, cx));
+            cx.run_until_parked();
+        }
+        view.read_with(cx, |view, cx| {
+            assert_eq!(view.custom_column_input.read(cx).value().as_ref(), "");
+            assert_eq!(view.state.columns.len(), 1);
+        });
+    }
+
+    #[gpui::test]
+    fn an_added_condition_is_not_added_again(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = open_view(cx);
+        view.update_in(cx, |view, window, cx| {
+            type_into(&view.custom_where_input, "1 = 1", window, cx);
+        });
+        cx.run_until_parked();
+        for _ in 0..2 {
+            view.update_in(cx, |view, window, cx| view.add_custom_where(window, cx));
+            cx.run_until_parked();
+        }
+        view.read_with(cx, |view, cx| {
+            assert_eq!(view.custom_where_input.read(cx).value().as_ref(), "");
+            assert_eq!(view.state.where_raw, ["1 = 1"]);
         });
     }
 }

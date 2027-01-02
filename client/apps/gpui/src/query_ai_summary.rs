@@ -7,6 +7,9 @@ use sqlly_ai::catalog::WrittenLanguage;
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::Duration;
+
+#[cfg(not(target_arch = "wasm32"))]
+use sqlly_ai::outbound::{Client, Feature, error_text, send_to_model};
 #[cfg(not(target_arch = "wasm32"))]
 use std::time::Instant;
 #[cfg(target_arch = "wasm32")]
@@ -584,17 +587,16 @@ pub async fn generate_summary_with_budget(
         })
         .map_err(|_| SummaryError::InvalidRequest)?;
 
-        let _ = rustls::crypto::ring::default_provider().install_default();
-        let client = reqwest::Client::builder()
-            .timeout(std::time::Duration::from_secs(30))
-            .build()
-            .map_err(|e| SummaryError::HttpFailed(e.to_string()))?;
+        let client = Client::new(Feature::AiSummary, |builder| {
+            builder.timeout(std::time::Duration::from_secs(30))
+        })
+        .map_err(|e| SummaryError::HttpFailed(e.to_string()))?;
 
-        let resp = client
+        let request = client
             .post(&url)
             .header("Content-Type", "application/json")
-            .body(body)
-            .send()
+            .body(body);
+        let resp = send_to_model(Feature::AiSummary, model, request)
             .await
             .map_err(|e| SummaryError::HttpFailed(e.to_string()))?;
 
@@ -659,17 +661,16 @@ pub async fn list_installed_models(base_url: &str) -> Result<Vec<String>, Summar
         let base = effective_base_url(base_url);
         let url = format!("{base}/api/tags");
 
-        let _ = rustls::crypto::ring::default_provider().install_default();
-        let client = reqwest::Client::builder()
-            .timeout(std::time::Duration::from_secs(5))
-            .build()
-            .map_err(|e| SummaryError::HttpFailed(e.to_string()))?;
+        let client = Client::new(Feature::AiSetup, |builder| {
+            builder.timeout(std::time::Duration::from_secs(5))
+        })
+        .map_err(|e| SummaryError::HttpFailed(e.to_string()))?;
 
         let resp = client
             .get(&url)
             .send()
             .await
-            .map_err(|e| SummaryError::HttpFailed(e.to_string()))?;
+            .map_err(|e| SummaryError::HttpFailed(error_text(&e)))?;
 
         if !resp.status().is_success() {
             return Err(SummaryError::HttpFailed(crate::localization::format(

@@ -542,27 +542,53 @@ fn paint_edge(
             window.paint_path(path, color);
         }
     }
-    // Cardinality labels sit just inside each polyline end.
-    if let (Some(label), Some(p)) = (&edge.start_cardinality, edge.polyline.first()) {
-        paint_text(
-            pctx,
-            window,
-            cx,
-            label,
-            (p.0 as f32 + ox + 4.0, p.1 as f32 + oy + 4.0),
-            palette.muted_foreground,
-        );
+    // Cardinality labels sit beside each polyline end, outside the card.
+    let ends = [
+        (
+            &edge.start_cardinality,
+            edge.polyline.first(),
+            edge.polyline.get(1),
+        ),
+        (
+            &edge.end_cardinality,
+            edge.polyline.last(),
+            edge.polyline.iter().nth_back(1),
+        ),
+    ];
+    for (label, end, next) in ends {
+        if let (Some(label), Some(end), Some(next)) = (label, end, next) {
+            let size = label.font_size as f32;
+            let width = label.content.chars().count() as f32 * size * 0.6;
+            let (x, y) = label_offset(*end, *next, width, size * 1.25);
+            paint_text(
+                pctx,
+                window,
+                cx,
+                label,
+                (end.0 as f32 + ox + x, end.1 as f32 + oy + y),
+                palette.muted_foreground,
+            );
+        }
     }
-    if let (Some(label), Some(p)) = (&edge.end_cardinality, edge.polyline.last()) {
-        paint_text(
-            pctx,
-            window,
-            cx,
-            label,
-            (p.0 as f32 + ox + 4.0, p.1 as f32 + oy + 4.0),
-            palette.muted_foreground,
-        );
-    }
+}
+
+/// Where a label of this size goes, from the line's `end` at a card: on the
+/// side the line runs to, as the card would cover it on the other.
+fn label_offset(end: (f64, f64), next: (f64, f64), width: f32, height: f32) -> (f32, f32) {
+    let (dx, dy) = (next.0 - end.0, next.1 - end.1);
+    let sideways = dx.abs() > dy.abs();
+    (
+        if sideways && dx < 0.0 {
+            -8.0 - width
+        } else {
+            8.0
+        },
+        if !sideways && dy < 0.0 {
+            -4.0 - height
+        } else {
+            4.0
+        },
+    )
 }
 
 /// High-contrast ink color (light or dark) for text drawn over an accent fill.
@@ -915,7 +941,7 @@ fn arrow_tip(polyline: &[(f64, f64)]) -> Option<((f64, f64), (f32, f32))> {
 
 /// A quad with fill + border at window coordinates.
 #[allow(clippy::too_many_arguments)]
-fn quad(
+pub(super) fn quad(
     bounds: Bounds<Pixels>,
     background: gpui::Background,
     border_color: Hsla,
@@ -952,7 +978,7 @@ fn hairline(x: f32, y: f32, w: f32, h: f32, color: Hsla) -> PaintQuad {
 }
 
 /// Moves a viewport rect into window coordinates.
-fn at(rect: sqlly_diagram_scene::Rect, ox: f32, oy: f32) -> Bounds<Pixels> {
+pub(super) fn at(rect: sqlly_diagram_scene::Rect, ox: f32, oy: f32) -> Bounds<Pixels> {
     Bounds {
         origin: point(px(rect.x as f32 + ox), px(rect.y as f32 + oy)),
         size: size(px(rect.w as f32), px(rect.h as f32)),
@@ -1047,5 +1073,26 @@ pub(super) fn paint_minimap(
     if let Some(vp) = snapshot.viewport {
         let r = at(vp, ox, oy);
         window.paint_quad(quad(r, accent.opacity(0.10).into(), accent, 1.5, 2.0));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::label_offset;
+
+    #[test]
+    fn a_label_stays_on_the_side_its_line_runs_to() {
+        // (next point, the label lies left of the end, and above it)
+        for (next, left, above) in [
+            ((0.0, -50.0), false, true),
+            ((0.0, 50.0), false, false),
+            ((-50.0, 0.0), true, false),
+            ((50.0, 0.0), false, false),
+        ] {
+            let (x, y) = label_offset((0.0, 0.0), next, 20.0, 12.0);
+            assert_eq!(x + 20.0 < 0.0, left, "{next:?}");
+            assert_eq!(x > 0.0, !left, "{next:?}");
+            assert_eq!(y + 12.0 < 0.0, above, "{next:?}");
+        }
     }
 }

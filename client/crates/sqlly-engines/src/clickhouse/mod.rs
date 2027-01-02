@@ -418,6 +418,8 @@ fn endpoint_target_for(
 /// Fails closed like the socket drivers: an encrypted profile whose
 /// certificate does not validate errors instead of downgrading.
 pub async fn open_client(profile: &ConnectionProfile) -> StudioResult<ClickHouseClient> {
+    let ready = sqlly_core::external_secret::ready(profile).await?;
+    let profile = ready.as_ref();
     let (host, port) = crate::ssh::TunnelManager::global()
         .endpoint_for(profile)
         .await?;

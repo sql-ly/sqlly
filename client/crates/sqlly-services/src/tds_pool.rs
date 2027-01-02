@@ -63,6 +63,58 @@ pub fn is_fresh(last_used: Instant, now: Instant) -> bool {
 struct WarmEntry<C> {
     client: C,
     last_used: Instant,
+    /// Login generation the client signed in with; 0 without a secret manager.
+    generation: u64,
+}
+
+/// Pool keys of profiles whose login comes from a secret manager, with the
+/// login generation when the key was last asked for. The generation is not
+/// part of the key: a pinned transaction is found by its key and must
+/// outlive a change of login.
+#[cfg(not(target_arch = "wasm32"))]
+static LEASED_KEYS: Mutex<
+    std::collections::BTreeMap<String, (sqlly_core::external_secret::ExternalSecret, u64)>,
+> = Mutex::new(std::collections::BTreeMap::new());
+
+#[cfg(not(target_arch = "wasm32"))]
+const LEASED_KEYS_MAX: usize = 4096;
+
+#[cfg(not(target_arch = "wasm32"))]
+fn note_leased_key(key: &str, profile: &ConnectionProfile) {
+    use sqlly_core::external_secret::{ExternalSecret, generation};
+    let Some(Ok(secret)) = ExternalSecret::of_profile(profile) else {
+        return;
+    };
+    let now = generation(&secret);
+    let mut keys = LEASED_KEYS.lock().expect("leased keys poisoned");
+    if keys.len() >= LEASED_KEYS_MAX {
+        // Clients pooled under a forgotten key are dropped, not reused.
+        keys.clear();
+    }
+    keys.insert(key.to_string(), (secret, now));
+}
+
+/// Generation a client checked in under `key` belongs to: the one its run
+/// started with.
+#[cfg(not(target_arch = "wasm32"))]
+fn opened_generation(key: &str) -> u64 {
+    LEASED_KEYS
+        .lock()
+        .expect("leased keys poisoned")
+        .get(key)
+        .map_or(0, |(_, generation)| *generation)
+}
+
+/// Generation a client must have to be reused under `key` now.
+#[cfg(not(target_arch = "wasm32"))]
+fn current_generation(key: &str) -> u64 {
+    LEASED_KEYS
+        .lock()
+        .expect("leased keys poisoned")
+        .get(key)
+        .map_or(0, |(secret, _)| {
+            sqlly_core::external_secret::generation(secret)
+        })
 }
 
 /// A transaction the person began with a statement of their own, outside manual
@@ -139,10 +191,12 @@ impl<C: Send + 'static> WarmPool<C> {
     /// unit-separator byte cannot appear in a lane or identity.
     pub fn pool_key(lane: Option<&str>, profile: &ConnectionProfile) -> String {
         let identity = profile.session_identity();
-        match lane {
+        let key = match lane {
             Some(lane) => format!("{lane}\u{1f}{identity}"),
             None => identity,
-        }
+        };
+        note_leased_key(&key, profile);
+        key
     }
 
     /// Key of a session kept for a tab's transaction or a script's run. The
@@ -215,7 +269,10 @@ impl<C: Send + 'static> WarmPool<C> {
         }
         let entry = self.inner.lock().expect("warm pool poisoned").remove(key);
         match entry {
-            Some(entry) if is_fresh(entry.last_used, Instant::now()) => {
+            Some(entry)
+                if is_fresh(entry.last_used, Instant::now())
+                    && entry.generation == current_generation(key) =>
+            {
                 self.checkouts_served_warm.fetch_add(1, Ordering::Relaxed);
                 Some(entry.client)
             }
@@ -235,6 +292,7 @@ impl<C: Send + 'static> WarmPool<C> {
             drop(client);
             return;
         }
+        let generation = opened_generation(&key);
         let mut map = self.inner.lock().expect("warm pool poisoned");
         let closed = self.closed.lock().expect("warm pool poisoned");
         if closed.iter().any(|prefix| key.starts_with(prefix)) {
@@ -245,6 +303,7 @@ impl<C: Send + 'static> WarmPool<C> {
             WarmEntry {
                 client,
                 last_used: Instant::now(),
+                generation,
             },
         );
     }
@@ -329,10 +388,14 @@ impl<C: Send + 'static> WarmPool<C> {
     /// can be exercised without sleeping.
     #[cfg(test)]
     pub(crate) fn checkin_at(&self, key: String, client: C, last_used: Instant) {
-        self.inner
-            .lock()
-            .expect("warm pool poisoned")
-            .insert(key, WarmEntry { client, last_used });
+        self.inner.lock().expect("warm pool poisoned").insert(
+            key,
+            WarmEntry {
+                client,
+                last_used,
+                generation: 0,
+            },
+        );
     }
 }
 

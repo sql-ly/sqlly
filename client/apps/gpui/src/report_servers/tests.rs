@@ -471,3 +471,30 @@ fn a_run_goes_on_without_the_servers_that_are_gone(cx: &mut TestAppContext) {
     assert_eq!(finished.record.as_ref(), Some(&record));
     tab.update(|v, _| assert_eq!(v.unfinished[0].targets.len(), 2));
 }
+
+#[gpui::test]
+fn a_certificate_goes_only_to_the_server_it_was_chosen_for(cx: &mut TestAppContext) {
+    let first = server("First", ConnectionEnvironment::Dev, false);
+    let second = server("Second", ConnectionEnvironment::Dev, false);
+    let tab = tab(&[&first, &second], cx);
+    for (then, expected) in [(None, Some("/certs/a.pem")), (Some(&second), None)] {
+        tab.view.update_in(tab.cx, |v, window, cx| {
+            v.edit_server(Some(first.profile.clone()), window, cx);
+            v.choose_ca_file(cx);
+            if let Some(other) = then {
+                v.edit_server(Some(other.profile.clone()), window, cx);
+            }
+        });
+        tab.cx.run_until_parked();
+        tab.cx
+            .simulate_path_prompt_response(|_| Some(vec!["/certs/a.pem".into()]));
+        tab.cx.run_until_parked();
+        tab.view.read_with(tab.cx, |v, _| {
+            let editor = v.editor.as_ref().expect("still open");
+            assert_eq!(
+                editor.profile.ca_file.as_deref(),
+                expected.map(std::path::Path::new)
+            );
+        });
+    }
+}

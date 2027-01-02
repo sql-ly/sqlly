@@ -28,6 +28,7 @@ pub mod metal_renderer {
 }
 
 mod platform;
+mod repeated_extension;
 mod window;
 mod window_appearance;
 

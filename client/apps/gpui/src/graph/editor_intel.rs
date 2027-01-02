@@ -38,7 +38,7 @@ pub struct GraphEditorContext {
 }
 
 pub fn host_for(database_type: DatabaseType) -> Host {
-    if database_type.is_command_engine() {
+    if database_type.is_command_engine() || database_type.is_document_store() {
         Host::Commands
     } else {
         Host::Sql(database_type.family())
@@ -143,6 +143,9 @@ pub fn snippet_items(
     database_type: DatabaseType,
     context: &GraphEditorContext,
 ) -> Vec<CompletionItem> {
+    if database_type.is_document_store() {
+        return Vec::new();
+    }
     let lower = prefix.to_ascii_lowercase();
     if lower.len() < 2 || !(lower.starts_with("graph") || "graph".starts_with(lower.as_str())) {
         return Vec::new();

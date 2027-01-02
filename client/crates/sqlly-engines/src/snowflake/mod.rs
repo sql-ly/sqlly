@@ -120,6 +120,8 @@ pub async fn open_client_with(
     source: Option<Arc<dyn TokenSource>>,
 ) -> StudioResult<SnowflakeClient> {
     let host = request::account_host(&profile.server)?;
+    let ready = sqlly_core::external_secret::ready(profile).await?;
+    let profile = ready.as_ref();
     build_client(profile, format!("https://{host}"), false, session, source)
 }
 

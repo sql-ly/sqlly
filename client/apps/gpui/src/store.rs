@@ -24,6 +24,8 @@
 //! Everything here is native-only; the browser build gets `Unsupported`.
 
 use serde::{Deserialize, Serialize};
+#[cfg(not(target_arch = "wasm32"))]
+use sqlly_ai::outbound::{Client, Feature, is_blocked};
 
 /// Production store base URL. Overridable with `SQLLY_STORE_URL` so dev
 /// builds can point at `http://localhost:5207`.
@@ -58,19 +60,28 @@ fn ensure_online() -> Result<(), StoreError> {
 /// Shared lazily constructed HTTP client for all store, update, feedback, and
 /// relay requests (30s default timeout; longer uploads override per request via
 /// `RequestBuilder::timeout`). Reusing one client avoids rebuilding TLS root
-/// stores and connection pools on every request.
+/// stores and connection pools on every request. `feature` is what the request
+/// is for, which decides whether offline mode stops it.
 #[cfg(not(target_arch = "wasm32"))]
-fn shared_http_client() -> Result<&'static reqwest::Client, StoreError> {
-    static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+fn shared_http_client(feature: Feature) -> Result<Client, StoreError> {
+    static CLIENT: std::sync::OnceLock<Client> = std::sync::OnceLock::new();
     if let Some(client) = CLIENT.get() {
-        return Ok(client);
+        return Ok(client.for_feature(feature));
     }
-    let _ = rustls::crypto::ring::default_provider().install_default();
-    let built = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(30))
-        .build()
-        .map_err(|_| StoreError::Network)?;
-    Ok(CLIENT.get_or_init(|| built))
+    let built = Client::new(Feature::Account, |builder| {
+        builder.timeout(std::time::Duration::from_secs(30))
+    })
+    .map_err(|_| StoreError::Network)?;
+    Ok(CLIENT.get_or_init(|| built).for_feature(feature))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn send_failed(error: reqwest::Error) -> StoreError {
+    if is_blocked(&error) {
+        StoreError::Offline
+    } else {
+        StoreError::Network
+    }
 }
 
 /// Errors the store client can surface. [`StoreError::display_message`] is the
@@ -83,6 +94,9 @@ pub enum StoreError {
     BrowserUnsupported,
     /// The HTTP request never completed (offline, DNS, TLS, timeout).
     Network,
+    /// Offline mode stopped the request.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    Offline,
     /// The server answered with a non-success status. `message` carries the
     /// server's `error` field when it sent one (e.g. bad credentials).
     Server { status: u16, message: String },
@@ -130,6 +144,9 @@ impl StoreError {
                 crate::localization::deferred_text("account.store_errors.browser_unsupported")
             }
             Self::Network => crate::localization::deferred_text("account.store_errors.network"),
+            Self::Offline => {
+                crate::localization::deferred_text("workbench.privacy.stopped_offline")
+            }
             Self::Server { status, message } if message.is_empty() => {
                 crate::localization::deferred(
                     "account.store_errors.http_status",
@@ -430,7 +447,7 @@ pub fn sha256_hex(data: &[u8]) -> String {
 #[cfg(not(target_arch = "wasm32"))]
 pub async fn create_pairing(identity: &MachineIdentity) -> Result<PairingRegistration, StoreError> {
     ensure_online()?;
-    let client = shared_http_client()?;
+    let client = shared_http_client(Feature::Account)?;
 
     let resp = client
         .post(format!("{}/api/devices/pairings", base_url()))
@@ -442,7 +459,7 @@ pub async fn create_pairing(identity: &MachineIdentity) -> Result<PairingRegistr
         })
         .send()
         .await
-        .map_err(|_| StoreError::Network)?;
+        .map_err(send_failed)?;
 
     let status = resp.status().as_u16();
     if !resp.status().is_success() {
@@ -474,7 +491,7 @@ pub async fn poll_pairing_token(pairing: &PairingRegistration) -> Result<Pairing
         secret: &'a str,
     }
 
-    let client = shared_http_client()?;
+    let client = shared_http_client(Feature::Account)?;
 
     let resp = client
         .post(format!("{}/api/devices/pairings/token", base_url()))
@@ -483,7 +500,7 @@ pub async fn poll_pairing_token(pairing: &PairingRegistration) -> Result<Pairing
         })
         .send()
         .await
-        .map_err(|_| StoreError::Network)?;
+        .map_err(send_failed)?;
 
     let status = resp.status().as_u16();
     if !resp.status().is_success() {
@@ -550,7 +567,7 @@ pub async fn submit_intellisense_feedback(
         return Err(StoreError::FeedbackUnsigned);
     };
 
-    let client = shared_http_client()?;
+    let client = shared_http_client(Feature::Feedback)?;
 
     let mut request = client
         .post(format!("{}/api/intellisense-feedback", base_url()))
@@ -565,7 +582,7 @@ pub async fn submit_intellisense_feedback(
         request = request.bearer_auth(token);
     }
 
-    let resp = request.send().await.map_err(|_| StoreError::Network)?;
+    let resp = request.send().await.map_err(send_failed)?;
 
     if !resp.status().is_success() {
         return Err(feedback_error(resp).await);
@@ -619,7 +636,7 @@ pub async fn submit_general_feedback(
         return Err(StoreError::FeedbackUnsigned);
     };
 
-    let client = shared_http_client()?;
+    let client = shared_http_client(Feature::Feedback)?;
 
     let mut request = client
         .post(format!("{}/api/feedback/general", base_url()))
@@ -632,11 +649,7 @@ pub async fn submit_general_feedback(
     if let Some(token) = bearer {
         request = request.bearer_auth(token);
     }
-    let resp = request
-        .body(body)
-        .send()
-        .await
-        .map_err(|_| StoreError::Network)?;
+    let resp = request.body(body).send().await.map_err(send_failed)?;
 
     if !resp.status().is_success() {
         return Err(feedback_error(resp).await);
@@ -694,14 +707,14 @@ pub struct Subscription {
 #[cfg(not(target_arch = "wasm32"))]
 pub async fn fetch_subscription(access_token: &str) -> Result<Option<Subscription>, StoreError> {
     ensure_online()?;
-    let client = shared_http_client()?;
+    let client = shared_http_client(Feature::Account)?;
 
     let resp = client
         .get(subscription_url(&base_url(), platform_name()))
         .bearer_auth(access_token)
         .send()
         .await
-        .map_err(|_| StoreError::Network)?;
+        .map_err(send_failed)?;
 
     // A missing subscription is a normal state, not an error.
     if resp.status() == reqwest::StatusCode::NOT_FOUND {
@@ -741,14 +754,14 @@ pub async fn record_app_store_transaction(
     signed_transaction: &str,
 ) -> Result<Subscription, StoreError> {
     ensure_online()?;
-    let client = shared_http_client()?;
+    let client = shared_http_client(Feature::Account)?;
     let resp = client
         .post(format!("{}/api/billing/apple/transactions", base_url()))
         .bearer_auth(access_token)
         .json(&serde_json::json!({ "signedTransaction": signed_transaction }))
         .send()
         .await
-        .map_err(|_| StoreError::Network)?;
+        .map_err(send_failed)?;
     let status = resp.status().as_u16();
     if !resp.status().is_success() {
         let message = server_error_message(resp).await;
@@ -949,24 +962,17 @@ pub struct CreateRelayPairRequest {
     pub connector_device_id: String,
 }
 
-/// One shared reqwest client for the relay calls, matching the 30s budget the
-/// pairing calls use.
-#[cfg(not(target_arch = "wasm32"))]
-fn relay_http_client() -> Result<&'static reqwest::Client, StoreError> {
-    shared_http_client()
-}
-
 /// Fetches the public relay endpoint directory. No account needed — the endpoint
 /// lives at the host root without the `/api` prefix.
 #[cfg(not(target_arch = "wasm32"))]
 pub async fn list_relay_endpoints() -> Result<Vec<RelayEndpoint>, StoreError> {
     ensure_online()?;
-    let client = relay_http_client()?;
+    let client = shared_http_client(Feature::RelayConnection)?;
     let resp = client
         .get(format!("{}/remote-endpoint-list", base_url()))
         .send()
         .await
-        .map_err(|_| StoreError::Network)?;
+        .map_err(send_failed)?;
 
     let status = resp.status().as_u16();
     if !resp.status().is_success() {
@@ -1077,7 +1083,7 @@ pub struct ChangelogFeedDetail {
 #[cfg(not(target_arch = "wasm32"))]
 pub async fn fetch_latest_version() -> Result<Option<LatestVersion>, StoreError> {
     ensure_online()?;
-    let client = relay_http_client()?;
+    let client = shared_http_client(Feature::Updates)?;
     let resp = client
         .get(format!(
             "{}/download/latest/version?os={}&arch={}",
@@ -1087,7 +1093,7 @@ pub async fn fetch_latest_version() -> Result<Option<LatestVersion>, StoreError>
         ))
         .send()
         .await
-        .map_err(|_| StoreError::Network)?;
+        .map_err(send_failed)?;
 
     // No published build for this platform yet: a definitive "nothing newer",
     // distinct from a transport/server failure.
@@ -1119,12 +1125,12 @@ pub async fn fetch_latest_version() -> Result<Option<LatestVersion>, StoreError>
 #[cfg(not(target_arch = "wasm32"))]
 pub async fn fetch_changelog_since(version: &str) -> Result<ChangelogSince, StoreError> {
     ensure_online()?;
-    let client = relay_http_client()?;
+    let client = shared_http_client(Feature::Updates)?;
     let resp = client
         .get(format!("{}/api/changelog/since/{}", base_url(), version))
         .send()
         .await
-        .map_err(|_| StoreError::Network)?;
+        .map_err(send_failed)?;
 
     let status = resp.status().as_u16();
     if !resp.status().is_success() {
@@ -1148,13 +1154,13 @@ pub async fn fetch_changelog_since(_version: &str) -> Result<ChangelogSince, Sto
 #[cfg(not(target_arch = "wasm32"))]
 pub async fn list_relay_devices(access_token: &str) -> Result<Vec<RelayConnector>, StoreError> {
     ensure_online()?;
-    let client = relay_http_client()?;
+    let client = shared_http_client(Feature::Account)?;
     let resp = client
         .get(format!("{}/api/relay/devices", base_url()))
         .bearer_auth(access_token)
         .send()
         .await
-        .map_err(|_| StoreError::Network)?;
+        .map_err(send_failed)?;
 
     let status = resp.status().as_u16();
     if !resp.status().is_success() {
@@ -1194,13 +1200,13 @@ pub async fn list_shared_relay_devices(
     access_token: &str,
 ) -> Result<Vec<SharedRelayConnector>, StoreError> {
     ensure_online()?;
-    let client = relay_http_client()?;
+    let client = shared_http_client(Feature::Account)?;
     let resp = client
         .get(format!("{}/api/relay/devices/shared", base_url()))
         .bearer_auth(access_token)
         .send()
         .await
-        .map_err(|_| StoreError::Network)?;
+        .map_err(send_failed)?;
 
     let status = resp.status().as_u16();
     if !resp.status().is_success() {
@@ -1221,16 +1227,17 @@ pub async fn list_shared_relay_devices(
 }
 
 /// Lists this account's route pairs (`GET /api/relay/pairs`), bearer-authenticated.
+/// Opening a relayed connection needs them, so offline mode lets this through.
 #[cfg(not(target_arch = "wasm32"))]
 pub async fn list_relay_pairs(access_token: &str) -> Result<Vec<RelayPair>, StoreError> {
     ensure_online()?;
-    let client = relay_http_client()?;
+    let client = shared_http_client(Feature::RelayConnection)?;
     let resp = client
         .get(format!("{}/api/relay/pairs", base_url()))
         .bearer_auth(access_token)
         .send()
         .await
-        .map_err(|_| StoreError::Network)?;
+        .map_err(send_failed)?;
 
     let status = resp.status().as_u16();
     if !resp.status().is_success() {
@@ -1257,7 +1264,7 @@ pub async fn create_relay_pair(
     connector_device_id: &str,
 ) -> Result<RelayPair, StoreError> {
     ensure_online()?;
-    let client = relay_http_client()?;
+    let client = shared_http_client(Feature::Account)?;
     let resp = client
         .post(format!("{}/api/relay/pairs", base_url()))
         .bearer_auth(access_token)
@@ -1267,7 +1274,7 @@ pub async fn create_relay_pair(
         })
         .send()
         .await
-        .map_err(|_| StoreError::Network)?;
+        .map_err(send_failed)?;
 
     let status = resp.status().as_u16();
     if !resp.status().is_success() {
@@ -1294,13 +1301,13 @@ pub async fn create_relay_pair(
 #[cfg(not(target_arch = "wasm32"))]
 pub async fn delete_relay_pair(access_token: &str, pair_id: &str) -> Result<(), StoreError> {
     ensure_online()?;
-    let client = relay_http_client()?;
+    let client = shared_http_client(Feature::Account)?;
     let resp = client
         .delete(format!("{}/api/relay/pairs/{}", base_url(), pair_id))
         .bearer_auth(access_token)
         .send()
         .await
-        .map_err(|_| StoreError::Network)?;
+        .map_err(send_failed)?;
 
     let status = resp.status().as_u16();
     if !resp.status().is_success() {
@@ -1327,7 +1334,7 @@ pub async fn get_relay_token(
     device_id: &str,
 ) -> Result<RelayTokenResponse, StoreError> {
     ensure_online()?;
-    let client = relay_http_client()?;
+    let client = shared_http_client(Feature::RelayConnection)?;
     let resp = client
         .post(format!("{}/api/relay/token", base_url()))
         .bearer_auth(access_token)
@@ -1336,7 +1343,7 @@ pub async fn get_relay_token(
         })
         .send()
         .await
-        .map_err(|_| StoreError::Network)?;
+        .map_err(send_failed)?;
 
     let status = resp.status().as_u16();
     if !resp.status().is_success() {
@@ -1368,7 +1375,7 @@ pub async fn register_app_noise_key(
     noise_public_key: &str,
 ) -> Result<(), StoreError> {
     ensure_online()?;
-    let client = relay_http_client()?;
+    let client = shared_http_client(Feature::RelayConnection)?;
     let resp = client
         .put(format!("{}/api/relay/devices/self/noise-key", base_url()))
         .bearer_auth(access_token)
@@ -1378,7 +1385,7 @@ pub async fn register_app_noise_key(
         })
         .send()
         .await
-        .map_err(|_| StoreError::Network)?;
+        .map_err(send_failed)?;
 
     let status = resp.status().as_u16();
     if !resp.status().is_success() {

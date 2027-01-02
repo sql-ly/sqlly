@@ -80,8 +80,8 @@ pub async fn run_rows(
     let mut events = handle.events;
     let mut out = Rows::default();
     let mut current: Option<usize> = None;
-    while let Some(event) = events.recv().await {
-        match event {
+    loop {
+        match events.recv().await.unwrap_or(QueryEvent::Cancelled) {
             QueryEvent::ResultSet { index, columns } if !columns.is_empty() => {
                 current = Some(index);
                 out = Rows {
@@ -99,7 +99,8 @@ pub async fn run_rows(
                 }
             }
             QueryEvent::Error { message } => return Err(message),
-            QueryEvent::Completed { .. } | QueryEvent::Cancelled => break,
+            QueryEvent::Completed { .. } => break,
+            QueryEvent::Cancelled => return Err(sqlly_services::query::STOPPED_EARLY.to_string()),
             _ => {}
         }
     }

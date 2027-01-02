@@ -181,6 +181,7 @@ SQLly is built with these Rust crates, and ships the icons, fonts and other asse
 | brotli-decompressor | 5.0.3 | BSD-3-Clause/MIT | https://github.com/dropbox/rust-brotli-decompressor |
 | brotli-decompressor | 6.4.0 | BSD-3-Clause/MIT | https://github.com/dropbox/rust-brotli-decompressor |
 | bs58 | 0.5.1 | MIT/Apache-2.0 | https://github.com/Nullus157/bs58-rs |
+| bson | 3.1.0 | MIT | https://github.com/mongodb/bson-rust |
 | bstr | 1.14.0 | MIT OR Apache-2.0 | https://github.com/BurntSushi/bstr |
 | btoi | 0.5.0 | MIT OR Apache-2.0 | https://github.com/niklasf/rust-btoi |
 | built | 0.8.1 | MIT | https://github.com/lukaslueg/built |
@@ -337,6 +338,8 @@ SQLly is built with these Rust crates, and ships the icons, fonts and other asse
 | der-parser | 10.0.0 | MIT OR Apache-2.0 | https://github.com/rusticata/der-parser.git |
 | der_derive | 0.7.3 | Apache-2.0 OR MIT | https://github.com/RustCrypto/formats/tree/master/der/derive |
 | deranged | 0.5.9 | MIT OR Apache-2.0 | https://github.com/jhpratt/deranged |
+| derive-syn-parse | 0.2.0 | MIT OR Apache-2.0 | https://github.com/sharnoff/derive-syn-parse |
+| derive-where | 1.7.0 | MIT OR Apache-2.0 | https://github.com/ModProg/derive-where |
 | derive_builder | 0.20.2 | MIT OR Apache-2.0 | https://github.com/colin-kiegel/rust-derive-builder |
 | derive_builder_core | 0.20.2 | MIT OR Apache-2.0 | https://github.com/colin-kiegel/rust-derive-builder |
 | derive_builder_macro | 0.20.2 | MIT OR Apache-2.0 | https://github.com/colin-kiegel/rust-derive-builder |
@@ -673,6 +676,10 @@ SQLly is built with these Rust crates, and ships the icons, fonts and other asse
 | mac | 0.1.1 | MIT/Apache-2.0 | https://github.com/reem/rust-mac.git |
 | mac-notification-sys | 0.6.15 | MIT/Apache-2.0 | https://github.com/h4llow3En/mac-notification-sys |
 | mach2 | 0.6.0 | BSD-2-Clause OR MIT OR Apache-2.0 | https://github.com/JohnTitor/mach2 |
+| macro_magic | 0.5.1 | MIT | https://github.com/sam0x17/macro_magic |
+| macro_magic_core | 0.5.1 | MIT | https://github.com/sam0x17/macro_magic |
+| macro_magic_core_macros | 0.5.1 | MIT | https://github.com/sam0x17/macro_magic |
+| macro_magic_macros | 0.5.1 | MIT | https://github.com/sam0x17/macro_magic |
 | malloc_buf | 0.0.6 | MIT | https://github.com/SSheldon/malloc_buf |
 | markdown | 1.0.0 | MIT | https://github.com/wooorm/markdown-rs |
 | markup5ever | 0.12.1 | MIT OR Apache-2.0 | https://github.com/servo/html5ever |
@@ -699,6 +706,10 @@ SQLly is built with these Rust crates, and ships the icons, fonts and other asse
 | ml-kem | 0.3.4 | Apache-2.0 OR MIT | https://github.com/RustCrypto/KEMs |
 | module-lattice | 0.2.4 | Apache-2.0 OR MIT | https://github.com/RustCrypto/KEMs |
 | moka | 0.12.16 | (MIT OR Apache-2.0) AND Apache-2.0 | https://github.com/moka-rs/moka |
+| mongocrypt | 0.4.0 | Apache-2.0 | https://github.com/mongodb/libmongocrypt-rust |
+| mongocrypt-sys | 0.1.6+1.18.2 | Apache-2.0 | https://github.com/mongodb/libmongocrypt-rust |
+| mongodb | 3.10.2 | Apache-2.0 | https://github.com/mongodb/mongo-rust-driver |
+| mongodb-internal-macros | 3.11.0 | Apache-2.0 | https://github.com/mongodb/mongo-rust-driver |
 | moxcms | 0.8.1 | BSD-3-Clause OR Apache-2.0 | https://github.com/awxkee/moxcms.git |
 | multimap | 0.10.1 | MIT OR Apache-2.0 | https://github.com/havarnov/multimap |
 | multiversion | 0.8.1 | MIT OR Apache-2.0 | https://github.com/calebzulawski/multiversion |
@@ -879,7 +890,6 @@ SQLly is built with these Rust crates, and ships the icons, fonts and other asse
 | polling | 3.11.0 | Apache-2.0 OR MIT | https://github.com/smol-rs/polling |
 | pollster | 0.2.5 | Apache-2.0/MIT | https://github.com/zesterer/pollster |
 | pollster | 0.4.0 | Apache-2.0/MIT | https://github.com/zesterer/pollster |
-| pollster | 1.0.3 | MIT OR Apache-2.0 | https://github.com/zesterer/pollster |
 | poly1305 | 0.9.1 | Apache-2.0 OR MIT | https://github.com/RustCrypto/universal-hashes |
 | polycool | 0.4.0 | MIT OR Apache-2.0 | https://github.com/linebender/kurbo |
 | polyval | 0.7.3 | Apache-2.0 OR MIT | https://github.com/RustCrypto/universal-hashes |
@@ -939,6 +949,7 @@ SQLly is built with these Rust crates, and ships the icons, fonts and other asse
 | rand_core | 0.9.5 | MIT OR Apache-2.0 | https://github.com/rust-random/rand |
 | rand_distr | 0.5.1 | MIT OR Apache-2.0 | https://github.com/rust-random/rand_distr |
 | rand_pcg | 0.10.3 | MIT OR Apache-2.0 | https://github.com/rust-random/rngs |
+| rand_pcg | 0.9.0 | MIT OR Apache-2.0 | https://github.com/rust-random/rand |
 | rand_xorshift | 0.5.0 | MIT OR Apache-2.0 | https://github.com/rust-random/rngs |
 | rand_xoshiro | 0.6.0 | MIT OR Apache-2.0 | https://github.com/rust-random/rngs |
 | rand_xoshiro | 0.7.0 | MIT OR Apache-2.0 | https://github.com/rust-random/rngs |
@@ -984,7 +995,6 @@ SQLly is built with these Rust crates, and ships the icons, fonts and other asse
 | resvg | 0.46.0 | Apache-2.0 OR MIT | https://github.com/linebender/resvg |
 | resvg | 0.50.0 | Apache-2.0 OR MIT | https://github.com/linebender/resvg |
 | rfc6979 | 0.6.0 | Apache-2.0 OR MIT | https://github.com/RustCrypto/signatures |
-| rfd | 0.18.0 | MIT | https://github.com/PolyMeilex/rfd |
 | rgb | 0.8.53 | MIT | https://github.com/kornelski/rust-rgb |
 | ring | 0.17.14 | Apache-2.0 AND ISC | https://github.com/briansmith/ring |
 | rkyv | 0.8.18 | MIT | https://github.com/rkyv/rkyv |
@@ -1016,6 +1026,7 @@ SQLly is built with these Rust crates, and ships the icons, fonts and other asse
 | rustc-hash | 1.1.0 | Apache-2.0/MIT | https://github.com/rust-lang-nursery/rustc-hash |
 | rustc-hash | 2.1.3 | Apache-2.0 OR MIT | https://github.com/rust-lang/rustc-hash |
 | rustc_version | 0.4.1 | MIT OR Apache-2.0 | https://github.com/djc/rustc-version-rs |
+| rustc_version_runtime | 0.3.0 | MIT | https://github.com/seppo0010/rustc-version-runtime-rs |
 | rusticata-macros | 4.1.0 | MIT/Apache-2.0 | https://github.com/rusticata/rusticata-macros.git |
 | rustix | 1.1.6 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | https://github.com/bytecodealliance/rustix |
 | rustls | 0.23.46 | Apache-2.0 OR ISC OR MIT | https://github.com/rustls/rustls |
@@ -1044,6 +1055,10 @@ SQLly is built with these Rust crates, and ships the icons, fonts and other asse
 | screencapturekit-sys | 0.2.8 | MIT OR Apache-2.0 | https://github.com/svtlabs/screencapturekit-rs/tree/main/screencapturekit-sys |
 | scrypt | 0.11.0 | MIT OR Apache-2.0 | https://github.com/RustCrypto/password-hashes/tree/master/scrypt |
 | scrypt | 0.12.0 | MIT OR Apache-2.0 | https://github.com/RustCrypto/password-hashes |
+| scylla | 1.10.0 | MIT OR Apache-2.0 | https://github.com/scylladb/scylla-rust-driver |
+| scylla-cql | 3.0.0 | MIT OR Apache-2.0 | https://github.com/scylladb/scylla-rust-driver |
+| scylla-cql-core | 1.10.0 | MIT OR Apache-2.0 | https://github.com/scylladb/scylla-rust-driver |
+| scylla-macros | 1.10.0 | MIT OR Apache-2.0 | https://github.com/scylladb/scylla-rust-driver |
 | seahash | 4.1.0 | MIT | https://gitlab.redox-os.org/redox-os/seahash |
 | sec1 | 0.8.1 | Apache-2.0 OR MIT | https://github.com/RustCrypto/formats |
 | secrecy | 0.10.3 | Apache-2.0 OR MIT | https://github.com/iqlusioninc/crates/tree/main/secrecy |
@@ -1160,6 +1175,7 @@ SQLly is built with these Rust crates, and ships the icons, fonts and other asse
 | system-configuration-sys | 0.6.0 | MIT OR Apache-2.0 | https://github.com/mullvad/system-configuration-rs |
 | taffy | 0.15.1 | MIT | https://github.com/DioxusLabs/taffy |
 | tagptr | 0.2.0 | MIT/Apache-2.0 | https://github.com/oliver-giersch/tagptr.git |
+| take_mut | 0.2.2 | MIT | https://github.com/Sgeo/take_mut |
 | tao-core-video-sys | 0.2.0 | MIT |  |
 | tap | 1.0.1 | MIT | https://github.com/myrrlyn/tap |
 | tar | 0.4.46 | MIT OR Apache-2.0 | https://github.com/composefs/tar-rs |
@@ -1227,6 +1243,8 @@ SQLly is built with these Rust crates, and ships the icons, fonts and other asse
 | ttf-parser | 0.25.1 | MIT OR Apache-2.0 | https://github.com/harfbuzz/ttf-parser |
 | tungstenite | 0.30.0 | MIT OR Apache-2.0 | https://github.com/snapview/tungstenite-rs |
 | twox-hash | 2.1.5 | MIT | https://github.com/shepmaster/twox-hash |
+| typed-builder | 0.22.0 | MIT OR Apache-2.0 | https://github.com/idanarye/rust-typed-builder |
+| typed-builder-macro | 0.22.0 | MIT OR Apache-2.0 | https://github.com/idanarye/rust-typed-builder |
 | typed-path | 0.13.0 | MIT OR Apache-2.0 | https://github.com/chipsenkbeil/typed-path |
 | typenum | 1.20.1 | MIT OR Apache-2.0 | https://github.com/paholg/typenum |
 | uds_windows | 1.2.1 | MIT | https://github.com/haraldh/rust_uds_windows |
@@ -1428,14 +1446,14 @@ SQLly is built with these Rust crates, and ships the icons, fonts and other asse
 | yeslogic-fontconfig-sys | 6.0.1 | MIT | https://github.com/yeslogic/fontconfig-rs |
 | yoke | 0.8.4 | Unicode-3.0 | https://github.com/unicode-org/icu4x |
 | yoke-derive | 0.8.4 | Unicode-3.0 | https://github.com/unicode-org/icu4x |
-| zbus | 5.19.2 | MIT | https://github.com/z-galaxy/zbus/ |
-| zbus | 6.10.0 | MIT | https://github.com/z-galaxy/zbus/ |
+| zbus | 5.19.3 | MIT | https://github.com/z-galaxy/zbus/ |
+| zbus | 6.12.0 | MIT | https://github.com/z-galaxy/zbus/ |
 | zbus-lockstep | 0.5.2 | MIT | https://github.com/luukvanderduim/zbus-lockstep |
 | zbus-lockstep-macros | 0.5.2 | MIT | https://github.com/luukvanderduim/zbus-lockstep |
-| zbus_macros | 5.19.2 | MIT | https://github.com/z-galaxy/zbus/ |
-| zbus_macros | 6.10.0 | MIT | https://github.com/z-galaxy/zbus/ |
+| zbus_macros | 5.19.3 | MIT | https://github.com/z-galaxy/zbus/ |
+| zbus_macros | 6.12.0 | MIT | https://github.com/z-galaxy/zbus/ |
 | zbus_names | 4.3.5 | MIT | https://github.com/z-galaxy/zbus/ |
-| zbus_utils | 6.2.1 | MIT | https://github.com/z-galaxy/zbus/ |
+| zbus_utils | 6.3.0 | MIT | https://github.com/z-galaxy/zbus/ |
 | zbus_xml | 5.2.1 | MIT | https://github.com/z-galaxy/zbus/ |
 | zcheapstr | 1.4.0 | MIT | https://github.com/z-galaxy/zcheapstr/ |
 | zed-font-kit | 0.14.1-zed | MIT OR Apache-2.0 | https://github.com/servo/font-kit |
@@ -1454,9 +1472,9 @@ SQLly is built with these Rust crates, and ships the icons, fonts and other asse
 | zip | 9.8.2 | MIT | https://github.com/zip-rs/zip2 |
 | zlib-rs | 0.6.9 | Zlib | https://github.com/trifectatechfoundation/zlib-rs |
 | zmij | 1.0.23 | MIT | https://github.com/dtolnay/zmij |
-| zocket | 0.2.2 | MIT | https://github.com/z-galaxy/zocket |
+| zocket | 0.3.0 | MIT | https://github.com/z-galaxy/zocket |
 | zopfli | 0.8.4 | Apache-2.0 | https://github.com/zopfli-rs/zopfli |
-| zruntime | 0.3.0 | MIT | https://github.com/z-galaxy/zruntime |
+| zruntime | 0.3.1 | MIT | https://github.com/z-galaxy/zruntime |
 | zstd | 0.13.6 | BSD-3-Clause | https://github.com/gyscos/zstd-rs |
 | zstd | 0.14.5 | BSD-3-Clause | https://github.com/gyscos/zstd-rs |
 | zstd-safe | 7.4.2 | BSD-3-Clause | https://github.com/gyscos/zstd-rs |
@@ -1484,6 +1502,7 @@ SQLly is built with these Rust crates, and ships the icons, fonts and other asse
 | Unicode data (CLDR 48, UCD 17, time zones from IANA 2026f) | built into DuckDB: the source in the `libduckdb-sys` crate, and the shared library for Windows | Unicode License v3 (text in `client/apps/gpui/resources/licenses/Unicode-3.0.txt`) | Unicode, Inc. | https://github.com/unicode-org/cldr |
 | Microsoft Entra ID icon | `assets/3rd-party/`, `client/apps/gpui/resources/icons/entra-id@2x.png` | Not covered by this repository's licenses | Microsoft Corporation (trademark) | https://learn.microsoft.com/azure/architecture/icons/ |
 | GitHub mark | `client/apps/browser/assets/icons/github.svg` | Not covered by this repository's licenses | GitHub, Inc. (trademark) | https://github.com/logos |
+| BullMQ and Bull Lua scripts | `client/crates/sqlly-services/src/redis_queues/lua/` | MIT (text in each folder's `LICENSE`) | BullForce Labs AB and contributors (BullMQ); Manuel Astudillo (Bull) | https://github.com/taskforcesh/bullmq, https://github.com/OptimalBits/bull |
 
 The vendored crates in `client/vendor/` keep their upstream license files: `tiberius` (MIT OR Apache-2.0, Prisma) and `gpui-pre-macos` (Apache-2.0, Zed Industries).
 

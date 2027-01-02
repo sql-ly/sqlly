@@ -219,8 +219,8 @@ impl ServicesToolHost {
         let mut cancelled = false;
         let mut saw_second_result_set = false;
 
-        while let Some(event) = events.recv().await {
-            match event {
+        loop {
+            match events.recv().await.unwrap_or(QueryEvent::Cancelled) {
                 QueryEvent::ResultSet {
                     index,
                     columns: cols,
@@ -252,7 +252,10 @@ impl ServicesToolHost {
                 QueryEvent::Error { message } => {
                     return Err(self.explain_error(sql, message));
                 }
-                QueryEvent::Completed { .. } | QueryEvent::Cancelled => break,
+                QueryEvent::Completed { .. } => break,
+                QueryEvent::Cancelled => {
+                    return Err(self.explain_error(sql, crate::query::STOPPED_EARLY.to_string()));
+                }
                 _ => {}
             }
         }

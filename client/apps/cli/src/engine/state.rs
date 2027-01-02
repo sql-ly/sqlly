@@ -187,6 +187,12 @@ impl EngineConnection {
         if let Some(database_type) = self.database_type {
             profile.database_type = database_type;
         }
+        if borrows_this_hosts_sign_in(&profile) {
+            return Err(EngineError::unsupported(
+                "this sign-in would use the AWS or Google account of the bridge's computer; \
+                 connect directly, or use an access key",
+            ));
+        }
         // Without a token of its own the request would be answered with
         // whatever this host's environment signs in as.
         let engine = profile.database_type;
@@ -206,6 +212,45 @@ impl EngineConnection {
             )));
         }
         Ok(profile)
+    }
+}
+
+/// Whether opening `profile` here signs in with the AWS profile or the Google
+/// credentials of this machine. Whoever sends a request picks the store, so
+/// they would read with an account that is not theirs.
+fn borrows_this_hosts_sign_in(profile: &ConnectionProfile) -> bool {
+    match profile.database_type {
+        sqlly_core::DatabaseType::DynamoDb => profile.authentication.is_cloud_iam(),
+        sqlly_core::DatabaseType::Firestore => {
+            sqlly_docstore::firestore::uses_own_google_sign_in(profile)
+        }
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+mod store_payload_tests {
+    use super::*;
+
+    fn opens(database_type: &str, server: &str, auth: &str) -> bool {
+        let connection: EngineConnection = serde_json::from_value(serde_json::json!({
+            "server": server, "port": 443, "database": "shop", "auth": auth,
+            "username": "AKIATESTKEY", "password": "secret", "database_type": database_type,
+        }))
+        .unwrap();
+        connection.into_profile().is_ok()
+    }
+
+    #[test]
+    fn a_request_never_borrows_the_cloud_account_of_this_machine() {
+        let aws = "dynamodb.us-east-1.amazonaws.com";
+        assert!(!opens("DynamoDb", aws, "aws-rds-iam"));
+        assert!(opens("DynamoDb", aws, "sql"));
+        for google in ["", "firestore.googleapis.com", "Firestore.GoogleAPIs.com"] {
+            assert!(!opens("Firestore", google, "sql"), "{google}");
+        }
+        assert!(opens("Firestore", "http://localhost:8080", "sql"));
+        assert!(opens("Postgres", "db.example.com", "aws-rds-iam"));
     }
 }
 
@@ -431,6 +476,8 @@ impl EnginePools {
     pub(crate) fn with_proxy(
         proxy: Option<Arc<sqlly_core::credential_proxy::ProxyCatalog>>,
     ) -> Self {
+        // The catalog of a proxy may point at secrets in a secret manager.
+        sqlly_services::vault::install();
         let tds = sqlly_services::TdsPool::new();
         tds.spawn_reaper();
         let pg = sqlly_services::PgPool::new();

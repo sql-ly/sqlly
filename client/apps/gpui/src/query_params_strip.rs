@@ -504,6 +504,7 @@ impl crate::app::AppView {
                                 .on_click(move |_, window, cx| {
                                     chip_input.update(cx, |state, cx| {
                                         state.set_value(full_value.clone(), window, cx);
+                                        cx.emit(InputEvent::Change);
                                     });
                                 }),
                         );
@@ -526,8 +527,10 @@ impl crate::app::AppView {
                             ))
                             .on_click(move |_, window, cx| {
                                 let value = uuid::Uuid::new_v4().to_string();
-                                gen_input
-                                    .update(cx, |state, cx| state.set_value(value, window, cx));
+                                gen_input.update(cx, |state, cx| {
+                                    state.set_value(value, window, cx);
+                                    cx.emit(InputEvent::Change);
+                                });
                             }),
                     );
                 }
@@ -789,5 +792,96 @@ mod tests {
         let snapshot = cx.update(|_window, cx| state.snapshot(cx));
         assert_eq!(snapshot[0].1, "typed-just-now");
         assert_eq!(snapshot[1].1, "7", "an input-less row keeps its value");
+    }
+
+    use crate::app::AppView;
+
+    /// Shows only the parameter strip of the app's active tab.
+    struct StripHost(Entity<AppView>);
+
+    impl gpui::Render for StripHost {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let strip = self.0.update(cx, |app, cx| {
+                let tab = app.active_tab;
+                app.render_query_params_strip(tab, window, cx)
+            });
+            div().w_full().children(strip)
+        }
+    }
+
+    /// Clicks the first button behind the value field of `sql`'s only
+    /// parameter. Returns the text then in the field and the values a run
+    /// would use.
+    fn click_button_behind_the_field(
+        sql: &str,
+        remembered: Option<(&str, &str)>,
+        cx: &mut gpui::TestAppContext,
+    ) -> (String, Vec<(String, String)>) {
+        crate::ensure_test_tokio_runtime();
+        cx.dispatcher.allow_parking();
+        cx.update(|cx| {
+            if cx.try_global::<gpui_component::Theme>().is_none() {
+                gpui_component::init(cx);
+            }
+            // Keeps the launch update check off the network.
+            crate::update_status::handle(cx).update(cx, |status, _| {
+                status.state = crate::update_status::UpdateCheckState::Checking;
+            });
+        });
+        let (host, cx) = cx.add_window_view(|window, cx| {
+            let services = sqlly_services::Services::new();
+            StripHost(cx.new(|cx| AppView::new(services, window, cx)))
+        });
+        let app = host.read_with(cx, |host, _| host.0.clone());
+        host.update(cx, |_, cx| {
+            app.update(cx, |app, cx| {
+                if let Some((name, value)) = remembered {
+                    app.param_history.remember(name, value);
+                }
+                let editor = app.tabs[app.active_tab].editor.clone();
+                editor.update(cx, |editor, cx| editor.set_text(sql.to_string(), cx));
+            });
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let input = app.read_with(cx, |app, _| {
+            let rows = &app.tabs[app.active_tab].query_params.rows;
+            assert_eq!(rows.len(), 1);
+            rows[0].input.clone().expect("the value field")
+        });
+        let field = input.read_with(cx, |input, _| input.input_bounds());
+        let text = |cx: &mut gpui::VisualTestContext| {
+            input.read_with(cx, |input, _| input.value().to_string())
+        };
+        let mut x = field.right();
+        while text(cx).is_empty() && x < field.right() + px(400.0) {
+            x += px(4.0);
+            cx.simulate_click(gpui::point(x, field.center().y), gpui::Modifiers::default());
+            cx.run_until_parked();
+        }
+        let values = app.read_with(cx, |app, _| app.tabs[app.active_tab].query_params.values());
+        (text(cx), values)
+    }
+
+    #[gpui::test]
+    fn a_clicked_suggestion_is_the_value_a_run_uses(cx: &mut gpui::TestAppContext) {
+        let (shown, values) = click_button_behind_the_field(
+            "-- sqlly param: @strip_city text\nSELECT @strip_city",
+            Some(("@strip_city", "Oslo")),
+            cx,
+        );
+        assert_eq!(shown, "Oslo", "the suggestion was clicked");
+        assert_eq!(values, [("@strip_city".to_string(), "Oslo".to_string())]);
+    }
+
+    #[gpui::test]
+    fn a_generated_uuid_is_the_value_a_run_uses(cx: &mut gpui::TestAppContext) {
+        let (shown, values) = click_button_behind_the_field(
+            "-- sqlly param: @strip_id uuid\nSELECT @strip_id",
+            None,
+            cx,
+        );
+        assert!(!shown.is_empty(), "the button was clicked");
+        assert_eq!(values, [("@strip_id".to_string(), shown)]);
     }
 }

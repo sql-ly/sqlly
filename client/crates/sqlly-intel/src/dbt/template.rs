@@ -258,9 +258,17 @@ fn lex(src: &str) -> Result<Vec<Tok>, String> {
     Ok(out)
 }
 
+/// How deep an expression may nest, and how many parts it may chain with
+/// `or`, `and`, `.` and calls. Each becomes a level of the tree, which is
+/// read and dropped by recursion: too many would overflow the stack.
+const MAX_DEPTH: usize = 100;
+const MAX_LINKS: usize = 1_000;
+
 struct Parser {
     toks: Vec<Tok>,
     pos: usize,
+    depth: usize,
+    links: usize,
 }
 
 impl Parser {
@@ -285,9 +293,18 @@ impl Parser {
         }
     }
 
+    fn link(&mut self) -> Result<(), String> {
+        self.links += 1;
+        if self.links > MAX_LINKS {
+            return Err("expression too long".into());
+        }
+        Ok(())
+    }
+
     fn parse_or(&mut self) -> Result<Expr, String> {
         let mut left = self.parse_and()?;
         while self.peek_ident("or") {
+            self.link()?;
             self.pos += 1;
             let right = self.parse_and()?;
             left = Expr::Or(Box::new(left), Box::new(right));
@@ -298,6 +315,7 @@ impl Parser {
     fn parse_and(&mut self) -> Result<Expr, String> {
         let mut left = self.parse_not()?;
         while self.peek_ident("and") {
+            self.link()?;
             self.pos += 1;
             let right = self.parse_not()?;
             left = Expr::And(Box::new(left), Box::new(right));
@@ -306,11 +324,19 @@ impl Parser {
     }
 
     fn parse_not(&mut self) -> Result<Expr, String> {
-        if self.peek_ident("not") {
-            self.pos += 1;
-            return Ok(Expr::Not(Box::new(self.parse_not()?)));
+        // Every nested expression comes through here.
+        if self.depth == MAX_DEPTH {
+            return Err("expression nested too deeply".into());
         }
-        self.parse_compare()
+        self.depth += 1;
+        let expr = if self.peek_ident("not") {
+            self.pos += 1;
+            Expr::Not(Box::new(self.parse_not()?))
+        } else {
+            self.parse_compare()?
+        };
+        self.depth -= 1;
+        Ok(expr)
     }
 
     fn parse_compare(&mut self) -> Result<Expr, String> {
@@ -348,6 +374,7 @@ impl Parser {
         let mut expr = self.parse_primary()?;
         loop {
             if self.peek_punct(".") {
+                self.link()?;
                 self.pos += 1;
                 match self.peek().cloned() {
                     Some(Tok::Ident(name)) => {
@@ -357,6 +384,7 @@ impl Parser {
                     _ => return Err("expected attribute name".into()),
                 }
             } else if self.peek_punct("(") {
+                self.link()?;
                 self.pos += 1;
                 let mut args = Vec::new();
                 let mut kwargs = Vec::new();
@@ -447,7 +475,12 @@ pub fn parse_expr(src: &str) -> Result<Expr, String> {
     if toks.is_empty() {
         return Err("empty expression".into());
     }
-    let mut parser = Parser { toks, pos: 0 };
+    let mut parser = Parser {
+        toks,
+        pos: 0,
+        depth: 0,
+        links: 0,
+    };
     let expr = parser.parse_or()?;
     if parser.pos != parser.toks.len() {
         return Err("unsupported expression".into());
@@ -540,6 +573,23 @@ mod tests {
         assert!(parse_expr("x | upper").is_err());
         assert!(parse_expr("1 + 2").is_err());
         assert!(parse_expr("").is_err());
+    }
+
+    #[test]
+    fn deep_nesting_is_an_error_not_a_stack_overflow() {
+        let many = 100_000;
+        for src in [
+            "(".repeat(many),
+            "[".repeat(many),
+            "not ".repeat(many),
+            format!("a{}", " or a".repeat(many)),
+            format!("a{}", ".a".repeat(many)),
+            format!("a{}", "()".repeat(many)),
+        ] {
+            assert!(parse_expr(&src).is_err(), "{}", &src[..8]);
+        }
+        let fine = format!("{}a{}", "(".repeat(50), ")".repeat(50));
+        assert_eq!(parse_expr(&fine), Ok(Expr::Name("a".into())));
     }
 
     #[test]

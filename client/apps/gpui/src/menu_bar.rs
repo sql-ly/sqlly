@@ -5,18 +5,18 @@ use gpui::{Menu, MenuItem, OsAction, SystemMenuType};
 
 use crate::app::{
     About, AddFirewallRule, AppStoreEdition, AskSchema, AzureSqlConnection, BringAllToFront,
-    CancelActiveQuery, ChartDashboardTool, CheckForUpdates, CloseSplit, CloseTab, Connect, Copy,
-    Cut, Disconnect, EstimatedPlanViewer, ExecuteActiveQuery, ExecuteActiveQueryKeepResults,
-    ExecutionPlanViewer, ExportConnections, ExportCredentials, ExportForAzureDataStudio,
-    ExportForDataGrip, ExportForDbGate, ExportForDbeaver, ExportForPgAdmin, ExportForPgService,
-    FabricStudio, FormatActiveQuery, FormatDirectivesReference, GenerateSql, ImportConnections,
+    CancelActiveQuery, CheckForUpdates, CloseSplit, CloseTab, Connect, Copy, Cut, Disconnect,
+    EstimatedPlanViewer, ExecuteActiveQuery, ExecuteActiveQueryKeepResults, ExecutionPlanViewer,
+    ExportConnections, ExportCredentials, ExportForAzureDataStudio, ExportForDataGrip,
+    ExportForDbGate, ExportForDbeaver, ExportForPgAdmin, ExportForPgService, FabricStudio,
+    FormatActiveQuery, FormatDirectivesReference, GenerateSql, ImportConnections,
     ImportConnectionsFromTools, ImportFromClipboard, ManageWorkspaces, MinifyActiveQuery,
     MinimizeWindow, MoveFromAzureDataStudio, NewQueryTab, NewWindow, NextEditorTab,
-    ObjectBrowserTool, OpenFolder, OpenKeybindings, OpenObjectProperties, OpenPreferences,
-    OpenProjectFile, OpenSourceLicenses, OpenSql, OpenSqlFile, OpenSqllyExport, OpenWorkspace,
-    Paste, PreviousEditorTab, PrivacyPolicy, QuickOpen, Quit, Redo, RefreshObjectExplorer,
-    ReopenClosedTab, ResultSnapshots, RunOnTargets, RunSqlFile, SaveResultsCsv, SaveSql,
-    SaveToLibrary, SaveWorkspaceAs, SavedCharts, SearchSchema, SelectAll, SendFeedback,
+    ObjectBrowserTool, OpenBoards, OpenFolder, OpenKeybindings, OpenObjectProperties,
+    OpenPreferences, OpenProjectFile, OpenSourceLicenses, OpenSql, OpenSqlFile, OpenSqllyExport,
+    OpenWorkspace, Paste, PreviousEditorTab, PrivacyPolicy, QuickOpen, Quit, Redo,
+    RefreshObjectExplorer, ReopenClosedTab, ResultSnapshots, RunOnTargets, RunSqlFile,
+    SaveResultsCsv, SaveSql, SaveToLibrary, SaveWorkspaceAs, SearchSchema, SelectAll, SendFeedback,
     ShowConnectionManagement, ShowEntityManagement, ShowSqlLibrary, SplitHorizontal,
     SplitSameBufferHorizontal, SplitSameBufferVertical, SplitVertical, SqlToKqlTranslator,
     SqllyHelp, TemplateExplorer, ThemeDark, ThemeHighContrast, ThemeLight, ThemeSystem,
@@ -29,7 +29,7 @@ use crate::app::{
     OpenNotebook, RunAllNotebookCells, RunNotebookCell, SaveNotebook, StopNotebookRun,
 };
 #[cfg(not(target_arch = "wasm32"))]
-use crate::app::{KustoStudio, ReportServers};
+use crate::app::{KustoStudio, OpenWorkbenchPage, ReportServers};
 use crate::editor::{
     AddCursorAbove, AddCursorBelow, AddCursorForNextOccurrence, AddLineComment,
     ConvertDelimitedList, End, Find, FindNext, FindPrev, FormatDocument, Home,
@@ -360,46 +360,62 @@ fn tools_menu(connected: bool) -> Menu {
     } else {
         action!("menu.tools.connect", Connect)
     };
-    menu(
-        "menu.tools.title",
-        vec![
-            action!("menu.tools.refresh_explorer", RefreshObjectExplorer),
-            action!("menu.tools.go_to_object", QuickOpen),
-            MenuItem::separator(),
-            connection_item,
-            action!("menu.tools.connection_management", ShowConnectionManagement),
-            action!("menu.tools.azure_connection", AzureSqlConnection),
-            action!("menu.tools.add_firewall_ip", AddFirewallRule),
-            MenuItem::separator(),
-            action!("menu.tools.manage_entities", ShowEntityManagement),
-            MenuItem::separator(),
-            action!("menu.tools.template_explorer", TemplateExplorer),
-            action!("menu.tools.object_properties", OpenObjectProperties),
-            action!("menu.tools.import_clipboard", ImportFromClipboard),
-            action!("menu.tools.object_browser", ObjectBrowserTool),
-            #[cfg(not(target_arch = "wasm32"))]
-            action!("menu.tools.data_change", crate::app::DataChange),
-            action!("menu.tools.result_snapshots", ResultSnapshots),
-            action!("menu.tools.saved_charts", SavedCharts),
-            action!("menu.tools.chart_dashboard", ChartDashboardTool),
-            action!("menu.tools.fabric_studio", FabricStudio),
-            #[cfg(not(target_arch = "wasm32"))]
-            action!("menu.tools.report_servers", ReportServers),
-            #[cfg(not(target_arch = "wasm32"))]
-            action!("menu.tools.kusto_studio", KustoStudio),
-            action!("menu.tools.sql_to_kql", SqlToKqlTranslator),
-            MenuItem::separator(),
-            action!(
-                if cfg!(target_os = "macos") {
-                    "menu.tools.preferences"
-                } else {
-                    "menu.tools.options"
-                },
-                OpenPreferences
-            ),
-            action!("menu.tools.keyboard_shortcuts", OpenKeybindings),
-        ],
-    )
+    let mut items = vec![
+        action!("menu.tools.refresh_explorer", RefreshObjectExplorer),
+        action!("menu.tools.go_to_object", QuickOpen),
+        MenuItem::separator(),
+        connection_item,
+        action!("menu.tools.connection_management", ShowConnectionManagement),
+        action!("menu.tools.azure_connection", AzureSqlConnection),
+        action!("menu.tools.add_firewall_ip", AddFirewallRule),
+        MenuItem::separator(),
+        action!("menu.tools.manage_entities", ShowEntityManagement),
+        MenuItem::separator(),
+        action!("menu.tools.template_explorer", TemplateExplorer),
+        action!("menu.tools.object_properties", OpenObjectProperties),
+        action!("menu.tools.import_clipboard", ImportFromClipboard),
+        action!("menu.tools.object_browser", ObjectBrowserTool),
+        #[cfg(not(target_arch = "wasm32"))]
+        action!("menu.tools.data_change", crate::app::DataChange),
+        action!("menu.tools.result_snapshots", ResultSnapshots),
+        action!("menu.tools.boards", OpenBoards),
+        action!("menu.tools.fabric_studio", FabricStudio),
+        #[cfg(not(target_arch = "wasm32"))]
+        action!("menu.tools.report_servers", ReportServers),
+        #[cfg(not(target_arch = "wasm32"))]
+        action!("menu.tools.kusto_studio", KustoStudio),
+        action!("menu.tools.sql_to_kql", SqlToKqlTranslator),
+    ];
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        items.push(MenuItem::separator());
+        items.extend(workbench_menus());
+    }
+    items.extend([
+        MenuItem::separator(),
+        action!(
+            if cfg!(target_os = "macos") {
+                "menu.tools.preferences"
+            } else {
+                "menu.tools.options"
+            },
+            OpenPreferences
+        ),
+        action!("menu.tools.keyboard_shortcuts", OpenKeybindings),
+    ]);
+    menu("menu.tools.title", items)
+}
+
+/// Tools ▸ one submenu per group of workbench pages.
+#[cfg(not(target_arch = "wasm32"))]
+fn workbench_menus() -> impl Iterator<Item = MenuItem> {
+    crate::workbench::menu_groups().map(|(name, surfaces)| {
+        let pages = surfaces
+            .into_iter()
+            .map(|surface| MenuItem::action(surface.title(), OpenWorkbenchPage { surface }))
+            .collect();
+        MenuItem::submenu(menu(name, pages))
+    })
 }
 
 #[derive(PartialEq)]

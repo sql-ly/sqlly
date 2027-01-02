@@ -552,6 +552,7 @@ Copy Qualified Name :: CopyQualifiedName :: true
 New Group… :: NewPinGroup :: true
 Pin / Unpin :: ToggleFavorite :: true
 Properties… :: Properties :: true
+Rename Everywhere… :: RenameEverywhere :: true
 Ungrouped :: PinToGroup { group: None } :: true
 ### SqlServer / column / offline
 Copy Name :: CopyName :: true
@@ -559,6 +560,7 @@ Copy Qualified Name :: CopyQualifiedName :: true
 New Group… :: NewPinGroup :: true
 Pin / Unpin :: ToggleFavorite :: true
 Properties… :: Properties :: true
+Rename Everywhere… :: RenameEverywhere :: true
 Ungrouped :: PinToGroup { group: None } :: true
 ### SqlServer / parameter / online
 Copy Name :: CopyName :: true
@@ -1484,6 +1486,7 @@ Copy Qualified Name :: CopyQualifiedName :: true
 New Group… :: NewPinGroup :: true
 Pin / Unpin :: ToggleFavorite :: true
 Properties… :: Properties :: true
+Rename Everywhere… :: RenameEverywhere :: true
 Ungrouped :: PinToGroup { group: None } :: true
 ### Postgres / column / offline
 Copy Name :: CopyName :: true
@@ -1491,6 +1494,7 @@ Copy Qualified Name :: CopyQualifiedName :: true
 New Group… :: NewPinGroup :: true
 Pin / Unpin :: ToggleFavorite :: true
 Properties… :: Properties :: true
+Rename Everywhere… :: RenameEverywhere :: true
 Ungrouped :: PinToGroup { group: None } :: true
 ### Postgres / parameter / online
 Copy Name :: CopyName :: true
@@ -2398,6 +2402,7 @@ Copy Qualified Name :: CopyQualifiedName :: true
 New Group… :: NewPinGroup :: true
 Pin / Unpin :: ToggleFavorite :: true
 Properties… :: Properties :: true
+Rename Everywhere… :: RenameEverywhere :: true
 Ungrouped :: PinToGroup { group: None } :: true
 ### MySql / column / offline
 Copy Name :: CopyName :: true
@@ -2405,6 +2410,7 @@ Copy Qualified Name :: CopyQualifiedName :: true
 New Group… :: NewPinGroup :: true
 Pin / Unpin :: ToggleFavorite :: true
 Properties… :: Properties :: true
+Rename Everywhere… :: RenameEverywhere :: true
 Ungrouped :: PinToGroup { group: None } :: true
 ### MySql / parameter / online
 Copy Name :: CopyName :: true
@@ -3296,6 +3302,7 @@ Copy Qualified Name :: CopyQualifiedName :: true
 New Group… :: NewPinGroup :: true
 Pin / Unpin :: ToggleFavorite :: true
 Properties… :: Properties :: true
+Rename Everywhere… :: RenameEverywhere :: true
 Ungrouped :: PinToGroup { group: None } :: true
 ### Sqlite / column / offline
 Copy Name :: CopyName :: true
@@ -3303,6 +3310,7 @@ Copy Qualified Name :: CopyQualifiedName :: true
 New Group… :: NewPinGroup :: true
 Pin / Unpin :: ToggleFavorite :: true
 Properties… :: Properties :: true
+Rename Everywhere… :: RenameEverywhere :: true
 Ungrouped :: PinToGroup { group: None } :: true
 ### Sqlite / parameter / online
 Copy Name :: CopyName :: true
@@ -4192,6 +4200,7 @@ Copy Qualified Name :: CopyQualifiedName :: true
 New Group… :: NewPinGroup :: true
 Pin / Unpin :: ToggleFavorite :: true
 Properties… :: Properties :: true
+Rename Everywhere… :: RenameEverywhere :: true
 Ungrouped :: PinToGroup { group: None } :: true
 ### Oracle / column / offline
 Copy Name :: CopyName :: true
@@ -4199,6 +4208,7 @@ Copy Qualified Name :: CopyQualifiedName :: true
 New Group… :: NewPinGroup :: true
 Pin / Unpin :: ToggleFavorite :: true
 Properties… :: Properties :: true
+Rename Everywhere… :: RenameEverywhere :: true
 Ungrouped :: PinToGroup { group: None } :: true
 ### Oracle / parameter / online
 Copy Name :: CopyName :: true
@@ -5088,6 +5098,7 @@ Copy Qualified Name :: CopyQualifiedName :: true
 New Group… :: NewPinGroup :: true
 Pin / Unpin :: ToggleFavorite :: true
 Properties… :: Properties :: true
+Rename Everywhere… :: RenameEverywhere :: true
 Ungrouped :: PinToGroup { group: None } :: true
 ### DuckDb / column / offline
 Copy Name :: CopyName :: true
@@ -5095,6 +5106,7 @@ Copy Qualified Name :: CopyQualifiedName :: true
 New Group… :: NewPinGroup :: true
 Pin / Unpin :: ToggleFavorite :: true
 Properties… :: Properties :: true
+Rename Everywhere… :: RenameEverywhere :: true
 Ungrouped :: PinToGroup { group: None } :: true
 ### DuckDb / parameter / online
 Copy Name :: CopyName :: true
@@ -5988,6 +6000,7 @@ Copy Qualified Name :: CopyQualifiedName :: true
 New Group… :: NewPinGroup :: true
 Pin / Unpin :: ToggleFavorite :: true
 Properties… :: Properties :: true
+Rename Everywhere… :: RenameEverywhere :: true
 Ungrouped :: PinToGroup { group: None } :: true
 ### ClickHouse / column / offline
 Copy Name :: CopyName :: true
@@ -5995,6 +6008,7 @@ Copy Qualified Name :: CopyQualifiedName :: true
 New Group… :: NewPinGroup :: true
 Pin / Unpin :: ToggleFavorite :: true
 Properties… :: Properties :: true
+Rename Everywhere… :: RenameEverywhere :: true
 Ungrouped :: PinToGroup { group: None } :: true
 ### ClickHouse / parameter / online
 Copy Name :: CopyName :: true

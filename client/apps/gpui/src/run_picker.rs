@@ -11,9 +11,9 @@
 //! focus-owning `ListState` would capture arrow/enter handling that conflicts
 //! with the dialog's checkbox tab order and Run button.
 
-use sqlly_lang::sqlmodel::Dialect;
+use sqlly_lang::sqlmodel::{DatabaseType, Dialect};
 
-use crate::editor::statements::{StatementSpan, statement_spans_for};
+use crate::editor::statements::StatementSpan;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StatementKind {
@@ -61,13 +61,15 @@ pub struct PickerRow {
 pub struct RunPickerModel {
     pub rows: Vec<PickerRow>,
     pub dialect: Dialect,
+    /// A line break alone does not end a statement of this engine.
+    semicolons: bool,
 }
 
 impl RunPickerModel {
     /// Rows for every span; `checked` defaults to true for the statement under
     /// `cursor` (if `Some`) else all.
-    pub fn from_sql(sql: &str, dialect: Dialect, cursor: Option<usize>) -> Self {
-        let spans = statement_spans_for(sql, dialect);
+    pub fn new(sql: &str, db: DatabaseType, cursor: Option<usize>) -> Self {
+        let spans = crate::docstore_review::statement_spans(db, sql);
         let active = cursor.and_then(|off| {
             spans
                 .iter()
@@ -88,7 +90,11 @@ impl RunPickerModel {
                 }
             })
             .collect();
-        Self { rows, dialect }
+        Self {
+            rows,
+            dialect: db.family(),
+            semicolons: db.is_document_store(),
+        }
     }
 
     #[allow(dead_code)]
@@ -135,6 +141,8 @@ impl RunPickerModel {
                 let gap = &sql[selected[i - 1].end..span.start];
                 let sep = if self.dialect == Dialect::SqlServer && gap_has_go_line(gap) {
                     "\nGO\n"
+                } else if self.semicolons {
+                    ";\n"
                 } else {
                     "\n"
                 };
@@ -309,9 +317,27 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_stores_statements_stay_apart_when_run_together() {
+        let sql =
+            "-- container: a\nSELECT * FROM c;\n-- container: b\nSELECT * FROM c WHERE c.x = ';'";
+        let mut model = RunPickerModel::new(sql, DatabaseType::CosmosDb, None);
+        assert_eq!(model.rows.len(), 2);
+        assert_eq!(model.batch_sql(sql).as_deref(), Some(sql));
+        model.set_checked(0, false);
+        assert_eq!(
+            model.batch_sql(sql).as_deref(),
+            Some("-- container: b\nSELECT * FROM c WHERE c.x = ';'")
+        );
+
+        let sql = "db.a.find({\n  x: 1\n})\ndb.b.countDocuments()";
+        let model = RunPickerModel::new(sql, DatabaseType::MongoDb, None);
+        assert_eq!(model.rows.len(), 2);
+    }
+
+    #[test]
     fn toggle_flips_checked_state() {
         let sql = "SELECT 1;\nSELECT 2;";
-        let mut model = RunPickerModel::from_sql(sql, Dialect::SqlServer, None);
+        let mut model = RunPickerModel::new(sql, DatabaseType::SqlServer, None);
         assert!(model.rows[0].checked);
         model.toggle(0);
         assert!(!model.rows[0].checked);
@@ -327,7 +353,7 @@ mod tests {
             sql.find("RETURNING").unwrap(),
             sql.find("changed").unwrap(),
         ] {
-            let model = RunPickerModel::from_sql(&sql, Dialect::Postgres, Some(cursor));
+            let model = RunPickerModel::new(&sql, DatabaseType::Postgres, Some(cursor));
             assert_eq!(model.rows.len(), 3);
             assert_eq!(model.batch_sql(&sql).unwrap().trim(), statement);
             assert!(model.rows[1].kind.is_write(), "{:?}", model.rows[1].kind);
@@ -337,7 +363,7 @@ mod tests {
     #[test]
     fn rows_preview_and_kind() {
         let sql = "SELECT 1;\nUPDATE t SET x = 1;";
-        let model = RunPickerModel::from_sql(sql, Dialect::SqlServer, None);
+        let model = RunPickerModel::new(sql, DatabaseType::SqlServer, None);
         assert_eq!(model.rows.len(), 2);
         assert_eq!(model.rows[0].preview, "SELECT 1;");
         assert_eq!(model.rows[0].kind, StatementKind::Select);
@@ -348,7 +374,7 @@ mod tests {
     fn default_check_is_cursor_statement() {
         let sql = "SELECT 1;\nSELECT 2;\nSELECT 3;";
         let cursor = sql.find('3').unwrap();
-        let model = RunPickerModel::from_sql(sql, Dialect::SqlServer, Some(cursor));
+        let model = RunPickerModel::new(sql, DatabaseType::SqlServer, Some(cursor));
         assert!(!model.rows[0].checked);
         assert!(!model.rows[1].checked);
         assert!(model.rows[2].checked);
@@ -357,7 +383,7 @@ mod tests {
     #[test]
     fn batch_sql_joins_selected_in_order() {
         let sql = "SELECT 1;\nSELECT 2;\nSELECT 3;";
-        let mut model = RunPickerModel::from_sql(sql, Dialect::Postgres, None);
+        let mut model = RunPickerModel::new(sql, DatabaseType::Postgres, None);
         model.set_all(false);
         model.toggle(0);
         model.toggle(2);
@@ -370,7 +396,7 @@ mod tests {
     #[test]
     fn batch_sql_keeps_go_between_batches() {
         let sql = "SELECT 1\nGO\nSELECT 2";
-        let model = RunPickerModel::from_sql(sql, Dialect::SqlServer, None);
+        let model = RunPickerModel::new(sql, DatabaseType::SqlServer, None);
         let batch = model.batch_sql(sql).unwrap();
         assert!(batch.contains("GO"));
     }
@@ -378,7 +404,7 @@ mod tests {
     #[test]
     fn batch_sql_none_when_nothing_checked() {
         let sql = "SELECT 1;";
-        let mut model = RunPickerModel::from_sql(sql, Dialect::SqlServer, None);
+        let mut model = RunPickerModel::new(sql, DatabaseType::SqlServer, None);
         model.set_all(false);
         assert!(model.batch_sql(sql).is_none());
     }
@@ -386,7 +412,7 @@ mod tests {
     #[test]
     fn summary_counts_writes() {
         let sql = "SELECT 1;\nUPDATE t SET x = 1;\nDELETE FROM u;";
-        let mut model = RunPickerModel::from_sql(sql, Dialect::SqlServer, None);
+        let mut model = RunPickerModel::new(sql, DatabaseType::SqlServer, None);
         model.set_all(true);
         let summary = model.summary();
         assert!(summary.contains("3 of 3"));
@@ -396,7 +422,7 @@ mod tests {
     #[test]
     fn pg_dollar_body_is_single_row() {
         let sql = "CREATE FUNCTION f() RETURNS int AS $$ BEGIN RETURN 1; END; $$ LANGUAGE plpgsql;\nSELECT 1;";
-        let model = RunPickerModel::from_sql(sql, Dialect::Postgres, None);
+        let model = RunPickerModel::new(sql, DatabaseType::Postgres, None);
         assert_eq!(model.rows.len(), 2);
         assert!(model.rows[0].preview.contains("CREATE FUNCTION"));
     }

@@ -1,6 +1,7 @@
 //! Fan-out orchestration: run one SQL statement on many connections with bounded
 //! concurrency and remapped result-set indices.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use futures::stream::{FuturesUnordered, StreamExt as _};
@@ -26,9 +27,17 @@ pub const INDEX_STRIDE: usize = 1000;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TargetOutcome {
-    Completed { elapsed_ms: u128 },
-    Failed { message: String },
+    Completed {
+        elapsed_ms: u128,
+    },
+    Failed {
+        message: String,
+    },
+    /// Stopped after the statement was sent, without an answer: it is not known
+    /// whether the server carried it out.
     Cancelled,
+    /// Stopped before the statement was sent.
+    NotRun,
 }
 
 #[derive(Debug)]
@@ -60,6 +69,8 @@ pub struct MultiTargetHandle {
     pub events: mpsc::Receiver<MultiTargetEvent>,
     /// `task_id` per target once known — the host cancels through this.
     pub task_ids: Arc<Mutex<Vec<Option<String>>>>,
+    /// To stop the run, set this first and then cancel every known task id.
+    pub stop: Arc<AtomicBool>,
 }
 
 fn remap_index(target_index: usize, local_index: usize) -> usize {
@@ -126,6 +137,8 @@ pub fn run_multi_target(
     let task_ids = Arc::new(Mutex::new(vec![None; targets.len()]));
     let sem = Arc::new(Semaphore::new(max_concurrency.max(1)));
     let driver_task_ids = task_ids.clone();
+    let stop = Arc::new(AtomicBool::new(false));
+    let driver_stop = stop.clone();
 
     let driver = async move {
         let mut futures = FuturesUnordered::new();
@@ -134,6 +147,7 @@ pub fn run_multi_target(
             let sem = sem.clone();
             let sql = sql.clone();
             let task_ids = driver_task_ids.clone();
+            let stop = driver_stop.clone();
             futures.push(async move {
                 let _permit = match sem.acquire_owned().await {
                     Ok(p) => p,
@@ -143,7 +157,7 @@ pub fn run_multi_target(
                         };
                     }
                 };
-                run_one_target(spec, sql, row_buffer, tx, task_ids).await
+                run_one_target(spec, sql, row_buffer, tx, task_ids, stop).await
             });
         }
 
@@ -157,7 +171,7 @@ pub fn run_multi_target(
                     max_elapsed_ms = max_elapsed_ms.max(*elapsed_ms);
                 }
                 TargetOutcome::Failed { .. } => any_failed = true,
-                TargetOutcome::Cancelled => any_cancelled = true,
+                TargetOutcome::Cancelled | TargetOutcome::NotRun => any_cancelled = true,
             }
         }
 
@@ -174,6 +188,7 @@ pub fn run_multi_target(
         MultiTargetHandle {
             events: rx,
             task_ids,
+            stop,
         },
         driver,
     )
@@ -185,8 +200,19 @@ async fn run_one_target(
     row_buffer: usize,
     tx: mpsc::Sender<MultiTargetEvent>,
     task_ids: Arc<Mutex<Vec<Option<String>>>>,
+    stop: Arc<AtomicBool>,
 ) -> TargetOutcome {
     let target_index = spec.target_index;
+    if stop.load(Ordering::SeqCst) || tx.is_closed() {
+        let outcome = TargetOutcome::NotRun;
+        let _ = tx
+            .send(MultiTargetEvent::TargetFinished {
+                target_index,
+                outcome: outcome.clone(),
+            })
+            .await;
+        return outcome;
+    }
     let handle = match spec
         .executor
         .execute_in_session(&spec.profile, spec.session.as_deref(), &sql, row_buffer)
@@ -212,6 +238,10 @@ async fn run_one_target(
         if target_index < ids.len() {
             ids[target_index] = Some(handle.task_id.clone());
         }
+    }
+    // Stopped meanwhile.
+    if stop.load(Ordering::SeqCst) {
+        let _ = spec.executor.cancel(&handle.task_id).await;
     }
 
     if tx
@@ -274,8 +304,14 @@ async fn run_one_target(
         }
     }
 
-    let outcome = outcome.unwrap_or(TargetOutcome::Failed {
-        message: "stream ended without a terminal event".into(),
+    let outcome = outcome.unwrap_or_else(|| {
+        if stop.load(Ordering::SeqCst) {
+            TargetOutcome::Cancelled
+        } else {
+            TargetOutcome::Failed {
+                message: "stream ended without a terminal event".into(),
+            }
+        }
     });
     let _ = tx
         .send(MultiTargetEvent::TargetFinished {
@@ -296,7 +332,7 @@ mod tests {
     use async_trait::async_trait;
     use sqlly_core::{CellValue, ConnectionProfile, ResultColumn, SecretProvider, SecretRef};
     use std::collections::HashMap;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
     use tokio::sync::mpsc;
 
@@ -682,6 +718,109 @@ mod tests {
         )));
     }
 
+    /// Stops the run while it takes the statement of `stops_at`.
+    struct Stopping {
+        sent: Mutex<Vec<String>>,
+        cancelled: Mutex<Vec<String>>,
+        stop: std::sync::OnceLock<Arc<AtomicBool>>,
+        stops_at: &'static str,
+        end: Option<QueryEvent>,
+    }
+
+    #[async_trait]
+    impl QueryExecutor for Stopping {
+        async fn execute(
+            &self,
+            profile: &ConnectionProfile,
+            _: &str,
+            _: usize,
+        ) -> sqlly_core::StudioResult<QueryHandle> {
+            self.sent.lock().unwrap().push(profile.name.clone());
+            let (tx, events) = mpsc::channel(4);
+            let mut end = Some(QueryEvent::Completed { elapsed_ms: 1 });
+            if profile.name == self.stops_at {
+                self.stop.get().unwrap().store(true, Ordering::SeqCst);
+                end.clone_from(&self.end);
+            }
+            if let Some(end) = end {
+                let _ = tx.send(end).await;
+            }
+            Ok(QueryHandle {
+                task_id: format!("task-{}", profile.name),
+                events,
+            })
+        }
+
+        async fn cancel(&self, task_id: &str) -> sqlly_core::StudioResult<()> {
+            self.cancelled.lock().unwrap().push(task_id.to_string());
+            Ok(())
+        }
+    }
+
+    /// Runs on a, b and c, one at a time, and returns who got the statement,
+    /// what was cancelled and how each ended.
+    async fn stopped_at(
+        stops_at: &'static str,
+        end: Option<QueryEvent>,
+    ) -> (Vec<String>, Vec<String>, Vec<TargetOutcome>) {
+        let server = Arc::new(Stopping {
+            sent: Mutex::default(),
+            cancelled: Mutex::default(),
+            stop: std::sync::OnceLock::new(),
+            stops_at,
+            end,
+        });
+        let targets = ["a", "b", "c"]
+            .into_iter()
+            .enumerate()
+            .map(|(index, name)| spec(index, name, server.clone()))
+            .collect();
+        let (handle, driver) = run_multi_target(targets, "DELETE FROM t".into(), 8, 1);
+        server.stop.set(handle.stop.clone()).unwrap();
+        let (events, ()) = tokio::join!(drain(handle.events), driver);
+        let mut outcomes = vec![None; 3];
+        for event in events {
+            match event {
+                MultiTargetEvent::TargetFinished {
+                    target_index,
+                    outcome,
+                } => outcomes[target_index] = Some(outcome),
+                MultiTargetEvent::AllFinished { any_cancelled, .. } => assert!(any_cancelled),
+                _ => {}
+            }
+        }
+        let sent = server.sent.lock().unwrap().clone();
+        let cancelled = server.cancelled.lock().unwrap().clone();
+        let outcomes = outcomes.into_iter().map(Option::unwrap).collect();
+        (sent, cancelled, outcomes)
+    }
+
+    #[tokio::test]
+    async fn a_stopped_run_reports_each_connection_as_it_was() {
+        use TargetOutcome::{Cancelled, Completed, NotRun};
+        let (sent, cancelled, outcomes) = stopped_at("b", None).await;
+        assert_eq!(sent, ["a", "b"]);
+        assert_eq!(cancelled, ["task-b"]);
+        assert_eq!(outcomes, [Completed { elapsed_ms: 1 }, Cancelled, NotRun]);
+
+        let answered = Some(QueryEvent::Completed { elapsed_ms: 2 });
+        let (sent, _, outcomes) = stopped_at("a", answered).await;
+        assert_eq!(sent, ["a"]);
+        assert_eq!(outcomes, [Completed { elapsed_ms: 2 }, NotRun, NotRun]);
+    }
+
+    #[tokio::test]
+    async fn a_run_stopped_at_once_sends_nothing() {
+        let fake = FakeQueries::new(HashMap::new());
+        let exec: Arc<dyn QueryExecutor> = fake.clone();
+        let targets = vec![spec(0, "a", exec.clone()), spec(1, "b", exec)];
+        let (handle, driver) = run_multi_target(targets, "DELETE FROM t".into(), 8, 4);
+        handle.stop.store(true, Ordering::SeqCst);
+        let (events, ()) = tokio::join!(drain(handle.events), driver);
+        assert_eq!(fake.max_in_flight.load(Ordering::SeqCst), 0);
+        assert_eq!(events.len(), 3);
+    }
+
     #[tokio::test]
     async fn receiver_drop_ends_driver() {
         let fake = FakeQueries::new(HashMap::from([("a".into(), Script::Rows(0))]));
@@ -694,4 +833,15 @@ mod tests {
             .expect("driver should finish when receiver drops")
             .expect("driver join");
     }
+}
+
+/// A channel for a [`MultiTargetHandle`]. The browser build of the app has
+/// another `tokio`, so the app cannot make this one itself.
+pub fn multi_target_channel(
+    room: usize,
+) -> (
+    mpsc::Sender<MultiTargetEvent>,
+    mpsc::Receiver<MultiTargetEvent>,
+) {
+    mpsc::channel(room.max(1))
 }

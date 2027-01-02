@@ -17,7 +17,7 @@ use crate::panels::entity_list::EntityListPanel;
 use crate::panels::inspector::InspectorPanel;
 use crate::panels::status_bar::StatusBar;
 use crate::panels::toolbar::{Clock, DiagramToolbar};
-use crate::panels::{ExportFormat, ImportFormat, InspectorTarget, fmt, text};
+use crate::panels::{ExportFormat, ImportFormat, ImportPayload, InspectorTarget, fmt, text};
 use crate::panels::{PanelEvent, UndoHistory, commands, io};
 use sqlly_diagram_client::{ClientEvent, DiagramSession};
 use sqlly_diagram_geometry::Rect as GeoRect;
@@ -792,11 +792,29 @@ impl DiagramStudioView {
         let Some(source) = self.io_hooks.import_source.clone() else {
             return;
         };
-        let Ok(Some(payload)) = source(format) else {
-            return;
-        };
+        let answer = source(format, cx);
+        cx.spawn(async move |this, cx| {
+            let answer = answer.await;
+            this.update(cx, |this, cx| match answer {
+                Ok(Some(payload)) => this.import_payload(&payload, format, cx),
+                Ok(None) => {}
+                Err(message) => this
+                    .status
+                    .update(cx, |status, cx| status.set_error(message, cx)),
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn import_payload(
+        &mut self,
+        payload: &ImportPayload,
+        format: ImportFormat,
+        cx: &mut Context<Self>,
+    ) {
         let fallback_dialect = self.session.read(cx).optimistic().dialect;
-        match io::run_import(&payload, format, fallback_dialect) {
+        match io::run_import(payload, format, fallback_dialect) {
             Ok(outcome) => {
                 if outcome.diagnostics > 0 {
                     self.status.update(cx, |status, cx| {
@@ -826,8 +844,13 @@ impl DiagramStudioView {
         let session = self.session.read(cx);
         match io::run_export(session, format) {
             Ok(artifact) => {
-                sink(artifact);
-                cx.notify();
+                let written = sink(artifact, cx);
+                cx.spawn(async move |this, cx| {
+                    written.await;
+                    // The host reads its result when the studio changes.
+                    this.update(cx, |_, cx| cx.notify()).ok();
+                })
+                .detach();
             }
             Err(message) => self
                 .status

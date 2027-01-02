@@ -453,7 +453,10 @@ impl DatabaseSearchDialog {
         let Some(sql) = open_row_sql_for_hit(db, &hit) else {
             return;
         };
-        cx.emit(ToolDialogEvent::ScriptToEditorAndRun { sql });
+        cx.emit(ToolDialogEvent::ScriptToEditorForProfileAndRun {
+            sql,
+            profile: Box::new(self.context.profile.clone()),
+        });
     }
 
     fn copy_selected_sql(&mut self, cx: &mut gpui::Context<Self>) {

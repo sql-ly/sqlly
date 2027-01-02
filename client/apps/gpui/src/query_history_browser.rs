@@ -742,46 +742,39 @@ impl QueryHistoryBrowser {
     /// Merge pinned snippets from a previously exported JSON file, skipping
     /// ones already pinned.
     #[cfg(not(target_arch = "wasm32"))]
-    fn import_pins(&mut self, cx: &mut Context<Self>) {
-        let Some(path) = rfd::FileDialog::new()
-            .add_filter(
-                crate::localization::text("query.history_browser.import_file_filter"),
-                &["json"],
-            )
-            .pick_file()
-        else {
-            return;
-        };
-        let outcome = std::fs::read_to_string(&path)
-            .map_err(|error| {
-                crate::localization::format(
-                    "query.history_browser.import_read_failed",
-                    &[
-                        ("path", &path.display().to_string()),
-                        ("error", &error.to_string()),
-                    ],
-                )
-            })
-            .and_then(|text| query_history::import_pins_json(&text));
-        match outcome {
-            Ok(imported) => {
-                let added = query_history::merge_pins(&mut self.pins, imported);
-                self.persist_pins();
-                self.rebuild_visible();
-                cx.emit(ToolDialogEvent::Status {
-                    level: StatusLevel::Success,
-                    message: crate::localization::format(
-                        "query.history_browser.pins_imported",
-                        &[("count", &added.to_string())],
-                    ),
-                });
-                cx.notify();
+    fn import_pins(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        crate::file_prompt::pick(false, None, window, cx, |this, path, _, cx| {
+            let outcome = std::fs::read_to_string(&path)
+                .map_err(|error| {
+                    crate::localization::format(
+                        "query.history_browser.import_read_failed",
+                        &[
+                            ("path", &path.display().to_string()),
+                            ("error", &error.to_string()),
+                        ],
+                    )
+                })
+                .and_then(|text| query_history::import_pins_json(&text));
+            match outcome {
+                Ok(imported) => {
+                    let added = query_history::merge_pins(&mut this.pins, imported);
+                    this.persist_pins();
+                    this.rebuild_visible();
+                    cx.emit(ToolDialogEvent::Status {
+                        level: StatusLevel::Success,
+                        message: crate::localization::format(
+                            "query.history_browser.pins_imported",
+                            &[("count", &added.to_string())],
+                        ),
+                    });
+                    cx.notify();
+                }
+                Err(message) => cx.emit(ToolDialogEvent::Status {
+                    level: StatusLevel::Error,
+                    message,
+                }),
             }
-            Err(message) => cx.emit(ToolDialogEvent::Status {
-                level: StatusLevel::Error,
-                message,
-            }),
-        }
+        });
     }
 
     fn close(&mut self, cx: &mut Context<Self>) {
@@ -1153,9 +1146,9 @@ impl Render for QueryHistoryBrowser {
                                     .label(crate::localization::text(
                                         "query.history_browser.import_pins_button",
                                     ))
-                                    .on_click(
-                                        cx.listener(|this, _, _window, cx| this.import_pins(cx)),
-                                    ),
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.import_pins(window, cx)
+                                    })),
                             ]
                         }
                         #[cfg(target_arch = "wasm32")]

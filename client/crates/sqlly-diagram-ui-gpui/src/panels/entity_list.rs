@@ -13,7 +13,7 @@ use gpui::prelude::FluentBuilder as _;
 use gpui::{
     App, AppContext as _, Context, Entity, EventEmitter, InteractiveElement as _, IntoElement as _,
     ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
-    div, px,
+    div, px, relative, uniform_list,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{Input, InputEvent, InputState};
@@ -36,6 +36,10 @@ fn id_key<T: Into<uuid::Uuid> + Copy>(id: T) -> usize {
     let uuid: uuid::Uuid = id.into();
     uuid.as_u128() as usize
 }
+
+/// Height of every line of the table list; the list only builds what is on
+/// screen and needs one height for that.
+const ROW_HEIGHT: f32 = 26.0;
 
 /// Default world offset for duplicating an entity from the list (32 logical px).
 const DUPLICATE_OFFSET: ModelPoint = ModelPoint {
@@ -482,7 +486,7 @@ fn entity_matches_query(
 }
 
 impl Render for EntityListPanel {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl gpui::IntoElement {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl gpui::IntoElement {
         let cached = self.ensure_cached_groups(cx);
         let no_entities = cached.no_entities;
         let groups = Arc::clone(&cached.groups);
@@ -577,10 +581,9 @@ impl Render for EntityListPanel {
             .flex()
             .flex_col()
             .flex_1()
-            .overflow_y_scroll()
+            .min_h_0()
             .px(px(8.0))
-            .py(px(6.0))
-            .gap(px(2.0));
+            .py(px(6.0));
 
         if no_entities {
             body = body.child(
@@ -599,67 +602,70 @@ impl Render for EntityListPanel {
                     .child(text("diagram_studio.panels.entity_list.no_matches")),
             );
         } else {
-            for (group_index, (schema, schema_id, rows)) in groups.iter().enumerate() {
-                let schema_id = *schema_id;
-                let schema_hidden = schema_id.is_some_and(|sid| hidden_schemas.contains(&sid));
-                let schema_host = cx.entity();
-                body = body.child(
-                    div()
-                        .id(("entity-list-group", group_index))
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .justify_between()
-                        .pt(px(4.0))
-                        .child(
-                            div()
-                                .text_size(px(11.0))
-                                .text_color(if schema_hidden {
-                                    cx.theme().muted_foreground.opacity(0.45)
-                                } else {
-                                    cx.theme().muted_foreground
-                                })
-                                .child(schema.clone()),
-                        )
-                        .when_some(schema_id, |header, sid| {
-                            header.child(
-                                Button::new(("entity-list-schema-vis", id_key(sid)))
-                                    .icon(if schema_hidden {
-                                        IconName::EyeOff
-                                    } else {
-                                        IconName::Eye
-                                    })
-                                    .xsmall()
-                                    .ghost()
-                                    .on_click(move |_ev, _window, app| {
-                                        schema_host.update(app, |this, cx| {
-                                            this.toggle_schema_visibility(sid, cx);
-                                        });
-                                    })
-                                    .tooltip(text(
-                                        "diagram_studio.panels.entity_list.toggle_schema_visibility_tooltip",
+            // One line per schema and per table. Only the lines on screen are
+            // built, so a diagram of a thousand tables scrolls like a small one.
+            let lines: Vec<(usize, Option<usize>)> = groups
+                .iter()
+                .enumerate()
+                .flat_map(|(group, (_, _, rows))| {
+                    std::iter::once((group, None))
+                        .chain((0..rows.len()).map(move |row| (group, Some(row))))
+                })
+                .collect();
+            let count = lines.len();
+            body = body.child(
+                uniform_list(
+                    "entity-list-rows",
+                    count,
+                    cx.processor(
+                        move |this: &mut Self, range: std::ops::Range<usize>, window, cx| {
+                            let mut out = Vec::with_capacity(range.len());
+                            for (group_index, row) in range.filter_map(|at| lines.get(at)) {
+                                let Some((schema, schema_id, rows)) = groups.get(*group_index)
+                                else {
+                                    continue;
+                                };
+                                match row.and_then(|row| rows.get(row)) {
+                                    Some((id, name)) => out.push(this.render_row(
+                                        *id,
+                                        name.clone(),
+                                        &selected,
+                                        hidden_entities.contains(id),
+                                        window,
+                                        cx,
                                     )),
-                            )
-                        }),
-                );
-                for (row_id, row_name) in rows {
-                    let entity_hidden = hidden_entities.contains(row_id);
-                    body = body.child(self.render_row(
-                        *row_id,
-                        row_name.clone(),
-                        &selected,
-                        entity_hidden,
-                        window,
-                        cx,
-                    ));
-                }
-            }
+                                    None => out.push(this.render_schema_header(
+                                        *group_index,
+                                        schema.clone(),
+                                        *schema_id,
+                                        schema_id.is_some_and(|sid| hidden_schemas.contains(&sid)),
+                                        cx,
+                                    )),
+                                }
+                            }
+                            out
+                        },
+                    ),
+                )
+                .w_full()
+                .flex_1(),
+            );
         }
 
         // Secondary collapsible sections: Areas, Notes, Types.
-        body = body.child(self.render_areas_section(areas_count, &areas_rows, &hidden_areas, cx));
-        body = body.child(self.render_notes_section(notes_count, &notes_rows, cx));
-        body = body.child(self.render_types_section(types_count, &types_rows, cx));
+        // They keep a place of their own below the tables and scroll there.
+        let sections = div()
+            .id("entity-list-sections")
+            .flex()
+            .flex_col()
+            .flex_shrink_0()
+            .max_h(relative(0.5))
+            .overflow_y_scroll()
+            .px(px(8.0))
+            .pb(px(6.0))
+            .child(self.render_areas_section(areas_count, &areas_rows, &hidden_areas, cx))
+            .child(self.render_notes_section(notes_count, &notes_rows, cx))
+            .child(self.render_types_section(types_count, &types_rows, cx));
 
         let rel_host = cx.entity();
         div()
@@ -708,11 +714,59 @@ impl Render for EntityListPanel {
                     .child(Input::new(&self.search).small()),
             )
             .child(body)
+            .child(sections)
             .into_any_element()
     }
 }
 
 impl EntityListPanel {
+    fn render_schema_header(
+        &self,
+        group_index: usize,
+        schema: SharedString,
+        schema_id: Option<SchemaId>,
+        hidden: bool,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let host = cx.entity();
+        let muted = cx.theme().muted_foreground;
+        div()
+            .id(("entity-list-group", group_index))
+            .h(px(ROW_HEIGHT))
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .child(
+                div()
+                    .truncate()
+                    .text_size(px(11.0))
+                    .text_color(if hidden { muted.opacity(0.45) } else { muted })
+                    .child(schema),
+            )
+            .when_some(schema_id, |header, sid| {
+                header.child(
+                    Button::new(("entity-list-schema-vis", id_key(sid)))
+                        .icon(if hidden {
+                            IconName::EyeOff
+                        } else {
+                            IconName::Eye
+                        })
+                        .xsmall()
+                        .ghost()
+                        .on_click(move |_ev, _window, app| {
+                            host.update(app, |this, cx| {
+                                this.toggle_schema_visibility(sid, cx);
+                            });
+                        })
+                        .tooltip(text(
+                            "diagram_studio.panels.entity_list.toggle_schema_visibility_tooltip",
+                        )),
+                )
+            })
+            .into_any_element()
+    }
+
     fn render_row(
         &self,
         id: EntityId,
@@ -726,12 +780,12 @@ impl EntityListPanel {
         let is_renaming = self.renaming.as_ref().is_some_and(|(rid, _)| *rid == id);
         let mut row_div = div()
             .id(("entity-row", element_key(id)))
+            .h(px(ROW_HEIGHT))
             .flex()
             .flex_row()
             .items_center()
             .gap(px(4.0))
             .px(px(6.0))
-            .py(px(3.0))
             .rounded(px(4.0))
             .when(is_selected, |row| row.bg(cx.theme().accent.opacity(0.15)))
             .on_mouse_down(

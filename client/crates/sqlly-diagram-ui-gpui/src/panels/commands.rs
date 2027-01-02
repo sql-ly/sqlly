@@ -472,9 +472,8 @@ pub fn stage_rename_column(
     )
 }
 
-/// Stages a column type change (`raw_type` carries the vendor spelling; the
-/// normalized name is kept — cross-dialect retyping is an import/refactor
-/// concern, not an inspector edit).
+/// Stages a column type change. The canvas and the exports read the
+/// normalized name and the sizes, so they change with the vendor spelling.
 ///
 /// # Errors
 ///
@@ -486,6 +485,7 @@ pub fn stage_set_column_type(
     raw_type: String,
     now_ms: u64,
 ) -> Result<StagedSubmission, StageError> {
+    let spec = sqlly_diagram_io::sql::read_type(&raw_type, session.optimistic().dialect);
     submit_staged(
         session,
         Some(entity),
@@ -493,8 +493,18 @@ pub fn stage_set_column_type(
             entity,
             id: column,
             patch: ColumnPatch {
-                set_fields: vec![ColumnField::RawType],
+                set_fields: vec![
+                    ColumnField::NormalizedType,
+                    ColumnField::RawType,
+                    ColumnField::Length,
+                    ColumnField::Precision,
+                    ColumnField::Scale,
+                ],
+                normalized_type: Some(spec.name),
                 raw_type: Some(raw_type),
+                length: spec.length,
+                precision: spec.precision,
+                scale: spec.scale,
                 ..ColumnPatch::default()
             },
         }],

@@ -101,8 +101,33 @@ pub fn render_html(doc: &ReportDoc, options: &RenderOptions) -> (String, Fidelit
     (page, w.fidelity)
 }
 
+/// `blocks` alone, for a page that brings its own head and cover. `figure` is
+/// how many figures the page has so far, so ids stay unique; the new count is
+/// returned with the markup.
+pub fn fragment(blocks: Vec<Block>, options: &RenderOptions, figure: usize) -> (String, usize) {
+    let doc = ReportDoc {
+        blocks,
+        ..ReportDoc::default()
+    };
+    let mut w = Writer {
+        doc: &doc,
+        options,
+        labels: &options.labels,
+        out: String::new(),
+        anchors: Anchors::default(),
+        toc: Vec::new(),
+        fidelity: FidelityReport::new(ReportFormat::Html),
+        figure,
+    };
+    for block in &doc.blocks {
+        w.block(block);
+    }
+    let figure = w.figure;
+    (std::mem::take(&mut w.out), figure)
+}
+
 /// A BCP 47 tag with only letters, digits and hyphens.
-fn lang(code: &str) -> String {
+pub(crate) fn lang(code: &str) -> String {
     let clean: String = code
         .chars()
         .filter(|c| c.is_ascii_alphanumeric() || *c == '-')
@@ -155,7 +180,7 @@ fn css_vars(t: &ReportTheme) -> String {
     )
 }
 
-fn stylesheet() -> String {
+pub(crate) fn stylesheet() -> String {
     let mut css = String::new();
     css.push_str(&format!(
         ":root{{{}color-scheme:light dark;}}\n",

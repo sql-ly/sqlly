@@ -154,8 +154,15 @@ pub(super) fn write_proposal_audit(
         proposal_id: Some(proposal.id),
         approval: Some(approval),
         note,
+        agent: proposal
+            .agent_key
+            .map(|key| sqlly_services::mcp::audit::AuditAgent {
+                key,
+                name: proposal.client.clone().unwrap_or_default(),
+            }),
     };
     mcp_files::append_audit(&record);
+    super::production_rules::note_proposal(profile.as_ref(), &record);
 }
 
 /// What to add after an error that the database answered with.
@@ -995,6 +1002,9 @@ impl AppView {
                     return;
                 }
             };
+            if app.agent_was_withdrawn(proposal_id, cx) {
+                return;
+            }
             write_proposal_audit(&proposal, AuditApproval::Approved, approval_note);
             app.new_tab(cx, Some(sql.clone()));
             let tab_id = app
@@ -1173,6 +1183,30 @@ impl AppView {
         if write.is_some_and(|w| w.sent && w.tab_id.as_deref() == Some(tab_id)) {
             self.end_agent_write_unknown();
         }
+    }
+
+    /// Whether the agent lost its right to change this connection since it
+    /// asked. Its change ends here then, not sent.
+    pub(super) fn agent_was_withdrawn(&mut self, id: uuid::Uuid, cx: &mut Context<Self>) -> bool {
+        let withdrawn = match read_proposal(id) {
+            Ok(Some(proposal)) => proposal.agent_key.and_then(|key| {
+                sqlly_services::agent_hub::HubStore::default()
+                    .may_still_change(key, proposal.connection, chrono::Utc::now())
+                    .err()
+            }),
+            // The claim says what became of it.
+            _ => None,
+        };
+        let Some(why) = withdrawn else {
+            return false;
+        };
+        self.end_agent_write(ProposalStatus::Rejected, Some(why));
+        self.set_status(
+            StatusLevel::Error,
+            crate::localization::text("workbench.agent_hub.change_withdrawn"),
+        );
+        cx.notify();
+        true
     }
 
     /// Takes the right to send it, which there is once for all windows and

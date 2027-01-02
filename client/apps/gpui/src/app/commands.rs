@@ -635,8 +635,6 @@ impl AppView {
             }
             "file.reopenClosedTab" => self.handle_reopen_closed_tab(&ReopenClosedTab, window, cx),
             "tools.resultSnapshots" => self.handle_result_snapshots(&ResultSnapshots, window, cx),
-            "tools.savedCharts" => self.handle_saved_charts(&SavedCharts, window, cx),
-            "tools.chartDashboard" => self.handle_chart_dashboard(&ChartDashboardTool, window, cx),
             "results.filterRows" => {
                 if let Some(tab) = self.tabs.get(self.active_tab) {
                     tab.results
@@ -1184,6 +1182,12 @@ impl AppView {
             "tools.modelExplorer" => self.open_model_explorer(None, window, cx),
             "tools.sqlToKql" => self.open_sql_to_kql_tab(cx),
             #[cfg(not(target_arch = "wasm32"))]
+            id if crate::workbench::Surface::from_command(id).is_some() => {
+                if let Some(surface) = crate::workbench::Surface::from_command(id) {
+                    self.open_workbench(surface, cx);
+                }
+            }
+            #[cfg(not(target_arch = "wasm32"))]
             "kusto.extentXray" => self.open_extent_xray_from_selection(cx),
             #[cfg(not(target_arch = "wasm32"))]
             "kusto.studio" => self.open_kusto_studio_section("health", cx),
@@ -1371,8 +1375,6 @@ impl AppView {
         "file.reopenClosedTab",
         "tools.maskedCopy",
         "tools.resultSnapshots",
-        "tools.savedCharts",
-        "tools.chartDashboard",
         "results.filterRows",
         "results.sortAscending",
         "results.sortDescending",
@@ -1659,6 +1661,27 @@ impl AppView {
         "kusto.openInDataExplorer",
         "kusto.explainQuery",
         "kusto.makeCheaper",
+        "workbench.agent_hub",
+        "workbench.privacy",
+        "workbench.pg_cockpit",
+        "workbench.audit_trail",
+        "workbench.vault",
+        "workbench.team",
+        "workbench.team_servers",
+        "workbench.sync",
+        "workbench.staged_import",
+        "workbench.drift",
+        "workbench.dictionary",
+        "workbench.spend",
+        "workbench.lakehouse",
+        "workbench.publish",
+        "workbench.boards",
+        "workbench.style_rules",
+        "workbench.refactor",
+        "workbench.workload",
+        "workbench.documents",
+        "workbench.queues",
+        "workbench.jobs",
         "query.explainAccess",
         "tools.designers",
         "tools.structure_editor",
@@ -2385,9 +2408,11 @@ impl AppView {
             cx.notify();
             return;
         }
-        let dialect = editor.database_type().family();
-        let model =
-            crate::run_picker::RunPickerModel::from_sql(text, dialect, Some(editor.cursor()));
+        let model = crate::run_picker::RunPickerModel::new(
+            text,
+            editor.database_type(),
+            Some(editor.cursor()),
+        );
         if model.rows.is_empty() {
             self.set_status(
                 StatusLevel::Info,
@@ -3227,8 +3252,10 @@ impl AppView {
             return;
         }
         let now = sqlly_intel::query::safety::Instant::now();
+        let (profile, minutes) = (profile.clone(), window.duration().as_secs() / 60);
         let unlock = sqlly_intel::query::safety::WriteUnlock::start(window, now);
-        self.production_unlocks.give(profile, unlock);
+        self.production_unlocks.give(&profile, unlock);
+        self.note_unlock(&profile, minutes, cx);
         self.set_status(
             StatusLevel::Info,
             crate::localization::text(match window {
@@ -3408,8 +3435,6 @@ mod menu_gating_tests {
             "tools.connectionManagement", // manages profiles while disconnected
             "tools.connectionHealth", // lists/tests every profile, no active connection needed
             "tools.resultSnapshots", // local snapshot store
-            "tools.savedCharts", // local chart library (saved connection)
-            "tools.chartDashboard", // local chart library (saved connections)
             "tools.azureSqlConnection", // starts a connection flow
             "tools.addFirewallRule", // Azure flow with its own gating
             "tools.entraAccounts", // account management dialog

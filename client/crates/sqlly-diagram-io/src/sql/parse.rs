@@ -2648,6 +2648,46 @@ fn collect_identifier_columns_bounded(
     }
 }
 
+/// Reads one type as a person writes it (`"varchar(255)"`), the way a DDL
+/// import reads it. `raw` keeps the text as written, and a type the parser
+/// does not know is its own name.
+#[must_use]
+pub fn read_type(text: &str, dialect: Dialect) -> NormalizedTypeSpec {
+    let raw = text.trim();
+    let parser_dialect: &dyn sqlparser::dialect::Dialect = match dialect {
+        Dialect::SqlServer => &MsSqlDialect {},
+        Dialect::Postgres | Dialect::CockroachDb => &PostgreSqlDialect {},
+        Dialect::MySql | Dialect::MariaDb => &MySqlDialect {},
+        Dialect::Sqlite => &SQLiteDialect {},
+        Dialect::ClickHouse => &ClickHouseDialect {},
+    };
+    let parsed = Parser::new(parser_dialect)
+        .with_recursion_limit(DEFAULT_MAX_RECURSION_DEPTH)
+        .try_with_sql(raw)
+        .and_then(|mut parser| {
+            let data_type = parser.parse_data_type()?;
+            parser.expect_token(&sqlparser::tokenizer::Token::EOF)?;
+            Ok(data_type)
+        });
+    match parsed {
+        Ok(data_type) => NormalizedTypeSpec {
+            raw: raw.to_owned(),
+            ..normalize_data_type(&data_type)
+        },
+        Err(_) => {
+            let lower = raw.to_lowercase();
+            NormalizedTypeSpec {
+                name: canonical_type_name(&lower).map_or(lower, str::to_owned),
+                raw: raw.to_owned(),
+                length: None,
+                max_length: false,
+                precision: None,
+                scale: None,
+            }
+        }
+    }
+}
+
 /// Maps a sqlparser `DataType` to the normalized spec (canonical name +
 /// dimensional parameters); unmapped types keep their lowercase rendering as
 /// the normalized name and rely on `raw` for the vendor spelling.

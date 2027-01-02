@@ -348,7 +348,7 @@ impl AppView {
             return;
         }
         #[cfg(not(target_arch = "wasm32"))]
-        if profile.authentication.is_cloud_iam() {
+        if profile.needs_cloud_iam_token() {
             let cache_key = crate::cloud_iam_token::CloudIamTokenProvider::cache_key(&profile);
             if let Some(token) = self
                 .cloud_iam_token_provider

@@ -3212,10 +3212,14 @@ pub fn build_scene_with_options(
             RelationshipKind::Logical => EdgeKind::Logical,
         };
         let (start_cardinality, end_cardinality) = if show_edge_labels {
-            let (start_label, end_label) = cardinality_labels(relationship.cardinality);
+            let (start_label, end_label) = relationship_labels(diagram, relationship);
             (
-                Some(TextRun::new(start_label.to_owned(), 20.0, 11.0 * zoom)),
-                Some(TextRun::new(end_label.to_owned(), 20.0, 11.0 * zoom)),
+                Some(TextRun::new(
+                    start_label.to_owned(),
+                    30.0 * zoom,
+                    11.0 * zoom,
+                )),
+                Some(TextRun::new(end_label.to_owned(), 30.0 * zoom, 11.0 * zoom)),
             )
         } else {
             (None, None)
@@ -3673,6 +3677,33 @@ pub fn cardinality_labels(
     }
 }
 
+/// The labels drawn at the two ends of a relationship: [`cardinality_labels`],
+/// with `0..1` for the parent of a foreign key whose columns may be NULL, since
+/// such a row may have no parent.
+#[must_use]
+pub fn relationship_labels(
+    diagram: &Diagram,
+    relationship: &sqlly_diagram_model::Relationship,
+) -> (&'static str, &'static str) {
+    let (start, end) = cardinality_labels(relationship.cardinality);
+    let optional = relationship.kind == RelationshipKind::ForeignKey
+        && diagram
+            .entities
+            .get(&relationship.source_entity)
+            .is_some_and(|child| {
+                relationship
+                    .column_pairs
+                    .iter()
+                    .filter_map(|(column, _)| child.column_data.get(column))
+                    .any(|column| column.nullable)
+            });
+    if optional && end == "1" {
+        (start, "0..1")
+    } else {
+        (start, end)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4091,5 +4122,28 @@ mod tests {
             "returning to original positions must hit preserved full-quality route cache"
         );
         assert!(cache.stats().route_cache_hits >= 1);
+    }
+
+    #[test]
+    fn a_nullable_foreign_key_says_the_parent_is_optional() {
+        let (_, mut diagram) = Fixture::build();
+        let id = *diagram.relationships.keys().next().expect("a relationship");
+        let relationship = diagram.relationships.get_mut(&id).expect("relationship");
+        relationship.kind = RelationshipKind::ForeignKey;
+        relationship.cardinality = sqlly_diagram_model::Cardinality::ManyToOne;
+        let child = relationship.source_entity;
+        let column = relationship.column_pairs[0].0;
+        for (nullable, labels) in [(false, ("*", "1")), (true, ("*", "0..1"))] {
+            diagram
+                .entities
+                .get_mut(&child)
+                .and_then(|e| e.column_data.get_mut(&column))
+                .expect("child column")
+                .nullable = nullable;
+            assert_eq!(
+                relationship_labels(&diagram, &diagram.relationships[&id]),
+                labels
+            );
+        }
     }
 }

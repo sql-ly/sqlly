@@ -43,9 +43,9 @@ pub(crate) struct TabTransfer {
     pub connection_target: Option<crate::tabs::TabConnectionTarget>,
     pub last_run_sql: Option<String>,
     pub result_sets: Vec<crate::query_version_history::SnapshotSet>,
-    /// The engine those results ran on (the tab's connection may have
+    /// The engines those results ran on (the tab's connection may have
     /// changed since), so the target window reads their columns the same.
-    pub results_engine: Option<sqlly_lang::sqlmodel::DatabaseType>,
+    pub results_engines: Vec<sqlly_lang::sqlmodel::DatabaseType>,
     /// The connections and statement they came from, which decide their masks.
     pub results_origin: crate::results::ResultOrigin,
     /// Some set arrived cut short (a spilled set's bounded prefix).
@@ -292,7 +292,7 @@ impl AppView {
         let editor = tab.editor.read(cx);
         let (result_sets, results_truncated) =
             results.snapshot_sets_for_move(MOVED_SPILL_ROW_CAP, cx);
-        let results_engine = results.only_engine();
+        let results_engines = results.results_engines();
         let results_origin = crate::results::ResultOrigin {
             connections: results.result_connections(),
             sql: results.query_sql().map(str::to_string),
@@ -310,7 +310,7 @@ impl AppView {
             connection_target: tab.connection_target.clone(),
             last_run_sql: tab.last_run_sql.clone(),
             result_sets,
-            results_engine,
+            results_engines,
             results_origin,
             results_truncated,
             auto_refresh_secs: tab.auto_refresh_secs,
@@ -530,7 +530,7 @@ impl AppView {
             connection_target,
             last_run_sql,
             result_sets,
-            results_engine,
+            results_engines,
             results_origin,
             results_truncated,
             auto_refresh_secs,
@@ -569,7 +569,7 @@ impl AppView {
         editor.update(cx, |e, cx| e.place_cursor(caret, cx));
         if !result_sets.is_empty() {
             results.update(cx, |r, cx| {
-                r.set_results_engine(results_engine);
+                r.set_results_engines(results_engines);
                 let banner = moved_results_banner(results_truncated);
                 r.set_historical_results(banner, result_sets, results_origin, cx);
             });
@@ -715,7 +715,7 @@ mod tests {
             connection_target: None,
             last_run_sql: None,
             result_sets: Vec::new(),
-            results_engine: None,
+            results_engines: Vec::new(),
             results_origin: Default::default(),
             results_truncated: false,
             auto_refresh_secs: Some(30),

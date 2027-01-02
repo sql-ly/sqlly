@@ -593,6 +593,9 @@ async fn load_children_unfiltered(
         )
         .await;
     }
+    if db_type.is_document_store() {
+        return super::docstore::load_children(services, profile, kind, node_id, child_depth).await;
+    }
     if db_type.is_kql()
         && let Some(children) =
             super::kusto::load_children(services, profile, kind, node_id, child_depth).await

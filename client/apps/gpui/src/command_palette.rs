@@ -655,6 +655,18 @@ impl CommandRegistry {
                 "delta",
             ],
         });
+        #[cfg(not(target_arch = "wasm32"))]
+        for surface in crate::workbench::Surface::ALL {
+            if !surface.is_released() {
+                continue;
+            }
+            reg.register(ShellCommand {
+                id: surface.command_id(),
+                title: surface.title(),
+                category: CommandCategory::Tools,
+                keywords: surface.keywords(),
+            });
+        }
         reg.register(ShellCommand {
             id: "tools.modelExplorer".to_string(),
             title: "Model Explorer".to_string(),
@@ -834,18 +846,6 @@ impl CommandRegistry {
             title: "Result Snapshots".to_string(),
             category: CommandCategory::Tools,
             keywords: vec!["snapshot", "results", "saved", "capture"],
-        });
-        reg.register(ShellCommand {
-            id: "tools.savedCharts".to_string(),
-            title: "Saved Charts".to_string(),
-            category: CommandCategory::Tools,
-            keywords: vec!["chart", "library", "saved", "graph", "plot"],
-        });
-        reg.register(ShellCommand {
-            id: "tools.chartDashboard".to_string(),
-            title: "Chart Dashboard".to_string(),
-            category: CommandCategory::Tools,
-            keywords: vec!["chart", "dashboard", "tiles", "refresh", "graph"],
         });
         reg.register(ShellCommand {
             id: "results.filterRows".to_string(),
@@ -2810,62 +2810,47 @@ impl CommandPaletteMatcher {
 
     /// Fuzzy subsequence score used by the command palette and `@` mention popup.
     pub(crate) fn subsequence_score(query: &str, target: &str) -> Option<i32> {
-        let query_chars: Vec<char> = query.chars().collect();
-        let target_chars: Vec<char> = target.chars().collect();
-
-        if query_chars.is_empty() {
+        // Runs for every title and keyword on each keystroke, so it keeps no
+        // list of the characters.
+        let mut rest = query.chars();
+        let mut wanted = rest.next();
+        if wanted.is_none() {
             return Some(0);
-        }
-        if query_chars.len() > target_chars.len() {
-            return None;
         }
 
         let mut score: i32 = 0;
-        let mut qi = 0;
         let mut contiguous = 0;
         let mut max_contiguous = 0;
-        let mut prev_match = false;
+        let mut before = None;
 
-        for (ti, &tc) in target_chars.iter().enumerate() {
-            if qi >= query_chars.len() {
+        for c in target.chars() {
+            if wanted.is_none() {
                 break;
             }
-            let qc = query_chars[qi];
-            if tc == qc {
-                if ti == 0 || target_chars[ti - 1] == ' ' || target_chars[ti - 1] == '.' {
-                    score += 10;
+            if wanted == Some(c) {
+                match before {
+                    None => score += 30,
+                    Some(' ' | '.') => score += 10,
+                    Some(_) => {}
                 }
-                if prev_match {
-                    contiguous += 1;
-                    if contiguous > max_contiguous {
-                        max_contiguous = contiguous;
-                    }
-                } else {
-                    contiguous = 1;
-                    if contiguous > max_contiguous {
-                        max_contiguous = contiguous;
-                    }
-                }
-                if ti == 0 {
-                    score += 20;
-                }
+                contiguous += 1;
+                max_contiguous = max_contiguous.max(contiguous);
                 score += 2;
-                qi += 1;
-                prev_match = true;
+                wanted = rest.next();
             } else {
-                prev_match = false;
+                contiguous = 0;
             }
+            before = Some(c);
         }
 
-        if qi == query_chars.len() {
-            score += max_contiguous * 5;
-            if query_chars.len() == target_chars.len() {
-                score += 30;
-            }
-            Some(score)
-        } else {
-            None
+        if wanted.is_some() {
+            return None;
         }
+        score += max_contiguous * 5;
+        if query.chars().count() == target.chars().count() {
+            score += 30;
+        }
+        Some(score)
     }
 }
 
@@ -3547,6 +3532,25 @@ mod tests {
                 cmd.id
             );
         }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn the_old_chart_commands_are_found_as_boards() {
+        let reg = CommandRegistry::default_registry();
+        for query in ["saved charts", "chart dashboard", "plot", "tiles"] {
+            assert!(
+                CommandPaletteMatcher::search(query, reg.all())
+                    .iter()
+                    .any(|m| m.command.id == "workbench.boards"),
+                "{query}"
+            );
+        }
+        assert!(
+            !reg.all()
+                .iter()
+                .any(|c| c.id == "tools.savedCharts" || c.id == "tools.chartDashboard")
+        );
     }
 
     /// The command ids whose arm in `execute_command` directly follows `cfg`.

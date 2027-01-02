@@ -552,6 +552,14 @@ impl TableLists {
             ConnectionKind::KustoHttp => {
                 return check_kusto_names(&tp.policy, profile.database.as_deref(), sql);
             }
+            // Its requests are no SQL, so what one reads is not known.
+            ConnectionKind::DocStore => {
+                return Err(format!(
+                    "refused: the MCP table policy limits this connection, and what a request to \
+                     {} reads is not known",
+                    profile.database_type.display_name()
+                ));
+            }
             // Redis has keys and no tables for a list to name.
             ConnectionKind::Resp => return Ok(()),
             // A measure, a relationship or a calculated column can bring in a

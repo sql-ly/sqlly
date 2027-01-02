@@ -8,6 +8,7 @@ pub mod aws;
 pub mod azure;
 pub mod bigquery;
 pub mod databricks;
+pub mod docstore;
 pub mod gcp;
 pub mod rds_host;
 pub mod redshift;

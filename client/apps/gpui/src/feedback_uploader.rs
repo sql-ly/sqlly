@@ -213,6 +213,8 @@ pub mod sync {
     /// How long to hold a report the server refused to authenticate (the
     /// build's key may have been retired; a newer build can still send it).
     pub const AUTH_REFUSED_WAIT: chrono::Duration = chrono::Duration::hours(24);
+    /// How long to wait before looking at the offline switch again.
+    const OFFLINE_WAIT: chrono::Duration = chrono::Duration::minutes(5);
 
     /// Extra wait, in seconds, added after a rate limit resets: a random
     /// number in this range, so throttled clients spread out instead of all
@@ -254,6 +256,11 @@ pub mod sync {
             | StoreError::FeedbackUnsigned
             | StoreError::Standalone => Disposition::Defer {
                 until: now + AUTH_REFUSED_WAIT,
+                whole_queue: true,
+            },
+            // Offline mode is a choice, so it must not use up the retries.
+            StoreError::Offline => Disposition::Defer {
+                until: now + OFFLINE_WAIT,
                 whole_queue: true,
             },
             _ => Disposition::Retry,

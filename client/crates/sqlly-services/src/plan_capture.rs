@@ -87,8 +87,8 @@ pub async fn collect_plan_documents(
     let mut docs: Vec<String> = Vec::new();
     let mut col_count: usize = 0;
     let mut server_error: Option<String> = None;
-    while let Some(event) = events.recv().await {
-        match event {
+    loop {
+        match events.recv().await.unwrap_or(QueryEvent::Cancelled) {
             QueryEvent::ResultSet { columns, .. } => {
                 col_count = columns.len();
                 if dialect == PlanDialect::ClickHouse && col_count >= 5 && docs.is_empty() {
@@ -115,7 +115,11 @@ pub async fn collect_plan_documents(
                 server_error = Some(message);
                 break;
             }
-            QueryEvent::Completed { .. } | QueryEvent::Cancelled => break,
+            QueryEvent::Completed { .. } => break,
+            QueryEvent::Cancelled => {
+                server_error = Some(crate::query::STOPPED_EARLY.to_string());
+                break;
+            }
             _ => {}
         }
     }

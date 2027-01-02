@@ -52,7 +52,8 @@ pub fn probe_queries(db: DatabaseType) -> Vec<CatalogQuery> {
         Db2 => "SELECT service_level AS server_version FROM sysibmadm.env_inst_info",
         Redis | Valkey | KeyDb | DragonflyDb | AmazonElastiCache | AmazonMemoryDb => "MODULE LIST",
         Access | Spanner | Teradata | Informix | Databricks | SapHana | Kusto | Lance | LanceDb
-        | AnalysisServices | BigQuery | Redshift => {
+        | AnalysisServices | BigQuery | Redshift | MongoDb | DynamoDb | Firestore | CosmosDb
+        | Cassandra | Qdrant | Pinecone => {
             return Vec::new();
         }
     };

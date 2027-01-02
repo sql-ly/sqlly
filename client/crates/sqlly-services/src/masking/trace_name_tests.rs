@@ -349,6 +349,6 @@ fn a_name_with_very_many_counters_is_hidden() {
 fn settings_know_a_column_by_its_numbered_name() {
     let rules = MaskingRules::default();
     let columns = names(&["email_1", "email_1_1", "city_1_1"]);
-    let hidden = settings_columns(&rules, &email_masked(), &[], &[], &[], &columns);
+    let hidden = settings_columns(None, &rules, &email_masked(), &[], &[], &[], &columns);
     assert_eq!(hidden, [true, true, false]);
 }

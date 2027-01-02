@@ -307,6 +307,9 @@ impl McpHost {
             self.check_table_allowed(&session.tables, &session.profile, table)
                 .await?;
         }
+        for table in tables {
+            self.agent_whole_table(&session.profile, table).await?;
+        }
         self.run_guard(&session.profile, sql).await?;
         session.profile.enforce_read_only = true;
         let cancel = CancellationToken::new();
@@ -412,7 +415,8 @@ impl McpHost {
         tables: &[String],
         sql: Option<&str>,
         rows: &mut [Value],
-    ) -> Vec<String> {
+    ) -> Result<Vec<String>, String> {
+        self.count_agent_rows(rows.len())?;
         let mut columns: Vec<String> = Vec::new();
         for row in rows.iter().filter_map(Value::as_object) {
             for name in row.keys() {
@@ -458,7 +462,7 @@ impl McpHost {
                 shorten(value, max_chars);
             }
         }
-        masked
+        Ok(masked)
     }
 
     pub async fn lance_table_overview(
@@ -610,7 +614,7 @@ impl McpHost {
             let mut rows = self.told(&read, &tables, version, rows).await?;
             let masked = self
                 .protect_rows(&read.session, &[table.to_owned()], None, &mut rows)
-                .await;
+                .await?;
             let text = to_text(&json!({
                 "table": table,
                 "resolved_version": result.provenance.run.tables.first().map(|t| t.version),
@@ -661,7 +665,7 @@ impl McpHost {
             let mut rows = self.told(&read, &tables, version, rows).await?;
             let masked = self
                 .protect_rows(&read.session, &[table.to_owned()], None, &mut rows)
-                .await;
+                .await?;
             let text = to_text(&json!({
                 "table": table,
                 "resolved_version": result.provenance.run.tables.first().map(|t| t.version),
@@ -801,7 +805,7 @@ impl McpHost {
             let mut rows = self.told(&read, &tables, version, rows).await?;
             let masked = self
                 .protect_rows(&read.session, &[table.to_owned()], None, &mut rows)
-                .await;
+                .await?;
             let text = to_text(&json!({
                 "table": table,
                 "resolved_version": result.provenance.run.tables.first().map(|t| t.version),
@@ -914,6 +918,8 @@ impl McpHost {
             let read = self.open_lance(connection, &names, sql).await?;
             self.check_sql_tables_allowed(&read.session.tables, &read.session.profile, sql)
                 .await?;
+            let checked = self.agent_sql(&read.session.profile, sql).await?;
+            let sql = checked.as_str();
             let notes = self.tenant_notes(&read.session.profile, sql).await?;
             let tables = names
                 .iter()
@@ -949,7 +955,7 @@ impl McpHost {
             }
             let masked = self
                 .protect_rows(&read.session, &names, Some(sql), &mut rows)
-                .await;
+                .await?;
             let text = to_text(&json!({
                 "tables": result.provenance.run.tables,
                 "columns": columns,

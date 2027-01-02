@@ -275,6 +275,29 @@ pub(super) fn compute_pca_2d(
     })
 }
 
+/// The same projection for vectors read from somewhere else than Lance: id,
+/// label, values. `None` for fewer than two, or for unequal lengths.
+pub fn project_vectors_2d(
+    vectors: Vec<(String, Option<String>, Vec<f32>)>,
+    seed: u64,
+) -> Option<PcaProjection2d> {
+    let dimensions = vectors.first()?.2.len();
+    let samples: Vec<SampledVector> = vectors
+        .into_iter()
+        .map(|(id, label, values)| SampledVector {
+            id,
+            label,
+            norm: values
+                .iter()
+                .map(|v| f64::from(*v).powi(2))
+                .sum::<f64>()
+                .sqrt(),
+            values,
+        })
+        .collect();
+    compute_pca_2d(&samples, dimensions, seed)
+}
+
 const MAX_POWER_ITERATIONS: usize = 128;
 
 fn orthogonalize_against(v: &mut [f64], basis: &[f64]) {

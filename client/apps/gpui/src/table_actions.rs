@@ -1024,9 +1024,11 @@ pub fn rename_sql_for(db: DatabaseType, kind: ScriptObjectKind, table: &Qualifie
     );
     match db.connection_kind() {
         ConnectionKind::Tds => {
-            // sp_rename takes the current name as a string literal.
+            // sp_rename takes the current name as a string literal, and reads
+            // a dot in it as the end of a part unless the part is quoted.
             let schema = non_empty(&table.schema).unwrap_or("dbo");
-            let old = format!("{}.{}", schema, table.table).replace('\'', "''");
+            let part = |name: &str| quote_identifier_for(db, name);
+            let old = format!("{}.{}", part(schema), part(&table.table)).replace('\'', "''");
             format!("{header}EXEC sp_rename N'{old}', N'<new_name>';")
         }
         ConnectionKind::PostgresWire => match kind {
@@ -2608,7 +2610,7 @@ mod tests {
         let t = QualifiedTable::new("Orders").with_schema("dbo");
         let mssql = rename_sql_for(DatabaseType::SqlServer, ScriptObjectKind::Table, &t);
         assert!(
-            mssql.contains("EXEC sp_rename N'dbo.Orders', N'<new_name>';"),
+            mssql.contains("EXEC sp_rename N'[dbo].[Orders]', N'<new_name>';"),
             "{mssql}"
         );
         let pg = rename_sql_for(
@@ -2641,7 +2643,10 @@ mod tests {
     fn rename_sql_escapes_hostile_names_on_sql_server() {
         let t = QualifiedTable::new("O'Brien").with_schema("dbo");
         let sql = rename_sql_for(DatabaseType::SqlServer, ScriptObjectKind::Table, &t);
-        assert!(sql.contains("N'dbo.O''Brien'"), "{sql}");
+        assert!(sql.contains("N'[dbo].[O''Brien]'"), "{sql}");
+        let t = QualifiedTable::new("a.b]c");
+        let sql = rename_sql_for(DatabaseType::SqlServer, ScriptObjectKind::Table, &t);
+        assert!(sql.contains("N'[dbo].[a.b]]c]'"), "{sql}");
     }
 
     #[test]

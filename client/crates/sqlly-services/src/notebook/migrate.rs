@@ -367,7 +367,7 @@ fn ipynb_source(value: Option<&Value>) -> String {
 
 /// Drop the Jupyter SQL magics (`%%sql` cell magic line, `%sql ` line
 /// prefix) that ipython-sql / jupysql put in front of the query.
-fn strip_sql_magic(source: &str) -> String {
+pub(crate) fn strip_sql_magic(source: &str) -> String {
     let trimmed = source.trim_start();
     if let Some(rest) = trimmed.strip_prefix("%%sql") {
         return match rest.find('\n') {

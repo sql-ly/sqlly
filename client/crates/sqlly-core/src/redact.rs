@@ -535,6 +535,9 @@ const FREE_INSIDE: usize = 256 * 1024;
 /// Takes time in proportion to the text, whatever it holds.
 #[must_use]
 pub fn mask_statement_secrets(text: &str, engine: DatabaseType) -> String {
+    if engine.is_document_store() {
+        return mask_document_secrets(text);
+    }
     if engine.is_command_engine() {
         return text
             .split_inclusive('\n')
@@ -553,6 +556,69 @@ pub fn mask_statement_secrets(text: &str, engine: DatabaseType) -> String {
     out
 }
 
+/// The value after every `pwd`, `password`, `secret`, `token` or `apiKey`
+/// field of a document-store request, up to the next `,`, `}`, `)` or line
+/// break outside its quotes.
+fn mask_document_secrets(text: &str) -> String {
+    const NAMES: [&str; 7] = [
+        "pwd", "password", "passwd", "secret", "token", "apikey", "api_key",
+    ];
+    let bytes = text.as_bytes();
+    let mut out = String::with_capacity(text.len());
+    let mut done = 0;
+    let mut i = 0;
+    while i < bytes.len() {
+        if !(bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+            i += 1;
+        }
+        let word = text[start..i].to_ascii_lowercase();
+        // `db.auth(user, password)`: the arguments have no names.
+        let call = matches!(word.as_str(), "auth" | "changeuserpassword");
+        if !call && !NAMES.iter().any(|name| word.ends_with(name)) {
+            continue;
+        }
+        let mut at = i;
+        while at < bytes.len() && matches!(bytes[at], b'"' | b'\'' | b' ' | b'\t') {
+            at += 1;
+        }
+        let opens = if call { b"(" as &[u8] } else { b":=" };
+        if !bytes.get(at).is_some_and(|b| opens.contains(b)) {
+            continue;
+        }
+        at += 1;
+        while at < bytes.len() && bytes[at].is_ascii_whitespace() {
+            at += 1;
+        }
+        let value = at;
+        let mut quote = None;
+        while at < bytes.len() {
+            match (quote, bytes[at]) {
+                (Some(_), b'\\') => at += 1,
+                (Some(q), b) if b == q => quote = None,
+                (None, b @ (b'"' | b'\'' | b'`')) => quote = Some(b),
+                (None, b')') => break,
+                (None, b',' | b'}' | b'\n') if !call => break,
+                _ => {}
+            }
+            at += 1;
+        }
+        let at = at.min(bytes.len());
+        if at > value {
+            out.push_str(&text[done..value]);
+            out.push_str(MASKED);
+            done = at;
+        }
+        i = at;
+    }
+    out.push_str(&text[done..]);
+    out
+}
+
 /// `text` without its values: every string, comment and binary literal is
 /// replaced and names, keywords and numbers stay. On a command engine only
 /// the names of the commands are left, since a key can say as much as a
@@ -564,6 +630,11 @@ pub fn mask_statement_secrets(text: &str, engine: DatabaseType) -> String {
 /// that might be a value.
 #[must_use]
 pub fn strip_statement_values(text: &str, engine: DatabaseType) -> Option<String> {
+    // Field names and values look alike in a document, so nothing of a
+    // request is certain to be only structure.
+    if engine.is_document_store() {
+        return None;
+    }
     if engine.is_command_engine() {
         let commands = sqlly_lang::redis::parse_script(text).ok()?;
         let names: Vec<String> = commands
@@ -2591,6 +2662,28 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn document_requests_lose_their_passwords_and_are_never_an_outline() {
+        let db = DatabaseType::MongoDb;
+        for (text, masked) in [
+            (
+                "db.createUser({user: \"a\", pwd: \"hun}ter\\\"2\", roles: []})",
+                "db.createUser({user: \"a\", pwd: ***, roles: []})",
+            ),
+            ("{\"apiKey\" : 'hunter2'}", "{\"apiKey\" : ***}"),
+            ("db.users.find({tokens: 1})", "db.users.find({tokens: 1})"),
+            ("db.auth('ana', 'hunter)2')", "db.auth(***)"),
+            (
+                "db.x.find({a: {password: \"é",
+                "db.x.find({a: {password: ***",
+            ),
+        ] {
+            assert_eq!(mask_statement_secrets(text, db), masked);
+        }
+        assert_eq!(strip_statement_values("db.a.find({ssn: 1})", db), None);
+        assert_eq!(statement_outline("db.a.find({ssn: 1})", Some(db)), None);
     }
 
     #[test]

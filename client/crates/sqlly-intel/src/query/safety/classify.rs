@@ -138,6 +138,13 @@ pub fn statement_kind_hint_for(db: DatabaseType, sql: &str) -> StatementKindHint
             Some(_) => StatementKindHint::Other,
         };
     }
+    if db.is_document_store() {
+        return match super::docstore::judge(db, sql) {
+            super::docstore::Judgement::Read => StatementKindHint::Select,
+            super::docstore::Judgement::Write { .. } => StatementKindHint::Dml,
+            super::docstore::Judgement::Unjudged => StatementKindHint::Other,
+        };
+    }
     let hint = kind_hint(sql, Destination::Engine(db));
     if db.is_http_warehouse() {
         return match (super::read_only::read_only_violation(db, sql), hint) {
@@ -163,6 +170,10 @@ pub fn changes_schema_for(db: DatabaseType, sql: &str) -> bool {
     }
     if db.is_kql() {
         return super::kusto::changes_schema(sql);
+    }
+    // The explorer lists containers on demand; nothing is cached to go stale.
+    if db.is_document_store() {
+        return false;
     }
     match db.connection_kind() {
         sqlly_core::ConnectionKind::SnowflakeHttp => return super::snowflake::changes_schema(sql),
@@ -299,6 +310,9 @@ pub fn classify_select_only_for(db: DatabaseType, sql: &str) -> SafetyClassifica
             ),
         };
     }
+    if db.is_document_store() {
+        return classify_docstore(db, sql);
+    }
     if db.is_http_warehouse() {
         return classify_http_warehouse(db, sql);
     }
@@ -313,6 +327,31 @@ pub fn classify_select_only_for(db: DatabaseType, sql: &str) -> SafetyClassifica
         );
     }
     classification
+}
+
+fn classify_docstore(db: DatabaseType, text: &str) -> SafetyClassification {
+    use super::docstore::{Judgement, judge};
+    if text.trim().is_empty() {
+        return SafetyClassification::blocked("empty query".to_string(), None);
+    }
+    match judge(db, text) {
+        Judgement::Read => SafetyClassification {
+            select_only: true,
+            reason: None,
+            blocked_span: None,
+        },
+        Judgement::Write { line, name, span } => SafetyClassification::blocked(
+            format!("line {line}: {name} is not a read-only command"),
+            Some(span),
+        ),
+        Judgement::Unjudged => SafetyClassification::blocked(
+            format!(
+                "a {} request is treated as a change until its client has read it",
+                db.display_name()
+            ),
+            None,
+        ),
+    }
 }
 
 /// No server-side layer stands behind the gate on these engines, so it

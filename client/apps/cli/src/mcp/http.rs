@@ -28,6 +28,8 @@ use rmcp::model::{
     ListResourceTemplatesResult, ListResourcesResult,
 };
 use serde_json::{Value, json};
+use sqlly_services::agent_hub::key::KEY_PREFIX;
+use sqlly_services::agent_hub::{AgentGate, HubStore, KEY_ENV, endpoint};
 use sqlly_services::mcp::host::{McpExecControl, ProgressCallback};
 use sqlly_services::mcp::proposals::sweep_expired;
 use tokio::sync::{broadcast, mpsc};
@@ -36,23 +38,125 @@ use tokio_stream::wrappers::{BroadcastStream, ReceiverStream};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use super::server::{SqllyMcp, build_host_and_idle};
+use super::server::{SqllyMcp, build_host, keyed_enough, prune_and_idle};
 use axum::extract::ConnectInfo;
 use sqlly_services::mcp::host::{FilePolicy, PolicySource};
 
 const MCP_SESSION_HEADER: &str = "mcp-session-id";
 const PROTOCOL_VERSION: &str = "2025-06-18";
 
+/// What one identity has open: the holder of the plain token, or one agent
+/// key. Nothing in it is shared with another.
 #[derive(Clone)]
-struct HttpState {
+struct Session {
     server: SqllyMcp,
-    bearer_token: String,
+    gate: Option<Arc<AgentGate>>,
     sessions: Arc<Mutex<HashSet<String>>>,
     in_flight: Arc<Mutex<HashMap<String, CancellationToken>>>,
     resource_tx: broadcast::Sender<String>,
 }
 
-fn generate_bearer_token() -> String {
+impl Session {
+    fn new(
+        workspace: Option<&PathBuf>,
+        gate: Option<Arc<AgentGate>>,
+        last_activity: Arc<Mutex<Instant>>,
+    ) -> Self {
+        Self {
+            server: SqllyMcp::new(build_host(workspace, gate.clone()), last_activity),
+            gate,
+            sessions: Arc::new(Mutex::new(HashSet::new())),
+            in_flight: Arc::new(Mutex::new(HashMap::new())),
+            resource_tx: broadcast::channel(64).0,
+        }
+    }
+
+    /// Stop what is running. Open event streams end once the last copy of
+    /// the session is gone.
+    fn close(&self) {
+        for (_, call) in self.in_flight.lock().drain() {
+            call.cancel();
+        }
+        self.sessions.lock().clear();
+        self.server.withdraw_client();
+    }
+}
+
+#[derive(Clone)]
+struct HttpState {
+    /// The plain token and its session; `None` when only keys are served.
+    open: Option<(String, Session)>,
+    agents: Arc<Mutex<HashMap<Uuid, Session>>>,
+    hub: HubStore,
+    workspace: Option<PathBuf>,
+    last_activity: Arc<Mutex<Instant>>,
+}
+
+impl HttpState {
+    /// Whose request this is. Asked for every request, so a revoked key is
+    /// turned away at once.
+    fn session(&self, headers: &HeaderMap) -> Result<Session, String> {
+        let token = bearer(headers).ok_or("unauthorized")?;
+        if !token.starts_with(KEY_PREFIX) {
+            return match &self.open {
+                Some((expected, session))
+                    if constant_time_eq(token.as_bytes(), expected.as_bytes()) =>
+                {
+                    keyed_enough(false)?;
+                    Ok(session.clone())
+                }
+                _ => Err("unauthorized".into()),
+            };
+        }
+        let key = self.hub.authenticate(token, Utc::now())?;
+        let mut agents = self.agents.lock();
+        if let Some(session) = agents.get(&key.id) {
+            // A renewed key starts over.
+            if session.gate.as_ref().is_some_and(|g| g.current().is_ok()) {
+                return Ok(session.clone());
+            }
+            session.close();
+        }
+        let gate = Arc::new(AgentGate::new(self.hub.clone(), &key));
+        let session = Session::new(
+            self.workspace.as_ref(),
+            Some(gate),
+            self.last_activity.clone(),
+        );
+        agents.insert(key.id, session.clone());
+        Ok(session)
+    }
+
+    /// Drop the sessions of keys that ended.
+    fn close_ended(&self) {
+        self.agents.lock().retain(|_, session| {
+            let good = session.gate.as_ref().is_some_and(|g| g.current().is_ok());
+            if !good {
+                session.close();
+            }
+            good
+        });
+        if let Some((_, session)) = &self.open
+            && keyed_enough(false).is_err()
+        {
+            session.close();
+        }
+    }
+
+    fn all(&self) -> Vec<Session> {
+        self.open
+            .iter()
+            .map(|(_, session)| session.clone())
+            .chain(self.agents.lock().values().cloned())
+            .collect()
+    }
+}
+
+fn unauthorized(why: String) -> Response {
+    (StatusCode::UNAUTHORIZED, Json(json!({ "error": why }))).into_response()
+}
+
+pub fn generate_bearer_token() -> String {
     let bytes: [u8; 32] = rand::rng().random();
     let mut out = String::with_capacity(64);
     for b in bytes {
@@ -73,20 +177,17 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     diff == 0
 }
 
-fn verify_bearer_auth(headers: &HeaderMap, expected: &str) -> bool {
-    let Some(raw) = headers.get(header::AUTHORIZATION) else {
-        return false;
-    };
-    let Ok(val) = raw.to_str() else {
-        return false;
-    };
-    let Some(token) = val
+/// Whether the request carries this token.
+pub fn verify_bearer_auth(headers: &HeaderMap, expected: &str) -> bool {
+    bearer(headers).is_some_and(|token| constant_time_eq(token.as_bytes(), expected.as_bytes()))
+}
+
+fn bearer(headers: &HeaderMap) -> Option<&str> {
+    let value = headers.get(header::AUTHORIZATION)?.to_str().ok()?;
+    value
         .strip_prefix("Bearer ")
-        .or_else(|| val.strip_prefix("bearer "))
-    else {
-        return false;
-    };
-    constant_time_eq(token.as_bytes(), expected.as_bytes())
+        .or_else(|| value.strip_prefix("bearer "))
+        .map(str::trim)
 }
 
 fn accepts_sse(headers: &HeaderMap) -> bool {
@@ -160,13 +261,10 @@ async fn handle_health() -> impl IntoResponse {
 }
 
 async fn handle_mcp_delete(State(state): State<HttpState>, headers: HeaderMap) -> Response {
-    if !verify_bearer_auth(&headers, &state.bearer_token) {
-        return (
-            StatusCode::UNAUTHORIZED,
-            Json(json!({ "error": "unauthorized" })),
-        )
-            .into_response();
-    }
+    let state = match state.session(&headers) {
+        Ok(session) => session,
+        Err(why) => return unauthorized(why),
+    };
     state.server.touch();
     if let Some(sid) = headers
         .get(MCP_SESSION_HEADER)
@@ -178,13 +276,10 @@ async fn handle_mcp_delete(State(state): State<HttpState>, headers: HeaderMap) -
 }
 
 async fn handle_mcp_get(State(state): State<HttpState>, headers: HeaderMap) -> Response {
-    if !verify_bearer_auth(&headers, &state.bearer_token) {
-        return (
-            StatusCode::UNAUTHORIZED,
-            Json(json!({ "error": "unauthorized" })),
-        )
-            .into_response();
-    }
+    let state = match state.session(&headers) {
+        Ok(session) => session,
+        Err(why) => return unauthorized(why),
+    };
     state.server.touch();
     let rx = state.resource_tx.subscribe();
     let stream = BroadcastStream::new(rx).filter_map(|item| match item {
@@ -203,13 +298,10 @@ async fn handle_mcp_post(
     headers: HeaderMap,
     Json(body): Json<Value>,
 ) -> Response {
-    if !verify_bearer_auth(&headers, &state.bearer_token) {
-        return (
-            StatusCode::UNAUTHORIZED,
-            Json(json!({ "error": "unauthorized" })),
-        )
-            .into_response();
-    }
+    let state = match state.session(&headers) {
+        Ok(session) => session,
+        Err(why) => return unauthorized(why),
+    };
     state.server.touch();
 
     let method = match body.get("method").and_then(|v| v.as_str()) {
@@ -417,7 +509,7 @@ async fn handle_mcp_post(
 }
 
 async fn dispatch_tool_call(
-    state: &HttpState,
+    state: &Session,
     id: Value,
     params: Value,
     control: McpExecControl,
@@ -449,6 +541,12 @@ pub async fn run_http(
     idle_override: Option<u64>,
     workspace: Option<PathBuf>,
 ) -> anyhow::Result<()> {
+    // The plain token opens everything, whatever the key would allow.
+    if std::env::var_os(KEY_ENV).is_some() {
+        anyhow::bail!(
+            "{KEY_ENV} does not limit `mcp --http`; remove the variable and let each client send its key as the bearer token, or run `sqlly-cli agents serve`"
+        );
+    }
     let socket_addr: SocketAddr = addr
         .parse()
         .map_err(|err| anyhow::anyhow!("invalid --http bind address `{addr}`: {err}"))?;
@@ -474,31 +572,15 @@ pub async fn run_http(
         None => (generate_bearer_token(), true),
     };
 
-    let (host, idle) = build_host_and_idle(idle_override, workspace);
     let last_activity = Arc::new(Mutex::new(Instant::now()));
-    let server = SqllyMcp::new(host, last_activity.clone());
-    let (resource_tx, _) = broadcast::channel::<String>(64);
-
+    let open = Session::new(workspace.as_ref(), None, last_activity.clone());
     let state = HttpState {
-        server: server.clone(),
-        bearer_token: bearer_token.clone(),
-        sessions: Arc::new(Mutex::new(HashSet::new())),
-        in_flight: Arc::new(Mutex::new(HashMap::new())),
-        resource_tx: resource_tx.clone(),
+        open: Some((bearer_token.clone(), open)),
+        agents: Arc::default(),
+        hub: HubStore::default(),
+        workspace,
+        last_activity,
     };
-    let sessions = state.sessions.clone();
-
-    let app = Router::new()
-        .route("/health", get(handle_health))
-        .route(
-            "/mcp",
-            post(handle_mcp_post)
-                .get(handle_mcp_get)
-                .delete(handle_mcp_delete),
-        )
-        .layer(axum::middleware::from_fn(enforce_local_only))
-        .with_state(state);
-
     let listener = tokio::net::TcpListener::bind(socket_addr).await?;
     let local_addr = listener.local_addr()?;
     if generated {
@@ -508,44 +590,122 @@ pub async fn run_http(
     } else {
         eprintln!("SQLLY MCP HTTP server listening on http://{local_addr}/mcp");
     }
+    serve(
+        listener,
+        state,
+        Some(prune_and_idle(idle_override)),
+        None,
+        CancellationToken::new(),
+    )
+    .await
+}
 
-    let presence_server = server.clone();
-    let shutdown = CancellationToken::new();
-    let shutdown_task = shutdown.clone();
-    tokio::spawn(async move {
+/// Serve agent keys, and nothing else, to this computer until told to stop.
+pub async fn run_agents(
+    port: u16,
+    workspace: Option<PathBuf>,
+    stop: CancellationToken,
+) -> anyhow::Result<()> {
+    sqlly_engines::duckdb::serve_only_ai();
+    let hub = HubStore::default();
+    hub.load().map_err(anyhow::Error::msg)?;
+    prune_and_idle(None);
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", port))
+        .await
+        .map_err(|error| anyhow::anyhow!("port {port} on this computer is not free: {error}"))?;
+    let url = endpoint::url(listener.local_addr()?.port());
+    let state = HttpState {
+        open: None,
+        agents: Arc::default(),
+        hub,
+        workspace,
+        last_activity: Arc::new(Mutex::new(Instant::now())),
+    };
+    eprintln!("Agent Hub is listening on {url}");
+    serve(listener, state, None, Some(url), stop).await
+}
+
+/// Runs until `stop`, or until nothing was asked for `idle` seconds. `url` is
+/// what to tell the app while this runs.
+async fn serve(
+    listener: tokio::net::TcpListener,
+    state: HttpState,
+    idle: Option<u64>,
+    url: Option<String>,
+    stop: CancellationToken,
+) -> anyhow::Result<()> {
+    let app = Router::new()
+        .route("/health", get(handle_health))
+        .route(
+            "/mcp",
+            post(handle_mcp_post)
+                .get(handle_mcp_get)
+                .delete(handle_mcp_delete),
+        )
+        .layer(axum::middleware::from_fn(enforce_local_only))
+        .with_state(state.clone());
+
+    let maintained = state.clone();
+    let closing = state.clone();
+    let stopped = stop.clone();
+    let announced = url.clone();
+    let maintenance = tokio::spawn(async move {
         loop {
+            if let Some(url) = &announced
+                && let Err(error) = endpoint::announce(maintained.hub.dir(), url, Utc::now())
+            {
+                tracing::warn!("could not record the endpoint: {error}");
+            }
             tokio::time::sleep(Duration::from_secs(5)).await;
             let _ = sweep_expired(Utc::now());
-            if sessions.lock().is_empty() {
-                server.withdraw_client();
-            } else {
-                server.announce_client();
+            maintained.close_ended();
+            for session in maintained.all() {
+                if session.sessions.lock().is_empty() {
+                    session.server.withdraw_client();
+                } else {
+                    session.server.announce_client();
+                }
+                for uri in session.server.poll_updated_resource_uris() {
+                    let notif = json!({
+                        "jsonrpc": "2.0",
+                        "method": "notifications/resources/updated",
+                        "params": { "uri": uri },
+                    });
+                    let _ = session.resource_tx.send(notif.to_string());
+                }
             }
-            for uri in server.poll_updated_resource_uris() {
-                let notif = json!({
-                    "jsonrpc": "2.0",
-                    "method": "notifications/resources/updated",
-                    "params": { "uri": uri },
-                });
-                let _ = resource_tx.send(notif.to_string());
-            }
-            if last_activity.lock().elapsed() > Duration::from_secs(idle) {
+            if idle.is_some_and(|idle| {
+                maintained.last_activity.lock().elapsed() > Duration::from_secs(idle)
+            }) {
                 tracing::info!("HTTP MCP idle timeout; exiting");
-                shutdown_task.cancel();
+                stop.cancel();
+            }
+            if stop.is_cancelled() {
                 break;
             }
         }
     });
-
     axum::serve(
         listener,
         app.into_make_service_with_connect_info::<SocketAddr>(),
     )
     .with_graceful_shutdown(async move {
-        shutdown.cancelled().await;
+        stopped.cancelled().await;
+        // Event streams stay open until their session is gone, and a
+        // graceful end waits for them.
+        for session in closing.all() {
+            session.close();
+        }
+        closing.agents.lock().clear();
     })
     .await?;
-    presence_server.withdraw_client();
+    maintenance.abort();
+    for session in state.all() {
+        session.server.withdraw_client();
+    }
+    if url.is_some() {
+        endpoint::withdraw(state.hub.dir());
+    }
     Ok(())
 }
 

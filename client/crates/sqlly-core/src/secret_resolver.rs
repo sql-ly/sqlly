@@ -18,6 +18,7 @@ pub fn resolve_secret(secret_ref: &SecretRef) -> StudioResult<String> {
             StudioError::Authentication(format!("secret env var '{}' is not set", secret_ref.key))
         }),
         SecretProvider::MacOsKeychain => keychain_password(&secret_ref.key),
+        SecretProvider::External => Err(crate::external_secret::not_read_here()),
     }
 }
 

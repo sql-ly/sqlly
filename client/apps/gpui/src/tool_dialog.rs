@@ -38,7 +38,10 @@ pub enum ToolScope {
 
 /// Routing captured when a tool dialog opens: the profile it was opened for
 /// and that profile's route-aware services. A profile switch after open must
-/// not redirect in-flight admin work, so dialogs never re-resolve either.
+/// not redirect in-flight admin work, so dialogs never re-resolve either. Nor
+/// must an edit of its saved tunnel: the profile holds the hops themselves and
+/// no longer names the tunnel. One whose tunnel is gone still does, and cannot
+/// connect.
 #[derive(Clone)]
 pub struct ToolDialogContext {
     pub profile: ConnectionProfile,
@@ -46,7 +49,16 @@ pub struct ToolDialogContext {
 }
 
 impl ToolDialogContext {
-    pub fn new(profile: ConnectionProfile, services: Services) -> Self {
+    pub fn new(mut profile: ConnectionProfile, services: Services) -> Self {
+        // Hops that it already holds are the ones of what it was made for.
+        let held = profile.inline_transport();
+        if crate::connection::ConnectionStore::resolve_tunnel_profile(&mut profile).is_ok()
+            && profile.tunnel_profile.take().is_some()
+            && !held.is_empty()
+        {
+            profile.ssh_tunnel = held.ssh.clone();
+            profile.transport = held;
+        }
         Self {
             profile: crate::mutation_review::with_approved_changes_policy(profile),
             services,
@@ -228,8 +240,10 @@ pub(crate) const MASKED_CELL: &str = "\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u
 /// include / exclude overrides, with the same precedence as the results
 /// grid. Tool grids have no single source table, so a table-scoped rule
 /// applies to every column of that name, and one for all columns of a table
-/// when `words`, the names in the query, include the table.
+/// when `words`, the names in the query, include the table. `engine` is the
+/// one that named the columns, if it is known.
 pub(crate) fn masked_column_indices(
+    engine: Option<sqlly_core::DatabaseType>,
     columns: &[ResultColumn],
     rules: &crate::masking_rules::MaskingRules,
     overrides: &sqlly_core::MaskingOverrides,
@@ -239,7 +253,14 @@ pub(crate) fn masked_column_indices(
         .iter()
         .enumerate()
         .filter(|(_, c)| {
-            crate::masking_rules::should_mask_result(rules, overrides, &c.name, None, Some(words))
+            crate::masking_rules::should_mask_column_of(
+                engine,
+                rules,
+                overrides,
+                &c.name,
+                None,
+                Some(words),
+            )
         })
         .map(|(i, _)| i)
         .collect()
@@ -252,12 +273,42 @@ pub(crate) fn masked_in_results_of(
     sql: &str,
     profile: &sqlly_core::ConnectionProfile,
 ) -> Vec<usize> {
+    let engine = Some(profile.database_type);
+    if result_is_hidden(engine, Some(sql), profile) {
+        return (0..columns.len()).collect();
+    }
+    masked_in_results_from(engine, columns, sql, profile)
+}
+
+/// Whether nothing of the result of `sql` may be shown, because a document
+/// store can return a masked value under another name. See
+/// [`hides_whole_result`](sqlly_services::masking::hides_whole_result).
+pub(crate) fn result_is_hidden(
+    engine: Option<sqlly_core::DatabaseType>,
+    sql: Option<&str>,
+    profile: &sqlly_core::ConnectionProfile,
+) -> bool {
+    let rules =
+        <crate::masking_rules::MaskingRules as crate::preferences::MaskingRulesFile>::load();
+    let saved = crate::connection::ConnectionStore::global().last_masking(profile.id.0);
+    let overrides = saved.as_ref().unwrap_or(&profile.masking);
+    sqlly_services::masking::hides_whole_result(engine, &rules, overrides, sql)
+}
+
+/// [`masked_in_results_of`] where the engine that named the columns may be
+/// another one than that of `profile`, or not known.
+pub(crate) fn masked_in_results_from(
+    engine: Option<sqlly_core::DatabaseType>,
+    columns: &[ResultColumn],
+    sql: &str,
+    profile: &sqlly_core::ConnectionProfile,
+) -> Vec<usize> {
     let rules =
         <crate::masking_rules::MaskingRules as crate::preferences::MaskingRulesFile>::load();
     let saved = crate::connection::ConnectionStore::global().last_masking(profile.id.0);
     let overrides = saved.unwrap_or_else(|| profile.masking.clone());
-    let words = sqlly_services::masking::identifiers_on(Some(profile.database_type), sql);
-    let mut masked = masked_column_indices(columns, &rules, &overrides, &words);
+    let words = sqlly_services::masking::identifiers_on(engine, sql);
+    let mut masked = masked_column_indices(engine, columns, &rules, &overrides, &words);
     // The formats chosen per column in Settings: a mask among them counts too.
     let mut own = saved_formats();
     if own.column_overrides.keys().any(|key| key.contains('.')) {
@@ -266,6 +317,9 @@ pub(crate) fn masked_in_results_of(
     }
     let hints = crate::query_format::parse(sql);
     crate::result_cell_format::inject_directive_masks(&mut own, columns, &hints);
+    if engine.is_none_or(sqlly_core::DatabaseType::is_document_store) {
+        crate::result_cell_format::inject_masks_of_fields(&mut own, columns, &hints);
+    }
     let asked = columns.iter().enumerate();
     let asked = asked.filter(|(_, column)| {
         let own = own.column_overrides.get(&column.name);
@@ -302,6 +356,17 @@ fn saved_formats() -> crate::preferences::ResultFormattingPreferences {
     crate::preferences::ResultFormattingPreferences::load()
 }
 
+/// The columns with a Mask among the formats chosen in Settings, some of them
+/// written `table.column`.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn masked_formats() -> Vec<String> {
+    let formats = saved_formats().column_overrides.into_iter();
+    formats
+        .filter(|(_, format)| format.kind == crate::preferences::ResultKind::Mask)
+        .map(|(name, _)| name)
+        .collect()
+}
+
 /// The columns with a Mask among the formats chosen in Settings, without the
 /// table some of them name.
 #[cfg(not(target_arch = "wasm32"))]
@@ -335,7 +400,14 @@ pub(crate) fn table_column_is_masked(
         Some(table) => sqlly_services::masking::table_column_is_masked(
             &rules, &overrides, schema, table, column,
         ),
-        None => crate::masking_rules::should_mask_result(&rules, &overrides, column, None, None),
+        None => crate::masking_rules::should_mask_column_of(
+            Some(profile.database_type),
+            &rules,
+            &overrides,
+            column,
+            None,
+            None,
+        ),
     };
     let formats = saved_formats();
     let mut formats = formats.column_overrides.iter();
@@ -344,6 +416,21 @@ pub(crate) fn table_column_is_masked(
             let name = name.rsplit('.').next().unwrap_or(name);
             format.kind == crate::preferences::ResultKind::Mask && name.eq_ignore_ascii_case(column)
         })
+}
+
+/// `error` of `sql` without the values of masked columns that it quotes.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn error_with_masks(
+    error: &str,
+    sql: &str,
+    profile: &sqlly_core::ConnectionProfile,
+) -> String {
+    let rules =
+        <crate::masking_rules::MaskingRules as crate::preferences::MaskingRulesFile>::load();
+    let saved = crate::connection::ConnectionStore::global().last_masking(profile.id.0);
+    let overrides = saved.unwrap_or_else(|| profile.masking.clone());
+    let engine = profile.database_type;
+    sqlly_services::masking::mask_error_values_on(engine, &rules, &overrides, sql, error)
 }
 
 /// The saved masks that [`masked_in_results_of`] goes by, to tell when a view
@@ -1681,9 +1768,10 @@ mod tests {
                 ],
             ],
         };
+        let sql = Some(sqlly_core::DatabaseType::Postgres);
         let rules = crate::masking_rules::MaskingRules::default();
         let mut overrides = sqlly_core::MaskingOverrides::default();
-        let masked = masked_column_indices(&set.columns, &rules, &overrides, &[]);
+        let masked = masked_column_indices(sql, &set.columns, &rules, &overrides, &[]);
         assert_eq!(masked, [1], "the default `*token*` pattern");
         let shown = set.masked_for_display(&masked);
         assert_eq!(shown.rows[0][1], CellValue::String(MASKED_CELL.into()));
@@ -1700,7 +1788,7 @@ mod tests {
             scope: sqlly_core::RuleScope::ColumnName,
         });
         assert_eq!(
-            masked_column_indices(&set.columns, &rules, &overrides, &[]),
+            masked_column_indices(sql, &set.columns, &rules, &overrides, &[]),
             [2]
         );
         // Masking switched off masks nothing.
@@ -1708,7 +1796,7 @@ mod tests {
             enabled: false,
             ..Default::default()
         };
-        assert!(masked_column_indices(&set.columns, &off, &overrides, &[]).is_empty());
+        assert!(masked_column_indices(sql, &set.columns, &off, &overrides, &[]).is_empty());
     }
 
     #[test]

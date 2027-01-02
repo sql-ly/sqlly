@@ -6,6 +6,7 @@ mod imp {
     use std::sync::{Arc, Mutex};
     use std::time::Instant;
 
+    use crate::agent_hub::AgentGate;
     use crate::agent_tools::ServicesToolHost;
     use crate::catalog::TenantScopePolicy;
     use crate::masking::MaskingRules;
@@ -22,7 +23,7 @@ mod imp {
     use sqlly_lang::sqlmodel::DatabaseType;
     use uuid::Uuid;
 
-    use crate::mcp::audit::{AuditApproval, AuditOutcome, AuditRecord};
+    use crate::mcp::audit::{AuditAgent, AuditApproval, AuditOutcome, AuditRecord};
     use crate::mcp::break_glass::BreakGlassGrant;
     use crate::mcp::pii::{MaskSummary, PiiPolicy};
     use crate::mcp::policy::{MAX_CELL_CHARS_HARD_CAP, McpPolicy};
@@ -73,6 +74,14 @@ mod imp {
 
     pub trait AuditSink: Send + Sync {
         fn record(&self, record: AuditRecord);
+
+        /// Record what an agent did with its own key. The answer is withheld
+        /// when this fails, so nothing leaves without a trace.
+        fn record_agent(&self, record: AuditRecord, sql: Option<&str>) -> Result<(), String> {
+            let _ = sql;
+            self.record(record);
+            Ok(())
+        }
     }
 
     pub struct FileAuditSink;
@@ -83,6 +92,30 @@ mod imp {
                 tracing::warn!("mcp audit append failed: {error}");
             }
         }
+
+        fn record_agent(&self, record: AuditRecord, sql: Option<&str>) -> Result<(), String> {
+            crate::mcp::audit::append(&record)?;
+            crate::agent_hub::trail::record(&record, sql)
+        }
+    }
+
+    /// The connection rules, narrowed to one agent key.
+    struct KeyPolicy {
+        gate: Arc<AgentGate>,
+        base: Arc<dyn PolicySource>,
+    }
+
+    impl PolicySource for KeyPolicy {
+        fn load(&self) -> McpPolicy {
+            self.gate.narrow(self.base.load())
+        }
+    }
+
+    /// The key of a session, and the services as they were before it narrowed
+    /// them. Those are only for reads the gate has already judged.
+    struct Agent {
+        gate: Arc<AgentGate>,
+        unscoped: Services,
     }
 
     #[cfg(test)]
@@ -247,6 +280,7 @@ mod imp {
         /// of them.
         proposed: Mutex<Vec<Uuid>>,
         pub(in crate::mcp) schemas: crate::mcp::explore::SchemaCache,
+        agent: Option<Agent>,
         pub(in crate::mcp) lists: TableLists,
     }
 
@@ -293,7 +327,113 @@ mod imp {
                 log: Mutex::new(Vec::new()),
                 proposed: Mutex::new(Vec::new()),
                 schemas: Default::default(),
+                agent: None,
             }
+        }
+
+        /// Serve one agent key: everything this host does from here on stays
+        /// within its scope. Call it last, once the services are complete.
+        pub fn with_agent(mut self, gate: Arc<AgentGate>) -> Self {
+            let unscoped = self.services.clone();
+            self.services = gate.wrap(unscoped.clone());
+            self.policy = Arc::new(KeyPolicy {
+                gate: gate.clone(),
+                base: self.policy,
+            });
+            self.agent = Some(Agent { gate, unscoped });
+            self
+        }
+
+        pub fn agent(&self) -> Option<&Arc<AgentGate>> {
+            self.agent.as_ref().map(|agent| &agent.gate)
+        }
+
+        pub(in crate::mcp) fn agent_key(&self) -> Option<Uuid> {
+            self.agent().map(|gate| gate.key_id())
+        }
+
+        /// Whether to offer a tool to this session at all.
+        pub fn offers_tool(&self, tool: &str) -> bool {
+            self.agent().is_none_or(|gate| gate.offers_tool(tool))
+        }
+
+        fn admit(&self, tool: &str) -> Result<(), String> {
+            let Some(gate) = self.agent() else {
+                return Ok(());
+            };
+            gate.admit_tool(tool)?;
+            if gate.scope_changed() {
+                self.schemas.clear();
+            }
+            Ok(())
+        }
+
+        /// Withhold a finished answer when the key ended meanwhile.
+        fn still_open(&self) -> Result<(), String> {
+            self.agent().map_or(Ok(()), |gate| gate.current().map(drop))
+        }
+
+        /// For tools that do their work outside this host: checks and logs
+        /// the call of a keyed session.
+        pub fn admit_outside(&self, tool: &str) -> Result<(), String> {
+            if self.agent.is_none() {
+                return Ok(());
+            }
+            self.audited_sync(tool, None, None, None, || {
+                self.check_rate_limit(RateClass::Query)?;
+                Ok(((), None))
+            })
+        }
+
+        pub(in crate::mcp) fn note_author(&self) -> crate::mcp::memory::Author {
+            use crate::mcp::memory::Author;
+            match self.agent().map(|gate| (gate.key_id(), gate.current())) {
+                None => Author::Any(None),
+                Some((id, Ok(key))) if !key.scope.restricts_objects() => Author::Any(Some(id)),
+                Some((id, _)) => Author::Only(id),
+            }
+        }
+
+        /// The text of a query the wrapped services will not see.
+        pub(in crate::mcp) async fn agent_sql(
+            &self,
+            profile: &ConnectionProfile,
+            sql: &str,
+        ) -> Result<String, String> {
+            match &self.agent {
+                Some(agent) => {
+                    agent
+                        .gate
+                        .admit_query(agent.unscoped.metadata.as_ref(), profile, sql)
+                        .await
+                }
+                None => Ok(sql.to_string()),
+            }
+        }
+
+        /// For tools that open a table without SQL.
+        pub(in crate::mcp) async fn agent_whole_table(
+            &self,
+            profile: &ConnectionProfile,
+            table: &str,
+        ) -> Result<(), String> {
+            let Some(agent) = &self.agent else {
+                return Ok(());
+            };
+            let (schema, name) = split_schema_object(table);
+            agent
+                .gate
+                .check_whole_table(
+                    agent.unscoped.metadata.as_ref(),
+                    profile,
+                    schema.unwrap_or_default(),
+                    name,
+                )
+                .await
+        }
+
+        pub(in crate::mcp) fn count_agent_rows(&self, rows: usize) -> Result<(), String> {
+            self.agent().map_or(Ok(()), |gate| gate.count_rows(rows))
         }
 
         pub(in crate::mcp) fn session_log(&self) -> Vec<AuditRecord> {
@@ -462,6 +602,9 @@ mod imp {
         }
 
         fn check_rate_limit_n(&self, class: RateClass, n: u32) -> Result<(), String> {
+            if let Some(gate) = self.agent() {
+                gate.take(class, n)?;
+            }
             let policy = self.policy.load();
             // Its limits are not known then, and waiting does not help.
             policy.readable()?;
@@ -515,7 +658,7 @@ mod imp {
             outcome: AuditOutcome,
             proposal_id: Option<Uuid>,
             approval: Option<AuditApproval>,
-        ) {
+        ) -> Result<(), String> {
             let note = self.break_glass_audit_note(tool, connection_id, &outcome);
             let record = AuditRecord {
                 ts: Utc::now(),
@@ -531,13 +674,23 @@ mod imp {
                 proposal_id,
                 approval,
                 note,
+                agent: self.agent().map(|gate| AuditAgent {
+                    key: gate.key_id(),
+                    name: gate.label().to_string(),
+                }),
             };
             let mut log = self.log.lock().unwrap();
             if log.len() < MAX_SESSION_LOG {
                 log.push(record.clone());
             }
             drop(log);
+            if self.agent.is_some() {
+                return self.audit.record_agent(record, sql).map_err(|error| {
+                    format!("refused: the activity log could not be written, so nothing was returned: {error}")
+                });
+            }
             self.audit.record(record);
+            Ok(())
         }
 
         fn is_refusal_message(message: &str) -> bool {
@@ -554,7 +707,11 @@ mod imp {
         ) -> Result<T, String> {
             let start = Instant::now();
             let (connection_id, connection_name) = self.audit_connection(connection);
-            let result = work.await;
+            let result = match self.admit(tool) {
+                Ok(()) => work.await,
+                Err(why) => Err(why),
+            };
+            let result = result.and_then(|value| self.still_open().map(|()| value));
             let duration_ms = start.elapsed().as_millis() as u64;
             match result {
                 Ok((value, rows)) => {
@@ -569,7 +726,7 @@ mod imp {
                         AuditOutcome::Ok,
                         None,
                         None,
-                    );
+                    )?;
                     Ok(value)
                 }
                 Err(message) => {
@@ -589,7 +746,7 @@ mod imp {
                         outcome,
                         None,
                         None,
-                    );
+                    )?;
                     Err(message)
                 }
             }
@@ -605,7 +762,10 @@ mod imp {
         ) -> Result<T, String> {
             let start = Instant::now();
             let (connection_id, connection_name) = self.audit_connection(connection);
-            let result = work();
+            let result = self
+                .admit(tool)
+                .and_then(|()| work())
+                .and_then(|value| self.still_open().map(|()| value));
             let duration_ms = start.elapsed().as_millis() as u64;
             match result {
                 Ok((value, rows)) => {
@@ -620,7 +780,7 @@ mod imp {
                         AuditOutcome::Ok,
                         None,
                         None,
-                    );
+                    )?;
                     Ok(value)
                 }
                 Err(message) => {
@@ -640,7 +800,7 @@ mod imp {
                         outcome,
                         None,
                         None,
-                    );
+                    )?;
                     Err(message)
                 }
             }
@@ -783,7 +943,11 @@ mod imp {
             self.audited("list_databases", Some(connection), None, None, async {
                 self.check_rate_limit(RateClass::Query)?;
                 let profile = self.resolve_runtime_profile_without_database(connection)?;
-                let names = self.lists.database_names(&profile).await?;
+                let mut names = self.lists.database_names(&profile).await?;
+                // The lists see the whole server, a key only its own part.
+                if let Some(gate) = self.agent() {
+                    names.retain(|name| gate.open(&profile, Some(name)).is_ok());
+                }
                 if names.is_empty() {
                     Ok(("(no databases)".into(), Some(0)))
                 } else {
@@ -2853,7 +3017,8 @@ mod imp {
                             let client = sqlly_engines::bigquery::open_client(&profile)
                                 .await
                                 .map_err(|error| error.to_string())?;
-                            let dry = sqlly_engines::bigquery::dry_run(&client, sql)
+                            let sql = self.agent_sql(&profile, sql).await?;
+                            let dry = sqlly_engines::bigquery::dry_run(&client, &sql)
                                 .await
                                 .map_err(|error| error.to_string())?;
                             Ok((estimate_from_bigquery_dry_run(&dry, &profile), None))
@@ -2879,8 +3044,8 @@ mod imp {
                                 })?;
                             let mut events = handle.events;
                             let mut payload: Option<String> = None;
-                            while let Some(event) = events.recv().await {
-                                match event {
+                            loop {
+                                match events.recv().await.unwrap_or(QueryEvent::Cancelled) {
                                     QueryEvent::Rows { index: 0, rows } => {
                                         if payload.is_none()
                                             && let Some(first_row) = rows.first()
@@ -2892,7 +3057,10 @@ mod imp {
                                     QueryEvent::Error { message } => {
                                         return Err(self.error_for_agent(&profile, sql, message));
                                     }
-                                    QueryEvent::Completed { .. } | QueryEvent::Cancelled => break,
+                                    QueryEvent::Completed { .. } => break,
+                                    QueryEvent::Cancelled => {
+                                        return Err(crate::query::STOPPED_EARLY.into());
+                                    }
                                     _ => {}
                                 }
                             }
@@ -2937,9 +3105,17 @@ mod imp {
                 ProposalKind::Results => "open_result_window",
                 ProposalKind::Command => "run_app_command",
             };
+            // A key names itself. Without one, the name a client gives may not
+            // pass for a key, or it would inherit the approvals of that key.
+            let client = match self.agent() {
+                Some(gate) => Some(gate.label().to_string()),
+                None => client.filter(|name| !name.contains("(key …")),
+            };
             let start = Instant::now();
             let (connection_id, connection_name) = self.audit_connection(Some(connection));
-            let result: Result<Proposal, String> = async { match kind {
+            let result: Result<Proposal, String> = async {
+                self.admit(tool)?;
+                match kind {
                 ProposalKind::Write => {
                     let ws = self.workspace();
                     if ws.config.read_only == Some(true) {
@@ -2997,13 +3173,15 @@ mod imp {
                             self.check_sql_tables_allowed(&tp, &profile, sql).await?;
                         }
                     }
-                    let proposal = crate::mcp::proposals::new_proposal_with_client(
+                    self.check_agent_change(connection, database, sql)?;
+                    let mut proposal = crate::mcp::proposals::new_proposal_with_client(
                         kind.clone(),
                         profile.id.0,
                         Some(db),
                         Some(sql.to_string()),
                         client,
                     );
+                    proposal.agent_key = self.agent_key();
                     write_proposal(&proposal)?;
                     self.proposed.lock().unwrap().push(proposal.id);
                     Ok(proposal)
@@ -3012,20 +3190,23 @@ mod imp {
                     self.check_rate_limit(RateClass::Query)?;
                     let (profile, db, _) =
                         self.resolve_runtime_profile_ex(connection, database, Purpose::Open)?;
-                    let proposal = crate::mcp::proposals::new_proposal_with_client(
+                    let mut proposal = crate::mcp::proposals::new_proposal_with_client(
                         kind.clone(),
                         profile.id.0,
                         Some(db).filter(|db| !db.is_empty()),
                         sql.map(str::to_string),
                         client,
                     );
+                    proposal.agent_key = self.agent_key();
                     write_proposal(&proposal)?;
                     Ok(proposal)
                 }
                 ProposalKind::Diagram | ProposalKind::Results | ProposalKind::Command => {
                     Err("use the dedicated workspace tools for this".into())
                 }
-            }}.await;
+                }
+            }
+            .await;
             let duration_ms = start.elapsed().as_millis() as u64;
             match result {
                 Ok(proposal) => {
@@ -3044,7 +3225,14 @@ mod imp {
                         AuditOutcome::Ok,
                         Some(proposal.id),
                         approval,
-                    );
+                    )
+                    .inspect_err(|_| {
+                        let _ = crate::mcp::proposals::update_status(
+                            proposal.id,
+                            crate::mcp::proposals::ProposalStatus::Rejected,
+                            None,
+                        );
+                    })?;
                     Ok(proposal)
                 }
                 Err(message) => {
@@ -3064,7 +3252,7 @@ mod imp {
                         outcome,
                         None,
                         None,
-                    );
+                    )?;
                     Err(message)
                 }
             }
@@ -3072,7 +3260,40 @@ mod imp {
 
         pub fn proposal_status(&self, id: Uuid) -> Result<Option<Proposal>, String> {
             self.audited_sync("get_proposal_status", None, None, None, || {
-                read_proposal(id).map(|proposal| (proposal, None))
+                let own = |proposal: &Proposal| {
+                    self.agent.is_none() || proposal.agent_key == self.agent_key()
+                };
+                read_proposal(id).map(|proposal| (proposal.filter(own), None))
+            })
+        }
+
+        /// Whether the key of this session may propose this change. Reads the
+        /// tables of the database when the key is limited to some.
+        fn check_agent_change(
+            &self,
+            connection: &str,
+            database: Option<&str>,
+            sql: &str,
+        ) -> Result<(), String> {
+            let Some(agent) = &self.agent else {
+                return Ok(());
+            };
+            let key = agent.gate.current()?;
+            if !key.scope.propose_changes {
+                return Err("refused: this agent key may not propose changes".into());
+            }
+            if !key.scope.restricts_objects() {
+                return Ok(());
+            }
+            let (profile, database, _) =
+                self.resolve_runtime_profile_ex(connection, database, Purpose::Read)?;
+            tokio::task::block_in_place(|| {
+                tokio::runtime::Handle::current().block_on(agent.gate.check_change(
+                    agent.unscoped.metadata.as_ref(),
+                    &profile,
+                    &database,
+                    sql,
+                ))
             })
         }
 
@@ -3901,6 +4122,14 @@ mod imp {
                         .into(),
                 );
             }
+            // The table policy and masking read SQL. They cannot follow a
+            // document request, so an agent gets none.
+            if profile.database_type.is_document_store() && purpose != Purpose::Open {
+                return Err(format!(
+                    "refused: agents cannot query {} through SQLly",
+                    profile.database_type.display_name()
+                ));
+            }
             if !policy.allows_connection(id) {
                 if policy.effective_mode(id) == crate::mcp::policy::ConnectionMode::Locked {
                     return Err(
@@ -3993,6 +4222,9 @@ mod imp {
                 None => return Err("connect to a database first: pass database=…".to_string()),
             };
             runtime.database = Some(database.clone()).filter(|db| !db.is_empty());
+            if let Some(gate) = self.agent() {
+                gate.open(&runtime, Some(&database))?;
+            }
             Ok((runtime, database, bg))
         }
 
@@ -4399,10 +4631,14 @@ mod imp {
                 .execute(&explain_profile, capture_sql, 256)
                 .await
                 .map_err(|error| self.error_for_agent(profile, sql, error.to_string()))?;
+            let mut unfinished = CancelOnDrop {
+                queries: self.services.queries.clone(),
+                task_id: Some(handle.task_id),
+            };
             let mut events = handle.events;
             let mut lines: Vec<String> = Vec::new();
-            while let Some(event) = events.recv().await {
-                match event {
+            loop {
+                match events.recv().await.unwrap_or(QueryEvent::Cancelled) {
                     QueryEvent::Rows { rows: batch, .. } => {
                         for row in batch {
                             let cells: Vec<String> = row.iter().map(cell_to_string).collect();
@@ -4416,12 +4652,15 @@ mod imp {
                         }
                     }
                     QueryEvent::Error { message } => {
+                        unfinished.task_id = None;
                         return Err(self.error_for_agent(profile, sql, message));
                     }
-                    QueryEvent::Completed { .. } | QueryEvent::Cancelled => break,
+                    QueryEvent::Completed { .. } => break,
+                    QueryEvent::Cancelled => return Err(crate::query::STOPPED_EARLY.into()),
                     _ => {}
                 }
             }
+            unfinished.task_id = None;
             if lines.is_empty() {
                 return Err("engine returned an empty execution plan".into());
             }
@@ -4836,21 +5075,68 @@ mod imp {
                     clicked: ClickedRole::Table,
                 },
             };
-            let doc = crate::ddl::fetch_ddl_document(
-                self.services.queries.as_ref(),
-                profile,
-                database,
-                &target,
-            )
-            .await
-            .map_err(|e| e.to_string())?;
+            // Written from the system catalog, which a scoped query cannot
+            // read, so the object is judged first.
+            let mut queries = &self.services.queries;
+            if let Some(agent) = &self.agent {
+                if !matches!(target, NavigationTarget::Table { .. })
+                    && agent.gate.restricts_objects()?
+                {
+                    return Err("refused: definitions of routines and types are not available to an agent key that is limited to some tables or columns".into());
+                }
+                agent
+                    .gate
+                    .sees_whole(
+                        agent.unscoped.metadata.as_ref(),
+                        profile,
+                        database,
+                        schema_opt.unwrap_or_default(),
+                        bare,
+                    )
+                    .await?;
+                queries = &agent.unscoped.queries;
+            }
+            let doc = crate::ddl::fetch_ddl_document(queries.as_ref(), profile, database, &target)
+                .await
+                .map_err(|e| e.to_string())?;
             if let Some(err) = doc.error {
                 return Err(err);
             }
             if let Some(src) = doc.sources.first() {
+                if let Some(agent) = &self.agent {
+                    agent
+                        .gate
+                        .admit_definition(
+                            agent.unscoped.metadata.as_ref(),
+                            profile,
+                            database,
+                            &src.body,
+                        )
+                        .await?;
+                }
                 Ok(src.body.clone())
             } else {
                 Err(format!("no DDL returned for `{object}`"))
+            }
+        }
+    }
+
+    /// Stops a statement whose reader went away, as when a request times out
+    /// or its client leaves. Clear `task_id` once the statement has ended.
+    struct CancelOnDrop {
+        queries: Arc<dyn crate::query::QueryExecutor>,
+        task_id: Option<String>,
+    }
+
+    impl Drop for CancelOnDrop {
+        fn drop(&mut self) {
+            if let Some(task_id) = self.task_id.take()
+                && let Ok(runtime) = tokio::runtime::Handle::try_current()
+            {
+                let queries = self.queries.clone();
+                runtime.spawn(async move {
+                    let _ = queries.cancel(&task_id).await;
+                });
             }
         }
     }
@@ -4882,7 +5168,7 @@ mod imp {
             })?;
             runtime.runtime_cloud_iam_token = Some(token);
         }
-        if runtime.authentication.is_cloud_iam() && runtime.runtime_cloud_iam_token.is_none() {
+        if runtime.needs_cloud_iam_token() && runtime.runtime_cloud_iam_token.is_none() {
             if let Ok(token) = std::env::var("SQLLY_CLOUD_IAM_TOKEN") {
                 runtime.runtime_cloud_iam_token = Some(token);
             } else {
@@ -5144,7 +5430,7 @@ mod imp {
         (if ty.is_empty() { "unknown".into() } else { ty }, nullable)
     }
 
-    fn plan_dialect_for(db: DatabaseType) -> Option<sqlly_intel::plans::PlanDialect> {
+    pub(crate) fn plan_dialect_for(db: DatabaseType) -> Option<sqlly_intel::plans::PlanDialect> {
         use sqlly_intel::plans::PlanDialect;
         use sqlly_lang::sqlmodel::Dialect;
         match db {
@@ -5525,7 +5811,7 @@ mod imp {
             .ok_or_else(|| "unknown connection; call list_connections".to_string())
     }
 
-    pub(in crate::mcp) fn default_schema(profile: &ConnectionProfile) -> String {
+    pub(crate) fn default_schema(profile: &ConnectionProfile) -> String {
         use sqlly_lang::sqlmodel::DatabaseType;
         match profile.database_type {
             DatabaseType::SqlServer | DatabaseType::AzureSqlDatabase => "dbo".into(),

@@ -8,7 +8,7 @@ use async_trait::async_trait;
 use crate::catalog::{
     Answer, DecisionError, DecisionProvider, DecisionRequest, DecisionResponse, Question,
 };
-use crate::ollama::ensure_rustls_provider;
+use crate::outbound::{Feature, send_to_model};
 
 use super::error::JevError;
 
@@ -50,7 +50,7 @@ impl Default for JevConfig {
 
 /// A reusable client bound to one Jev endpoint and model.
 pub struct JevClient {
-    http: reqwest::Client,
+    http: crate::outbound::Client,
     base_url: String,
     model: String,
     api_key: String,
@@ -71,11 +71,11 @@ impl JevClient {
     /// Construct a client. Does no network I/O; it only builds the underlying
     /// `reqwest::Client`.
     pub fn new(config: &JevConfig, api_key: String) -> Result<Self, JevError> {
-        ensure_rustls_provider();
-        let http = reqwest::Client::builder()
-            .timeout(config.timeout)
-            .build()
-            .map_err(|err| JevError::Build(err.to_string()))?;
+        let timeout = config.timeout;
+        let http = crate::outbound::Client::new(Feature::AiDecision, move |builder| {
+            builder.timeout(timeout)
+        })
+        .map_err(|err| JevError::Build(err.to_string()))?;
         Ok(Self {
             http,
             base_url: config.base_url.trim_end_matches('/').to_string(),
@@ -137,12 +137,13 @@ impl JevClient {
     /// One POST to the endpoint. Errors carry no request state and no key.
     async fn post_once(&self, body: &serde_json::Value) -> Result<reqwest::Response, JevError> {
         let url = self.endpoint();
-        self.http
+        let request = self
+            .http
             .post(&url)
             .bearer_auth(&self.api_key)
             .header("Content-Type", "application/json")
-            .json(body)
-            .send()
+            .json(body);
+        send_to_model(Feature::AiDecision, &self.model, request)
             .await
             .map_err(|err| JevError::Transport {
                 url: url.clone(),

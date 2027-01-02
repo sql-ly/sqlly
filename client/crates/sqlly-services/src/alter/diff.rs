@@ -285,7 +285,7 @@ fn diff_comments(snapshot: &TableSnapshot, draft: &TableDraft, changes: &mut Vec
     }
 }
 
-fn types_equal(a: &str, b: &str) -> bool {
+pub(super) fn types_equal(a: &str, b: &str) -> bool {
     normalize_type(a) == normalize_type(b)
 }
 

@@ -8,7 +8,7 @@
 
 use std::sync::{Arc, OnceLock};
 
-use reqwest::Client;
+use sqlly_ai::outbound::{Client, Feature, error_text};
 use sqlly_services::security::token_flow::{HttpResponse, HttpTransport, TokenFlowError};
 
 /// Production transport. Wraps a lazily constructed `reqwest::Client` (shared
@@ -16,30 +16,30 @@ use sqlly_services::security::token_flow::{HttpResponse, HttpTransport, TokenFlo
 /// seam. Holds no per-request state — safe to construct cheaply at startup and
 /// share across many sign-in / refresh calls without paying TLS / root-store
 /// initialization cost until an Azure HTTP call actually runs.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct ReqwestHttpTransport {
     client: Arc<OnceLock<Client>>,
 }
 
 impl ReqwestHttpTransport {
-    /// Build a transport that shares a `reqwest::Client` with the rest of the
-    /// app — the caller's client is reused for connection pooling and TLS
-    /// session resumption, so the OAuth latency is in the single-digit-ms
-    /// after the first sign-in.
-    pub fn new(client: Client) -> Self {
-        let cell = OnceLock::new();
-        let _ = cell.set(client);
-        Self {
-            client: Arc::new(cell),
-        }
-    }
-
     /// Convenience: return a transport whose `reqwest::Client` is built lazily
     /// on first HTTP request — rustls + JSON + a generous 30s timeout (token
     /// endpoints are on the Microsoft login hot path, expected latency < 1s).
     pub fn build_default() -> Result<Self, TokenFlowError> {
+        Ok(Self::default())
+    }
+
+    /// [`Self::build_default`] that follows no redirect, for a token that only
+    /// the address it was checked against may get.
+    pub fn without_redirects() -> Result<Self, TokenFlowError> {
+        let built = Client::new(Feature::CloudDiscovery, |builder| {
+            builder
+                .timeout(std::time::Duration::from_secs(30))
+                .redirect(reqwest::redirect::Policy::none())
+        })
+        .map_err(|e| TokenFlowError::Transport(e.to_string()))?;
         Ok(Self {
-            client: Arc::new(OnceLock::new()),
+            client: Arc::new(OnceLock::from(built)),
         })
     }
 
@@ -47,11 +47,10 @@ impl ReqwestHttpTransport {
         if let Some(client) = self.client.get() {
             return Ok(client);
         }
-        let _ = rustls::crypto::ring::default_provider().install_default();
-        let built = Client::builder()
-            .timeout(std::time::Duration::from_secs(30))
-            .build()
-            .map_err(|e| TokenFlowError::Transport(e.to_string()))?;
+        let built = Client::new(Feature::CloudDiscovery, |builder| {
+            builder.timeout(std::time::Duration::from_secs(30))
+        })
+        .map_err(|e| TokenFlowError::Transport(e.to_string()))?;
         Ok(self.client.get_or_init(|| built))
     }
 
@@ -70,6 +69,7 @@ impl ReqwestHttpTransport {
             )
         })?;
         let response = client
+            .for_feature(Feature::PublicIp)
             .get(ENDPOINT)
             .timeout(TIMEOUT)
             .send()
@@ -77,7 +77,7 @@ impl ReqwestHttpTransport {
             .map_err(|e| {
                 crate::localization::format(
                     "connections.azure.public_ip_request_failed",
-                    &[("error", &e.to_string())],
+                    &[("error", &error_text(&e))],
                 )
             })?;
         let body = response.text().await.map_err(|e| {
@@ -107,12 +107,13 @@ impl HttpTransport for ReqwestHttpTransport {
     ) -> Result<HttpResponse, TokenFlowError> {
         let client = self.client()?;
         let response = client
+            .for_feature(Feature::CloudSignIn)
             .post(url)
             .header("Content-Type", "application/x-www-form-urlencoded")
             .form(form)
             .send()
             .await
-            .map_err(|e| TokenFlowError::Transport(e.to_string()))?;
+            .map_err(|e| TokenFlowError::Transport(error_text(&e)))?;
         let status = response.status().as_u16();
         let body = response
             .text()
@@ -132,7 +133,7 @@ impl HttpTransport for ReqwestHttpTransport {
             .bearer_auth(access_token)
             .send()
             .await
-            .map_err(|e| TokenFlowError::Transport(e.to_string()))?;
+            .map_err(|e| TokenFlowError::Transport(error_text(&e)))?;
         let status = response.status().as_u16();
         let body = response
             .text()
@@ -155,7 +156,7 @@ impl HttpTransport for ReqwestHttpTransport {
             .body(body_json.to_string())
             .send()
             .await
-            .map_err(|e| TokenFlowError::Transport(e.to_string()))?;
+            .map_err(|e| TokenFlowError::Transport(error_text(&e)))?;
         let status = response.status().as_u16();
         let body = response
             .text()

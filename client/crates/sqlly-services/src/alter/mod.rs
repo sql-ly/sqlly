@@ -15,6 +15,8 @@ pub use script::comments::{
 pub use script::create::{
     CreateScript, render_create_tables, renders_from_snapshot, script_tables_as_create,
 };
+pub use script::mysql::restating_loses as mysql_restating_loses;
+pub(crate) use script::sqlite_table::default_sql as sqlite_default_sql;
 pub use script::{AlterError, AlterScript, MysqlAlgorithm, MysqlLock, RenderOptions, render};
 pub use snapshot::{
     CheckConstraintDef, ColumnDef, ColumnExtras, DependentView, DraftColumn, ForeignKeyDef,

@@ -20,5 +20,5 @@ pub fn install_tunnel_resolver() {
     }));
 }
 
-pub use http::run_http;
+pub use http::{run_agents, run_http};
 pub use server::run;

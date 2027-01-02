@@ -42,6 +42,7 @@ impl ConnectionManagement {
     }
 
     pub(super) fn clear_entity_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.entity_loads += 1;
         self.entity_selected = None;
         self.entity_name = String::new();
         self.entity_color = String::new();
@@ -58,6 +59,7 @@ impl ConnectionManagement {
         cx: &mut Context<Self>,
     ) {
         if let Some(row) = Self::entity_rows(kind).into_iter().find(|row| row.id == id) {
+            self.entity_loads += 1;
             self.entity_selected = Some(id);
             self.entity_name = row.name;
             self.entity_color = row.color_hex.unwrap_or_default();
@@ -213,25 +215,27 @@ impl ConnectionManagement {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    fn browse_entity_icon(&mut self, cx: &mut Context<Self>) {
-        if let Some(path) = rfd::FileDialog::new()
-            .add_filter(
-                crate::localization::text("connections.management.image_file_filter"),
-                &["png", "jpg", "jpeg", "gif", "svg", "ico", "bmp", "webp"],
-            )
-            .set_title(crate::localization::text(
+    fn browse_entity_icon(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let entry = self.entity_loads;
+        crate::file_prompt::pick(
+            false,
+            Some(crate::localization::text(
                 "connections.management.select_icon_title",
-            ))
-            .pick_file()
-        {
-            self.set_entity_icon_path(path, cx);
-        }
+            )),
+            window,
+            cx,
+            move |this, path, _, cx| {
+                if this.entity_loads == entry {
+                    this.set_entity_icon_path(path, cx);
+                }
+            },
+        );
     }
 
     /// Browser build: there is no native file dialog; report it in the same
     /// status line the icon picker already uses.
     #[cfg(target_arch = "wasm32")]
-    fn browse_entity_icon(&mut self, cx: &mut Context<Self>) {
+    fn browse_entity_icon(&mut self, _: &mut Window, cx: &mut Context<Self>) {
         self.entity_status =
             crate::localization::text("connections.management.browser_icon_picker_unavailable");
         cx.notify();
@@ -631,7 +635,7 @@ impl ConnectionManagement {
                                 ),
                                 true,
                                 cx,
-                                |this, _, _, cx| this.browse_entity_icon(cx),
+                                |this, _, window, cx| this.browse_entity_icon(window, cx),
                             ))
                             .on_drop::<ExternalPaths>({
                                 let this = this.clone();
@@ -695,7 +699,7 @@ impl ConnectionManagement {
     }
 }
 
-pub(super) fn is_supported_icon_path(path: &Path) -> bool {
+pub(crate) fn is_supported_icon_path(path: &Path) -> bool {
     path.extension()
         .and_then(|extension| extension.to_str())
         .is_some_and(|extension| {
@@ -735,5 +739,64 @@ fn safety_set(s: &mut SafetyFeatures, field: SafetyField, value: bool) {
         SafetyField::AllowUnconstrainedDelete => s.allow_unconstrained_delete = value,
         SafetyField::RequireTouchIdToConnect => s.require_touch_id_to_connect = value,
         SafetyField::RequireTouchIdForNonSelect => s.require_touch_id_for_non_select = value,
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use super::*;
+
+    #[gpui::test]
+    fn an_icon_goes_only_to_the_entry_it_was_chosen_for(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            if cx.try_global::<gpui_component::Theme>().is_none() {
+                gpui_component::init(cx);
+            }
+        });
+        let temp = tempfile::tempdir().unwrap();
+        let store = ConnectionStore::from_path(temp.path().join("connections.json"));
+        let [first, second] = ["Billing", "Shipping"].map(|name| {
+            let id = Uuid::new_v4();
+            store.upsert_project(ProjectEntity {
+                id,
+                name: name.into(),
+                color_hex: None,
+                image_path: None,
+                safety: SafetyFeatures::default(),
+            });
+            id
+        });
+        let _store = crate::connection::TestStoreGuard::with(store);
+        let registry = crate::azure_registry::EntraAccountRegistryStore::from_path(
+            temp.path().join("accounts.json"),
+        )
+        .unwrap();
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            ConnectionManagement::new(
+                crate::service_router::ServiceRouter::new(sqlly_services::Services::new()),
+                crate::log_console::DiagnosticLog::new(
+                    crate::log_console::DiagnosticLogLevel::Error,
+                ),
+                registry,
+                window,
+                cx,
+            )
+        });
+        for (then_select, expected) in [(first, "/icons/a.png"), (second, "")] {
+            view.update_in(cx, |view, window, cx| {
+                view.select_entity(EntityKind::Project, first, window, cx);
+                view.browse_entity_icon(window, cx);
+                if then_select != first {
+                    view.select_entity(EntityKind::Project, then_select, window, cx);
+                }
+            });
+            cx.run_until_parked();
+            cx.simulate_path_prompt_response(|_| Some(vec!["/icons/a.png".into()]));
+            cx.run_until_parked();
+            view.read_with(cx, |view, _| {
+                assert_eq!(view.entity_selected, Some(then_select));
+                assert_eq!(view.entity_image_path, expected);
+            });
+        }
     }
 }

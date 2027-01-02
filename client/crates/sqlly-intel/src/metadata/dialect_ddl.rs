@@ -42,7 +42,7 @@ pub fn pg_table_index_definitions_sql(schema: &str, table: &str) -> String {
 /// Auto-created indexes (PK/UNIQUE backing) have NULL `sql` and are skipped.
 pub fn sqlite_table_indexes_ddl_sql(table: &str) -> String {
     format!(
-        "SELECT sql || ';' FROM sqlite_master WHERE type = 'index' AND tbl_name = '{}' AND sql IS NOT NULL ORDER BY name",
+        "SELECT sql || ';' FROM sqlite_master WHERE type = 'index' AND tbl_name = '{}' COLLATE NOCASE AND sql IS NOT NULL ORDER BY name",
         lit(table)
     )
 }

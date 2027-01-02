@@ -263,6 +263,12 @@ pub struct RunReport {
     pub record: Option<RunRecord>,
     #[serde(skip)]
     pub details: RunDetails,
+    /// The results, for a caller that shows them. Kept out of the summary.
+    #[serde(skip)]
+    pub outputs: BTreeMap<String, CellOutput>,
+    /// The values the run used, sensitive ones included. Never printed.
+    #[serde(skip)]
+    pub params: ResolvedParams,
 }
 
 struct Failure {
@@ -572,7 +578,7 @@ impl<'a> Exec<'a> {
             &bound,
         );
         self.sql_sent.insert(cell.id.clone(), shareable.clone());
-        let cap = self.cap_for(cell);
+        let mut cap = self.cap_for(cell);
         let timeout = self.timeout_for(cell);
         let started = Instant::now();
         let (columns, rows, cell_stats) = match &target {
@@ -580,7 +586,10 @@ impl<'a> Exec<'a> {
                 let (c, r) = self.query_local(&bound.sql, cap + 1, timeout).await?;
                 (c, r, None)
             }
-            SlotTarget::Remote { profile, .. } => {
+            SlotTarget::Remote {
+                profile,
+                production,
+            } => {
                 let profile = if cell.execution_policy.read_only {
                     let read_only = policy::read_only_profile(profile);
                     sqlly_intel::query::safety::check_connection_policy_for(&read_only, &bound.sql)
@@ -589,6 +598,8 @@ impl<'a> Exec<'a> {
                 } else {
                     (**profile).clone()
                 };
+                cap = crate::agent::query::enter(*production, &profile, &bound.sql, cap)
+                    .map_err(|e| Failure::new("query_failed", e.body.message))?;
                 self.query_remote(&profile, &bound.sql, cap + 1, timeout)
                     .await?
             }
@@ -1199,6 +1210,8 @@ pub async fn run(args: &RunArgs, env: &RunEnv) -> Result<RunReport, CliError> {
             summary,
             record: None,
             details: RunDetails::default(),
+            outputs: BTreeMap::new(),
+            params: ResolvedParams::default(),
         });
     }
 
@@ -1684,6 +1697,8 @@ pub async fn run(args: &RunArgs, env: &RunEnv) -> Result<RunReport, CliError> {
         summary,
         record: Some(record),
         details,
+        outputs: produced,
+        params: resolved.clone(),
     })
 }
 

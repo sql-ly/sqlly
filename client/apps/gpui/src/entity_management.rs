@@ -222,6 +222,8 @@ pub struct EntityManagement {
     rows: Vec<EntityRow>,
     selected: Option<usize>,
     editing_id: Option<Uuid>,
+    /// Goes up when the form shows another row, so a late file is dropped.
+    form_loads: u64,
     name: String,
     color_hex: String,
     image_path: String,
@@ -303,6 +305,7 @@ impl EntityManagement {
             rows: Vec::new(),
             selected: None,
             editing_id: None,
+            form_loads: 0,
             name: String::new(),
             color_hex: String::new(),
             image_path: String::new(),
@@ -354,6 +357,7 @@ impl EntityManagement {
 
     /// Loads the selected row's name/color/safety into the detail form fields.
     fn load_selected_into_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.form_loads += 1;
         let row = self.selected.and_then(|i| self.rows.get(i)).cloned();
         if let Some(row) = row {
             self.name = row.name;
@@ -573,20 +577,30 @@ impl EntityManagement {
 
     #[cfg(not(target_arch = "wasm32"))]
     fn handle_browse_icon(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let file = rfd::FileDialog::new()
-            .add_filter(
-                crate::localization::text("connections.entities.image_file_filter"),
-                &["png", "jpg", "jpeg", "gif", "svg", "ico", "bmp", "webp"],
-            )
-            .set_title(crate::localization::text(
+        let form = self.form_loads;
+        crate::file_prompt::pick(
+            false,
+            Some(crate::localization::text(
                 "connections.entities.select_icon_title",
-            ))
-            .pick_file();
-        if let Some(path) = file {
-            self.image_path = path.to_string_lossy().to_string();
-            self.sync_form_inputs(window, cx);
-            cx.notify();
-        }
+            )),
+            window,
+            cx,
+            move |this, path, window, cx| {
+                if this.form_loads != form {
+                    return;
+                }
+                if !crate::connection_management::is_supported_icon_path(&path) {
+                    this.status_message =
+                        crate::localization::text("connections.management.unsupported_icon");
+                    cx.notify();
+                    return;
+                }
+                this.status_message.clear();
+                this.image_path = path.to_string_lossy().to_string();
+                this.sync_form_inputs(window, cx);
+                cx.notify();
+            },
+        );
     }
 
     /// Browser build: there is no native file dialog; report it in the pane's
@@ -1178,6 +1192,45 @@ mod tests {
         unique.sort_unstable();
         unique.dedup();
         assert_eq!(unique.len(), labels.len());
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[gpui::test]
+    fn an_icon_goes_only_to_the_row_it_was_chosen_for(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            if cx.try_global::<gpui_component::Theme>().is_none() {
+                gpui_component::init(cx);
+            }
+        });
+        let temp = tempfile::tempdir().unwrap();
+        let store = ConnectionStore::from_path(temp.path().join("connections.json"));
+        for name in ["Acme", "Globex"] {
+            store.upsert_client(ClientEntity {
+                id: Uuid::new_v4(),
+                name: name.into(),
+                color_hex: None,
+                image_path: None,
+                safety: SafetyFeatures::default(),
+            });
+        }
+        let _store = crate::connection::TestStoreGuard::with(store);
+        let (view, cx) = cx.add_window_view(EntityManagement::new);
+        for (then_select, expected) in [(0, "/icons/a.png"), (1, "")] {
+            view.update_in(cx, |view, window, cx| {
+                view.select(0, window, cx);
+                view.handle_browse_icon(window, cx);
+                if then_select != 0 {
+                    view.select(then_select, window, cx);
+                }
+            });
+            cx.run_until_parked();
+            cx.simulate_path_prompt_response(|_| Some(vec!["/icons/a.png".into()]));
+            cx.run_until_parked();
+            view.read_with(cx, |view, _| {
+                assert_eq!(view.selected, Some(then_select));
+                assert_eq!(view.image_path, expected);
+            });
+        }
     }
 
     fn serde_field_name(field: SafetyField) -> &'static str {

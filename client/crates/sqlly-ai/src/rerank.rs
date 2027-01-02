@@ -9,6 +9,8 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+use crate::outbound::{Client, Feature, SendError, send_to_model};
+
 /// Default Cohere v2 rerank endpoint.
 pub const DEFAULT_COHERE_RERANK_URL: &str = "https://api.cohere.com/v2/rerank";
 /// Default Cohere rerank model.
@@ -220,6 +222,8 @@ pub enum RerankError {
     InvalidConfig(String),
     #[error("reranker HTTP client error: {0}")]
     Http(#[from] reqwest::Error),
+    #[error(transparent)]
+    Send(#[from] SendError),
     #[error("reranker endpoint returned HTTP {status}: {body}")]
     Status { status: u16, body: String },
     #[error("reranker response was invalid: {0}")]
@@ -304,10 +308,11 @@ pub fn parse_rerank_response(body: &str, doc_count: usize) -> Result<Vec<RerankH
     Ok(hits)
 }
 
-fn build_client(timeout_secs: u64) -> Result<reqwest::Client, RerankError> {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+fn build_client(timeout_secs: u64) -> Result<Client, RerankError> {
     let timeout = Duration::from_secs(timeout_secs.max(1));
-    Ok(reqwest::Client::builder().timeout(timeout).build()?)
+    Ok(Client::new(Feature::AiEmbeddings, move |builder| {
+        builder.timeout(timeout)
+    })?)
 }
 
 /// Rerank `documents` against `query` using the configured cross-encoder provider.
@@ -346,7 +351,8 @@ pub async fn rerank_documents(
         request = request.bearer_auth(key);
     }
 
-    let response = request.send().await?;
+    let model = config.effective_model();
+    let response = send_to_model(Feature::AiEmbeddings, model, request).await?;
     let status = response.status();
     let response_text = response.text().await?;
     if !status.is_success() {

@@ -28,7 +28,7 @@ pub use layout::{
 pub use projection::{
     PcaBasis, ProjectionAlgorithm, ProjectionAvailability, ProjectionOutcome, VersionOverlayPoint,
     VersionOverlayReport, VersionPointStatus, compute_query_overlay, compute_version_overlay,
-    load_version_overlay,
+    load_version_overlay, project_vectors_2d,
 };
 pub use repair::{
     BatchRepairPlan, DEFAULT_MAX_PREDICATE_IDS, RepairCaveat, RepairCoverage, RepairPolicy,

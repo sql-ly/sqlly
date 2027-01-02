@@ -1444,6 +1444,34 @@ pub fn inject_directive_masks(
     }
 }
 
+/// For the result of a document store, hide what is in a field that `prefs` or
+/// a `mask=` directive masks: a mask on `ssn` covers the column `ssn.number`.
+/// A format of the column's own wins over that of the field it is in.
+pub fn inject_masks_of_fields(
+    prefs: &mut ResultFormattingPreferences,
+    columns: &[ResultColumn],
+    hints: &[crate::query_format::QueryFormatHint],
+) {
+    for column in columns {
+        let mask = sqlly_services::masking::enclosing_fields(&column.name).find_map(|field| {
+            let field = ResultColumn {
+                name: field.to_string(),
+                ..column.clone()
+            };
+            let asked = crate::query_format::display_format_for_column(&field, hints);
+            asked
+                .or_else(|| prefs.column_overrides.get(&field.name).cloned())
+                .filter(|format| format.kind == ResultKind::Mask)
+        });
+        if let Some(mask) = mask {
+            prefs
+                .column_overrides
+                .entry(column.name.clone())
+                .or_insert(mask);
+        }
+    }
+}
+
 /// Copy of `prefs` with an auto-mask `ColumnFormat` injected for every column that
 /// `masked` selects (by position) and that has no explicit override, minus the
 /// columns in `revealed`. Explicit user overrides always win.
@@ -1518,6 +1546,41 @@ mod tests {
             data_type: data_type.to_string(),
             nullable: true,
         }
+    }
+
+    #[test]
+    fn a_mask_on_a_field_of_a_document_covers_what_is_in_it() {
+        let columns = [
+            col("ssn", "text"),
+            col("ssn.number", "text"),
+            col("ssn[].issued", "text"),
+            col("ssnumber", "text"),
+            col("a.ssn", "text"),
+        ];
+        let masked = |prefs: &ResultFormattingPreferences| -> Vec<bool> {
+            let of = |c: &ResultColumn| prefs.column_overrides.get(&c.name).map(|f| f.kind);
+            let masked = columns.iter().map(|c| of(c) == Some(ResultKind::Mask));
+            masked.collect()
+        };
+        let hints =
+            crate::query_format::parse("-- sqlly format: column=ssn; mask=0/0\ndb.p.find()");
+        let mut prefs = ResultFormattingPreferences::default();
+        inject_directive_masks(&mut prefs, &columns, &hints);
+        assert_eq!(masked(&prefs), [true, false, false, false, false]);
+        inject_masks_of_fields(&mut prefs, &columns, &hints);
+        assert_eq!(masked(&prefs), [true, true, true, false, false]);
+        // A Mask format chosen for the field does the same.
+        let mut prefs = ResultFormattingPreferences::default();
+        let mask = ColumnFormat::default_for_kind(ResultKind::Mask);
+        prefs.column_overrides.insert("ssn".into(), mask);
+        inject_masks_of_fields(&mut prefs, &columns, &[]);
+        assert_eq!(masked(&prefs), [true, true, true, false, false]);
+        // Any other format says nothing about the fields inside.
+        let mut prefs = ResultFormattingPreferences::default();
+        let text = ColumnFormat::default_for_kind(ResultKind::Text);
+        prefs.column_overrides.insert("ssn".into(), text);
+        inject_masks_of_fields(&mut prefs, &columns, &[]);
+        assert_eq!(masked(&prefs), [false; 5]);
     }
 
     #[test]

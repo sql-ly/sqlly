@@ -67,12 +67,9 @@ impl MaskedText {
     ) -> Self {
         let rules =
             <crate::masking_rules::MaskingRules as crate::preferences::MaskingRulesFile>::load();
-        Self(match engine {
-            Some(engine) => {
-                sqlly_services::masking::mask_error_values_on(engine, &rules, masking, sql, message)
-            }
-            None => sqlly_services::masking::mask_error_values(&rules, masking, sql, message),
-        })
+        Self(sqlly_services::masking::mask_error_values_of(
+            engine, &rules, masking, sql, message,
+        ))
     }
 
     /// [`Self::new`] for a run on `engine`. A KQL query reads every column of

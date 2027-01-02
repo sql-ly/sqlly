@@ -158,12 +158,21 @@ impl AiRunInputs {
             .iter()
             .map(|cell| format!("{}\n", cell.source))
             .collect();
+        // A document store reads fields that nobody named.
+        let names_what_it_reads = |cell: &sqlly_services::notebook::Cell| {
+            let slot = self.doc.effective_connection_ref(cell);
+            let facts = connections.get(slot.unwrap_or(CURRENT_CONNECTION));
+            let engine = facts.and_then(|facts| facts.engine);
+            engine.is_some_and(|engine| !engine.is_document_store())
+        };
+        let mut remote = (self.doc.cells.iter())
+            .filter(|cell| cell.exec_class() == sqlly_services::notebook::ExecClass::Remote);
         // KQL and DAX read every column of their tables without a `*` that
         // says so.
-        if connections
+        let any_kql = connections
             .values()
-            .any(|facts| facts.engine.is_none_or(|own| own.is_kql() || own.is_dax()))
-        {
+            .any(|facts| facts.engine.is_none_or(|own| own.is_kql() || own.is_dax()));
+        if any_kql || !remote.all(names_what_it_reads) {
             reads.push('*');
         }
         let mut context = NotebookContext {

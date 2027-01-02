@@ -261,7 +261,7 @@ pub fn read_only_evidence(database_type: DatabaseType) -> ReadOnlyEvidence {
         ConnectionKind::PostgresWire | ConnectionKind::MySqlWire | ConnectionKind::OracleNet => {
             DatabaseReadOnlyMode::ReadOnlyTransaction
         }
-        ConnectionKind::ClickHouseHttp | ConnectionKind::Resp => {
+        ConnectionKind::ClickHouseHttp | ConnectionKind::Resp | ConnectionKind::DocStore => {
             DatabaseReadOnlyMode::ParserGateOnly
         }
         _ => DatabaseReadOnlyMode::RollbackWrapped,
@@ -2368,6 +2368,18 @@ async fn stream_relational(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_store_without_transactions_claims_no_rollback() {
+        for engine in DatabaseType::ALL {
+            if engine.is_document_store() {
+                assert!(matches!(
+                    read_only_evidence(engine).database_mode,
+                    DatabaseReadOnlyMode::ParserGateOnly
+                ));
+            }
+        }
+    }
 
     #[test]
     fn secret_heuristics_flag_obvious_columns_only() {

@@ -25,7 +25,7 @@ pub fn notebook_from_query(
     doc.cells.clear();
     doc.connection_refs.extend(connection);
     let pieces: Vec<String> = if split {
-        crate::editor::statements::statement_spans_for(sql, db.family())
+        crate::docstore_review::statement_spans(db, sql)
             .into_iter()
             .map(|span| sql[span.start..span.end].trim().to_string())
             .filter(|piece| !piece.is_empty())

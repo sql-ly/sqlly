@@ -22,10 +22,10 @@ pub(crate) use crate::ai_panel::ErrorFixContext;
 /// The saved connection behind `held`, on the database `held` names. A copy
 /// kept since a run or a conversation misses later edits, and with them the
 /// safety flags set since. `None` when the connection is not saved.
-fn saved_profile_for(held: &ConnectionProfile) -> Option<ConnectionProfile> {
+pub(super) fn saved_profile_for(held: &ConnectionProfile) -> Option<ConnectionProfile> {
     let mut saved = ConnectionStore::global().get(held.id.0)?;
     saved.database = held.database.clone();
-    Some(saved)
+    Some(ConnectionStore::global().with_its_tunnel(saved))
 }
 
 /// Whether both sign in to the same server in the same way, so that a token
@@ -1026,7 +1026,7 @@ impl AppView {
         self.run_on_connection(profile, cx, then);
     }
 
-    fn run_on_connection(
+    pub(super) fn run_on_connection(
         &mut self,
         profile: ConnectionProfile,
         cx: &mut Context<Self>,
@@ -1281,12 +1281,12 @@ impl AppView {
         // The database may quote a stored value in its error; a masked one is
         // not for the AI provider.
         let masking = failure.source.masking();
+        let engine = failure.source.only_engine();
         let tab = self.tab_index_by_id(&failure.tab_id);
         let editor = tab.and_then(|index| Some(self.tabs.get(index)?.editor.entity_id()));
         let followed = super::fk_follow::followed_values(editor, &failure.sql);
         let sql = super::fk_follow::without(&followed, &failure.sql);
         let error = super::fk_follow::without(&followed, &failure.error);
-        let engine = failure.source.only_engine();
         let error = crate::ai_history_prompt::MaskedText::on(engine, &masking, &sql, &error);
         failure.error = error.to_string();
         // The context quotes the statement as it ran, with a followed key.
@@ -1303,6 +1303,10 @@ impl AppView {
             }
             p.open_explain_error(&error, &sql, context, cx)
         });
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(index) = tab {
+            self.attach_catalog_facts(index, sql, cx);
+        }
         self.ai_visible = true;
         cx.notify();
     }
@@ -1471,6 +1475,14 @@ impl AppView {
             let followed: Vec<&str> = followed.iter().map(String::as_str).collect();
             Some(prompt.without_values(&followed))
         });
+        #[cfg(not(target_arch = "wasm32"))]
+        let sql = self.tabs.get(self.active_tab).and_then(|tab| {
+            let of_plan = tab.results.read(cx).plan_sql().map(str::to_string);
+            let sql = of_plan.or_else(|| tab.last_run_sql.clone())?;
+            // The facts go to the AI provider: no followed key in them.
+            let followed = super::fk_follow::followed_values(Some(tab.editor.entity_id()), &sql);
+            Some(super::fk_follow::without(&followed, &sql))
+        });
         let Some(prompt) = prompt else {
             self.set_status(
                 StatusLevel::Info,
@@ -1481,6 +1493,10 @@ impl AppView {
         };
         self.ai_panel
             .update(cx, |p, cx| p.open_ask_with_prompt(prompt, cx));
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(sql) = sql {
+            self.attach_catalog_facts(self.active_tab, sql, cx);
+        }
         self.ai_visible = true;
         cx.notify();
     }
@@ -1583,6 +1599,8 @@ impl AppView {
         let prompt = crate::ai_history_prompt::build_history_analysis_prompt(&input);
         self.ai_panel
             .update(cx, |p, cx| p.open_ask_with_prompt(prompt, cx));
+        #[cfg(not(target_arch = "wasm32"))]
+        self.attach_catalog_facts(self.active_tab, sql, cx);
         self.ai_visible = true;
         cx.notify();
     }

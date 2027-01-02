@@ -20,6 +20,8 @@ use std::time::Duration;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
+use crate::outbound::{Feature, send_to_model};
+
 /// Default Ollama base URL: the loopback address the daemon listens on.
 pub const DEFAULT_BASE_URL: &str = "http://127.0.0.1:11434";
 
@@ -232,7 +234,7 @@ impl OllamaError {
 /// A reusable client bound to one Ollama base URL.
 #[derive(Clone, Debug)]
 pub struct OllamaClient {
-    http: reqwest::Client,
+    http: crate::outbound::Client,
     base_url: String,
 }
 
@@ -246,11 +248,9 @@ impl OllamaClient {
     /// Construct a client targeting `config.base_url` but with an explicit
     /// per-request `timeout` (used for the short-lived dimensionality probe).
     pub fn with_timeout(config: &OllamaConfig, timeout: Duration) -> Result<Self, OllamaError> {
-        ensure_rustls_provider();
-        let http = reqwest::Client::builder()
-            .timeout(timeout)
-            .build()
-            .map_err(|err| OllamaError::Build(err.to_string()))?;
+        let http =
+            crate::outbound::Client::new(Feature::AiSetup, move |builder| builder.timeout(timeout))
+                .map_err(|err| OllamaError::Build(err.to_string()))?;
         Ok(Self {
             http,
             base_url: normalize_base_url(&config.base_url),
@@ -282,7 +282,8 @@ impl OllamaClient {
     /// `POST /api/chat` with `stream: false` — a single, non-streaming chat
     /// completion.
     pub async fn chat(&self, request: ChatRequest) -> Result<ChatResponse, OllamaError> {
-        self.post_json("/api/chat", &request).await
+        self.post_json(Feature::AiChat, &request.model, "/api/chat", &request)
+            .await
     }
 
     /// `GET /api/tags` — the models installed in the runtime, by name.
@@ -321,7 +322,9 @@ impl OllamaClient {
             model,
             input: inputs,
         };
-        let resp: EmbedResponse = self.post_json("/api/embed", &body).await?;
+        let resp: EmbedResponse = self
+            .post_json(Feature::AiEmbeddings, model, "/api/embed", &body)
+            .await?;
         Ok(resp.embeddings)
     }
 
@@ -341,15 +344,14 @@ impl OllamaClient {
     /// Shared JSON POST helper: serialize `body`, check status, decode `R`.
     async fn post_json<B: Serialize, R: DeserializeOwned>(
         &self,
+        feature: Feature,
+        model: &str,
         path: &str,
         body: &B,
     ) -> Result<R, OllamaError> {
         let url = format!("{}{}", self.base_url, path);
-        let resp = self
-            .http
-            .post(&url)
-            .json(body)
-            .send()
+        let request = self.http.for_feature(feature).post(&url).json(body);
+        let resp = send_to_model(feature, model, request)
             .await
             .map_err(|err| OllamaError::Transport {
                 url: url.clone(),
@@ -498,15 +500,6 @@ struct TagsResponse {
 #[derive(serde::Deserialize)]
 struct TagModel {
     name: String,
-}
-
-/// Install the process-default rustls crypto provider (ring — the only
-/// provider compiled into this workspace) before any TLS client is built.
-/// reqwest's `rustls-no-provider` feature requires an installed default;
-/// calling this more than once is harmless. Shared with the other native
-/// HTTP providers (`crate::jev`) via a re-export in `crate::ollama`.
-pub(crate) fn ensure_rustls_provider() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
 }
 
 #[cfg(test)]

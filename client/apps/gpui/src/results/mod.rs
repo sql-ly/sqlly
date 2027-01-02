@@ -87,6 +87,8 @@ mod session_names;
 mod spill;
 mod spill_drill;
 pub(crate) mod staging;
+mod unmask;
+pub(crate) use unmask::Unmask;
 mod warehouse_stats;
 pub(crate) mod warehouse_stats_pane;
 pub(crate) use clickhouse_telemetry::format_compact_bytes;
@@ -209,13 +211,20 @@ impl AutoSizeTrack {
 
 /// Which columns are masked, by name, and what that was worked out from.
 struct MaskMemo {
-    sql: Option<String>,
     engine: Option<sqlly_lang::sqlmodel::DatabaseType>,
+    other_engines: Vec<sqlly_lang::sqlmodel::DatabaseType>,
+    /// [`RunSource::naming_engine`].
+    naming: Option<sqlly_lang::sqlmodel::DatabaseType>,
+    /// [`RunSource::is_hidden_whole`].
+    whole: bool,
+    sql: Option<String>,
     names: crate::masking_rules::Names,
     words: Option<Vec<String>>,
     rules: crate::masking_rules::MaskingRules,
     overrides: sqlly_core::MaskingOverrides,
     table: Option<String>,
+    /// [`RunSource::table_is_unsure`].
+    table_is_unsure: bool,
     masked: HashMap<String, bool>,
 }
 
@@ -1072,6 +1081,8 @@ pub struct ResultsView {
     masking_applied: (MaskingOverrides, usize),
     revealed: Vec<HashSet<usize>>,
     revealed_cells: Vec<HashSet<(usize, usize)>>,
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    unmask: unmask::UnmaskState,
     /// Counts the times the masks changed, for views that keep a copy.
     pub(crate) mask_revision: u64,
     /// Per-slot semantic column profile from the optional decision model
@@ -1248,12 +1259,12 @@ pub struct ResultsView {
     /// path, so the grid, the WHERE menu and the executed action never
     /// disagree about the engine.
     source_db_type: Option<sqlly_lang::sqlmodel::DatabaseType>,
+    /// The engines besides `source_db_type` that the results come from.
+    other_engines: Vec<sqlly_lang::sqlmodel::DatabaseType>,
     /// The schema and Fabric item of the connection that ran the query, for
     /// recognising vector columns and strings an endpoint cut off.
     source_model: Option<std::sync::Arc<sqlly_lang::sqlmodel::ModelSnapshot>>,
     source_fabric: Option<sqlly_intel::fabric_tsql::FabricSurface>,
-    /// The results come from several engines, of which `source_db_type` is one.
-    several_engines: bool,
     /// Server/database/default-schema scope for persisted column layouts.
     layout_scope: Option<crate::column_layout::LayoutScope>,
     /// Test-only replacement for the saved-filter store source, so default-
@@ -1665,17 +1676,26 @@ pub enum ClipboardExport {
     NothingToExport,
 }
 
+/// A result to pin to a board.
+pub struct PinRequest {
+    /// The connection the result came from.
+    pub profile: Option<sqlly_core::ConnectionProfile>,
+    /// The SQL that ran, and which of its results this is.
+    pub sql: String,
+    pub result_set_index: usize,
+    pub columns: Vec<ResultColumn>,
+    /// The first rows, to suggest how to show them.
+    pub rows: Vec<Vec<CellValue>>,
+    pub truncated: bool,
+    /// The chart on screen, when the Chart tab is.
+    pub chart: Option<crate::result_chart::ResultChartSpec>,
+}
+
 pub enum ResultsViewEvent {
     QueryCompleted,
     QueryFailed,
-    /// The Chart tab (toolbar chip or grid context menu) asked to keep the
-    /// live chart layout in the saved chart library. The host owns the
-    /// connection profile, so it opens the naming prompt.
-    SaveChartToLibraryRequested {
-        spec: crate::result_chart::ResultChartSpec,
-        /// The SQL whose execution produced the charted result.
-        sql: String,
-    },
+    /// Pin one result to a board. The host opens the dialog that asks which.
+    PinToBoardRequested(Box<PinRequest>),
     /// Gesture request to advance the query tab switcher.
     #[allow(dead_code)]
     AdvanceQuery {
@@ -1948,7 +1968,8 @@ pub(crate) struct RunSource {
     /// `None` when unknown.
     sql: Option<String>,
     engine: Option<sqlly_lang::sqlmodel::DatabaseType>,
-    several_engines: bool,
+    /// As [`ResultsView::other_engines`].
+    other_engines: Vec<sqlly_lang::sqlmodel::DatabaseType>,
     /// The computed columns the results have.
     computed: Vec<crate::computed_columns::ComputedColumn>,
     /// As [`ResultsView::masking_sources`].
@@ -1973,8 +1994,56 @@ impl RetainedRunSet {
 }
 
 impl RunSource {
+    #[cfg(test)]
+    pub(crate) fn on_engine_for_test(engine: sqlly_lang::sqlmodel::DatabaseType) -> Self {
+        Self {
+            engine: Some(engine),
+            ..Self::default()
+        }
+    }
+
     pub(crate) fn only_engine(&self) -> Option<sqlly_lang::sqlmodel::DatabaseType> {
-        self.engine.filter(|_| !self.several_engines)
+        self.engine.filter(|_| self.other_engines.is_empty())
+    }
+
+    /// Every engine the run was on; empty when unknown.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn engines(&self) -> Vec<sqlly_lang::sqlmodel::DatabaseType> {
+        self.engine
+            .into_iter()
+            .chain(self.other_engines.iter().copied())
+            .collect()
+    }
+
+    /// Whether the table that the statement names after FROM may not be the
+    /// one it reads. See [`sqlly_services::masking::table_is_unsure`].
+    fn table_is_unsure(&self) -> bool {
+        let unsure = |engine| sqlly_services::masking::table_is_unsure(engine, self.sql());
+        unsure(self.engine) || self.other_engines.iter().any(|other| unsure(Some(*other)))
+    }
+
+    /// See [`naming_engine`].
+    fn naming_engine(&self) -> Option<sqlly_lang::sqlmodel::DatabaseType> {
+        naming_engine(self.engine, &self.other_engines)
+    }
+
+    /// See [`names_fields`].
+    fn names_fields(&self) -> bool {
+        names_fields(self.naming_engine())
+    }
+
+    /// Whether nothing of the result may be shown, because the statement can
+    /// return a masked value of a document store under another name.
+    fn is_hidden_whole(&self, rules: &MaskingRules, overrides: &MaskingOverrides) -> bool {
+        let hides = |engine| {
+            sqlly_services::masking::hides_whole_result(engine, rules, overrides, self.sql())
+        };
+        match self.engine {
+            None => hides(None),
+            Some(engine) => {
+                hides(Some(engine)) || self.other_engines.iter().any(|other| hides(Some(*other)))
+            }
+        }
     }
 
     pub(crate) fn sql(&self) -> Option<&str> {
@@ -2339,6 +2408,7 @@ impl ResultsView {
             masking_applied: Default::default(),
             revealed: Vec::new(),
             revealed_cells: Vec::new(),
+            unmask: Default::default(),
             mask_revision: 0,
             column_profiles: Vec::new(),
             column_profile_requested: Vec::new(),
@@ -2399,9 +2469,9 @@ impl ResultsView {
             command_clock: None,
             collapsed_cards: Vec::new(),
             source_db_type: None,
+            other_engines: Vec::new(),
             source_model: None,
             source_fabric: None,
-            several_engines: false,
             layout_scope: None,
             saved_filter_store_for_test: None,
             // Tests never touch the real column-layouts.json: a width one test
@@ -3541,23 +3611,39 @@ impl ResultsView {
         )
     }
 
-    /// Ask the host to save `slot`'s chart to the library — the grid
-    /// context menu's "Save Chart to Library…". Nothing to save without a
-    /// result set or the SQL that produced it.
-    pub fn request_save_chart_to_library(&mut self, slot: usize, cx: &mut Context<Self>) {
-        let Some(spec) = self.chart_spec_for_slot(slot, cx) else {
+    /// Ask the host to pin `slot`'s result to a board. Nothing to pin
+    /// without a result set or the SQL that produced it.
+    pub fn request_pin_to_board(&mut self, slot: usize, cx: &mut Context<Self>) {
+        /// Enough rows to judge which charts fit.
+        const SAMPLE: usize = 1_000;
+        let (Some(set), Some(sql)) = (self.result_sets.get(slot), self.query_sql.clone()) else {
             return;
         };
-        let Some(sql) = self.query_sql.clone() else {
-            return;
-        };
-        cx.emit(ResultsViewEvent::SaveChartToLibraryRequested { spec, sql });
+        let (columns, result_set_index) = (set.columns.clone(), set.index);
+        let (mut rows, truncated) = self.visible_rows_for_slot_capped(slot, SAMPLE, cx);
+        rows.truncate(SAMPLE);
+        let rows = self.hide_masked(slot, rows);
+        let chart = self
+            .chart_tab_in_front(slot, cx)
+            .then(|| self.chart_spec_for_slot(slot, cx))
+            .flatten();
+        cx.emit(ResultsViewEvent::PinToBoardRequested(Box::new(
+            PinRequest {
+                profile: self.fk_label_profile.clone(),
+                sql,
+                result_set_index,
+                columns,
+                rows,
+                truncated,
+                chart,
+            },
+        )));
     }
 
-    /// The toolbar chip's action: save the active slot's chart.
-    pub(crate) fn request_save_active_chart(&mut self, cx: &mut Context<Self>) {
+    /// The toolbar chip's action: pin the active slot's result.
+    pub(crate) fn request_pin_active(&mut self, cx: &mut Context<Self>) {
         let slot = self.active_tab;
-        self.request_save_chart_to_library(slot, cx);
+        self.request_pin_to_board(slot, cx);
     }
 
     /// Whether `slot`'s grid currently shows its Chart tab.
@@ -3830,7 +3916,7 @@ impl ResultsView {
             generation: self.run_generation,
             sql: self.query_sql.clone(),
             engine: self.source_db_type,
-            several_engines: self.several_engines,
+            other_engines: self.other_engines.clone(),
             computed: self.computed_specs.clone(),
             connections: self.masking_sources.clone(),
         }
@@ -3854,7 +3940,7 @@ impl ResultsView {
             .unwrap_or_default();
         self.query_sql = source.sql;
         self.source_db_type = source.engine;
-        self.several_engines = source.several_engines;
+        self.other_engines = source.other_engines;
         self.computed_specs = source.computed;
         self.masking_sources = source.connections;
         self.invalidate_query_meta_cache();
@@ -5910,9 +5996,12 @@ impl ResultsView {
         columns: &[ResultColumn],
         accepted: &[usize],
     ) -> Vec<usize> {
+        if source.is_hidden_whole(&self.masking_rules_or_load(), &source.masking()) {
+            return (0..columns.len()).collect();
+        }
         let hints = crate::query_format::parse(source.sql().unwrap_or_default());
         let own = accepted.iter().copied().collect();
-        let mut masked = masked_here_in(columns, &hints, Some(&own));
+        let mut masked = masked_here_in(columns, &hints, Some(&own), source.names_fields());
         let flags = self.mask_flags(source, columns, accepted);
         masked.extend(crate::computed_columns::computed_from(
             &source.computed,
@@ -6047,22 +6136,28 @@ impl ResultsView {
         let rules = self.masking_rules_or_load();
         let overrides = source.masking();
         let sql = source.sql();
-        let table = sql.and_then(crate::column_layout::single_table_target);
+        let table = sql
+            .and_then(crate::column_layout::single_table_target)
+            .filter(|_| !source.table_is_unsure());
         let words =
             sql.map(|sql| sqlly_services::masking::identifiers_on(source.only_engine(), sql));
+        let engine = source.naming_engine();
+        let whole = source.is_hidden_whole(&rules, &overrides);
         let names =
             crate::masking_rules::Names::in_result(source.only_engine(), sql.unwrap_or_default());
         let masked: Vec<bool> = columns
             .iter()
             .map(|column| {
-                crate::masking_rules::should_mask_result_in(
-                    names,
-                    &rules,
-                    &overrides,
-                    &column.name,
-                    table.as_ref().map(|(_, table)| table.as_str()),
-                    words.as_deref(),
-                )
+                whole
+                    || crate::masking_rules::should_mask_column_in(
+                        engine,
+                        names,
+                        &rules,
+                        &overrides,
+                        &column.name,
+                        table.as_ref().map(|(_, table)| table.as_str()),
+                        words.as_deref(),
+                    )
             })
             .collect();
         let none = HashSet::new();
@@ -6072,6 +6167,9 @@ impl ResultsView {
         inject_suggested_masks(&mut fmt, columns, &accepted, &none);
         let hints = sql.map(crate::query_format::parse).unwrap_or_default();
         crate::result_cell_format::inject_directive_masks(&mut fmt, columns, &hints);
+        if source.names_fields() {
+            crate::result_cell_format::inject_masks_of_fields(&mut fmt, columns, &hints);
+        }
         let mut flags = masked_by(&fmt, columns);
         for at in crate::computed_columns::computed_from(&source.computed, columns, &flags) {
             flags[at] = true;
@@ -6132,43 +6230,74 @@ impl ResultsView {
         let rules = self.masking_rules_or_load();
         let overrides = self.masking_overrides();
         let table = self.query_table_name();
+        let engine = self.source_db_type;
         let mut memo = self.mask_memo.borrow_mut();
         let current = memo.take().filter(|memo| {
-            memo.rules == rules
+            memo.engine == engine
+                && memo.other_engines == self.other_engines
+                && memo.rules == rules
                 && memo.overrides == overrides
                 && memo.table == table
                 && memo.sql == self.query_sql
-                && memo.engine == self.only_engine()
         });
-        let memo = memo.insert(current.unwrap_or_else(|| MaskMemo {
-            words: self.query_words(),
-            names: crate::masking_rules::Names::in_result(
-                self.only_engine(),
-                self.query_sql.as_deref().unwrap_or_default(),
-            ),
-            sql: self.query_sql.clone(),
-            engine: self.only_engine(),
-            rules,
-            overrides,
-            table,
-            masked: HashMap::new(),
+        let memo = memo.insert(current.unwrap_or_else(|| {
+            let source = self.run_source();
+            MaskMemo {
+                engine,
+                other_engines: self.other_engines.clone(),
+                naming: source.naming_engine(),
+                whole: source.is_hidden_whole(&rules, &overrides),
+                names: crate::masking_rules::Names::in_result(
+                    self.only_engine(),
+                    self.query_sql.as_deref().unwrap_or_default(),
+                ),
+                words: self.query_words(),
+                sql: self.query_sql.clone(),
+                rules,
+                overrides,
+                table,
+                table_is_unsure: source.table_is_unsure(),
+                masked: HashMap::new(),
+            }
         }));
+        if memo.whole {
+            return vec![true; columns.len()];
+        }
         let mask = |column: &ResultColumn| {
             if let Some(masked) = memo.masked.get(&column.name) {
                 return *masked;
             }
-            let masked = crate::masking_rules::should_mask_result_in(
+            let masked = crate::masking_rules::should_mask_column_in(
+                memo.naming,
                 memo.names,
                 &memo.rules,
                 &memo.overrides,
                 &column.name,
-                memo.table.as_deref(),
+                memo.table.as_deref().filter(|_| !memo.table_is_unsure),
                 memo.words.as_deref(),
             );
             memo.masked.insert(column.name.clone(), masked);
             masked
         };
         columns.iter().map(mask).collect()
+    }
+
+    /// Whether every column of the shown result is masked because of the
+    /// statement that ran, and none is revealed.
+    pub(crate) fn is_hidden_whole(&self) -> bool {
+        let slot = self.active_tab;
+        let columns = self
+            .result_sets
+            .get(slot)
+            .map_or(0, |set| set.columns.len());
+        // The memo is as fresh as the masks that this asks for first.
+        if columns == 0 || !self.has_masked_columns(slot) {
+            return false;
+        }
+        let memo = self.mask_memo.borrow();
+        let whole = memo.as_ref().is_some_and(|memo| memo.whole);
+        drop(memo);
+        whole && self.masked_columns(slot).len() == columns
     }
 
     /// The names in the statement that ran, if it is known.
@@ -6233,6 +6362,13 @@ impl ResultsView {
         }
         // `mask=` directives mask copies and exports like override masks.
         crate::result_cell_format::inject_directive_masks(&mut fmt, columns, &self.format_hints);
+        if names_fields(naming_engine(self.source_db_type, &self.other_engines)) {
+            crate::result_cell_format::inject_masks_of_fields(
+                &mut fmt,
+                columns,
+                &self.format_hints,
+            );
+        }
         let computed = self.computed_from_masked(slot, &fmt);
         inject_suggested_masks(&mut fmt, columns, &computed, &revealed);
         fmt
@@ -6361,6 +6497,13 @@ impl ResultsView {
             &rs.columns,
             &self.format_hints,
         );
+        if names_fields(naming_engine(self.source_db_type, &self.other_engines)) {
+            crate::result_cell_format::inject_masks_of_fields(
+                &mut fmt,
+                &rs.columns,
+                &self.format_hints,
+            );
+        }
         let computed = self.computed_from_masked(slot, &fmt);
         inject_suggested_masks(&mut fmt, &rs.columns, &computed, &HashSet::new());
         rs.columns
@@ -6874,13 +7017,7 @@ impl ResultsView {
     pub fn reveal_all_active(&mut self, cx: &mut Context<Self>) {
         let slot = self.active_tab;
         let cols = self.masked_columns(slot);
-        self.pad_reveal_slots();
-        if let Some(set) = self.revealed.get_mut(slot) {
-            set.extend(cols);
-        }
-        self.invalidate_mask_cache();
-        self.rebuild_slot_from_source(slot, cx);
-        self.mask_open_row(cx);
+        self.request_unmask(slot, Unmask::Columns(cols), cx);
     }
 
     pub fn request_open_masking_settings(&mut self, cx: &mut Context<Self>) {
@@ -11624,7 +11761,10 @@ impl ResultsView {
                     };
                     let write_outcome = cx
                         .background_executor()
-                        .spawn(async move { job.write_to_path_deferred(&path, false) })
+                        .spawn(async move {
+                            job.write_to_path_deferred(&path, false)?;
+                            crate::app::production_rules::record_saved(&path)
+                        })
                         .await;
                     if let Err(message) = write_outcome {
                         let _ = this.update_in(cx, |this, window, cx| {
@@ -12524,6 +12664,7 @@ impl ResultsView {
         self.invalidate_selection_stats();
         self.revealed.clear();
         self.revealed_cells.clear();
+        self.unmask = Default::default();
         self.column_profiles.clear();
         self.column_profile_requested.clear();
         self.suggested_mask_accepted.clear();
@@ -12653,7 +12794,7 @@ impl ResultsView {
     /// from, so result-driven SQL generation speaks that engine's dialect.
     pub fn set_source_db_type(&mut self, db: sqlly_lang::sqlmodel::DatabaseType) {
         self.keep_source_of_shown_run();
-        self.several_engines = false;
+        self.other_engines.clear();
         if self.source_db_type != Some(db) {
             self.source_db_type = Some(db);
             self.invalidate_query_meta_cache();
@@ -12668,13 +12809,18 @@ impl ResultsView {
         let mut all = all.into_iter();
         let first = all.next().unwrap_or_default();
         self.set_source_db_type(first);
-        self.several_engines = all.any(|db| db != first);
+        for db in all {
+            if db != first && !self.other_engines.contains(&db) {
+                self.other_engines.push(db);
+            }
+        }
     }
 
     /// The engine that every result came from, or `None` when it is not known
     /// or there are several.
     pub fn only_engine(&self) -> Option<sqlly_lang::sqlmodel::DatabaseType> {
-        self.source_db_type.filter(|_| !self.several_engines)
+        self.source_db_type
+            .filter(|_| self.other_engines.is_empty())
     }
 
     /// The engine the shown results came from, when one is known; `None`
@@ -12689,11 +12835,25 @@ impl ResultsView {
     /// engine-independently, which beats reading them as whatever the tab
     /// is connected to now.
     pub fn set_results_engine(&mut self, db: Option<sqlly_lang::sqlmodel::DatabaseType>) {
-        self.several_engines = false;
+        self.other_engines.clear();
         if self.source_db_type != db {
             self.source_db_type = db;
             self.invalidate_query_meta_cache();
         }
+    }
+
+    /// [`Self::set_results_engine`] for results of several engines.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn set_results_engines(&mut self, all: Vec<sqlly_lang::sqlmodel::DatabaseType>) {
+        let mut all = all.into_iter();
+        self.set_results_engine(all.next());
+        self.other_engines.extend(all);
+    }
+
+    /// Every engine the shown results came from; empty when unknown.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn results_engines(&self) -> Vec<sqlly_lang::sqlmodel::DatabaseType> {
+        self.run_source().engines()
     }
 
     /// The engine columns and cells are classified by (grid kinds, the
@@ -16939,6 +17099,27 @@ impl ResultsView {
     }
 }
 
+/// The engine whose way of naming columns decides what is masked: any of them
+/// when all speak SQL, and `None` when it is not known or one of several is a
+/// document store.
+fn naming_engine(
+    engine: Option<sqlly_lang::sqlmodel::DatabaseType>,
+    others: &[sqlly_lang::sqlmodel::DatabaseType],
+) -> Option<sqlly_lang::sqlmodel::DatabaseType> {
+    let mixed = !others.is_empty()
+        && engine
+            .iter()
+            .chain(others)
+            .any(|engine| engine.is_document_store());
+    engine.filter(|_| !mixed)
+}
+
+/// Whether columns that `engine` named can be fields inside others, so that a
+/// mask on one covers what is in it.
+fn names_fields(engine: Option<sqlly_lang::sqlmodel::DatabaseType>) -> bool {
+    engine.is_none_or(sqlly_lang::sqlmodel::DatabaseType::is_document_store)
+}
+
 /// Which of `columns` `fmt` masks.
 fn masked_by(fmt: &ResultFormattingPreferences, columns: &[ResultColumn]) -> Vec<bool> {
     let masked = |column: &ResultColumn| {
@@ -16954,9 +17135,13 @@ fn masked_here_in(
     columns: &[ResultColumn],
     hints: &[crate::query_format::QueryFormatHint],
     accepted: Option<&HashSet<usize>>,
+    names_fields: bool,
 ) -> Vec<usize> {
     let mut prefs = ResultFormattingPreferences::default();
     crate::result_cell_format::inject_directive_masks(&mut prefs, columns, hints);
+    if names_fields {
+        crate::result_cell_format::inject_masks_of_fields(&mut prefs, columns, hints);
+    }
     let here = |(i, column): &(usize, &ResultColumn)| {
         accepted.is_some_and(|set| set.contains(i))
             || prefs.column_overrides.contains_key(&column.name)

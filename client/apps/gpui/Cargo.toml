@@ -32,22 +32,22 @@ sqlly-retrieval = { workspace = true }
 sqlly-fabric = { workspace = true }
 sqlly-kusto = { workspace = true }
 sqlly-intel = { workspace = true }
-sqlly-i18n = { path = "../../crates/sqlly-i18n", version = "1.67.0" }
+sqlly-i18n = { path = "../../crates/sqlly-i18n", version = "1.69.0" }
 sqlly-core = { workspace = true }
 sqlly-ai = { workspace = true }
 sqlly-lang = { workspace = true }
 sqlly-lsp = { workspace = true }
-sqlly-diagram-ui-gpui = { path = "../../crates/sqlly-diagram-ui-gpui", version = "1.56.0" }
+sqlly-diagram-ui-gpui = { path = "../../crates/sqlly-diagram-ui-gpui", version = "1.57.0" }
 sqlly-diagram-client = { path = "../../crates/sqlly-diagram-client", version = "1.56.0" }
 sqlly-diagram-model = { path = "../../crates/sqlly-diagram-model", version = "1.56.0" }
 sqlly-diagram-engine = { path = "../../crates/sqlly-diagram-engine", version = "1.57.0" }
 sqlly-diagram-protocol = { path = "../../crates/sqlly-diagram-protocol", version = "1.56.0" }
 sqlly-diagram-room = { path = "../../crates/sqlly-diagram-room", version = "1.56.0" }
-sqlly-diagram-io = { path = "../../crates/sqlly-diagram-io", version = "1.59.0" }
+sqlly-diagram-io = { path = "../../crates/sqlly-diagram-io", version = "1.60.0" }
 sqlly-diagram-geometry = { path = "../../crates/sqlly-diagram-geometry", version = "1.56.0" }
-sqlly-diagram-scene = { path = "../../crates/sqlly-diagram-scene", version = "1.56.0" }
+sqlly-diagram-scene = { path = "../../crates/sqlly-diagram-scene", version = "1.57.0" }
 sqlly-diagram-transport-local = { path = "../../crates/sqlly-diagram-transport-local", version = "1.56.0" }
-sqlly-diagram-introspection = { path = "../../crates/sqlly-diagram-introspection", version = "1.56.0" }
+sqlly-diagram-introspection = { path = "../../crates/sqlly-diagram-introspection", version = "1.57.0" }
 sqlly-diagram-storage = { path = "../../crates/sqlly-diagram-storage", version = "1.56.0" }
 sqlly-datatable = "13.5.1"
 gpui-component = "0.11.0"
@@ -127,7 +127,6 @@ sha2 = { workspace = true }
 #  - keyring: OS credential store (browser: sessionStorage)
 #  - dirs: config/data roots (browser: localStorage)
 #  - reqwest: cloud AI + Azure HTTP (browser: AI/Azure disabled)
-#  - rfd: native file dialogs (browser: file features disabled)
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 # reqwest is built with `rustls-no-provider`; sqlly-gpui installs the workspace's
 # one compiled provider (ring) as the process default. The `ring` provider does
@@ -139,6 +138,7 @@ tokio = { workspace = true }
 # The one-shot, awaitable flags behind the in-app update job (self_update.rs).
 tokio-util = { workspace = true }
 sqlly-ssrs = { workspace = true }
+sqlly-docstore = { workspace = true }
 keyring = { workspace = true }
 # Via-Relay engine transport (native only — TLS + tokio net). The browser build
 # has no relay client; `remote_session` is cfg'd out on wasm.
@@ -146,10 +146,10 @@ sqlly-remote = { workspace = true }
 sqlly-services = { workspace = true }
 sqlly-wire = { workspace = true }
 # `SQLLY mcp`: the app serves the CLI's MCP server itself.
-sqlly-cli = { path = "../cli", version = "1.57.0" }
+sqlly-cli = { path = "../cli", version = "1.58.0" }
 sqlly-engines = { workspace = true }
 sqlly-lance = { workspace = true }
-sqlly-diagram-introspection = { path = "../../crates/sqlly-diagram-introspection", features = ["native"], version = "1.56.0" }
+sqlly-diagram-introspection = { path = "../../crates/sqlly-diagram-introspection", features = ["native"], version = "1.57.0" }
 sqlly-diagram-storage = { path = "../../crates/sqlly-diagram-storage", features = ["sqlite"], version = "1.56.0" }
 dirs = "7"
 # Query execution history lives in a local SQLite file (bundled engine,
@@ -165,7 +165,6 @@ zstd = { version = "0.14", default-features = false }
 # Protobuf stays schema-less.
 protox = "0.10"
 prost-reflect = { version = "0.16", features = ["serde"] }
-rfd = "0.18"
 calamine = { version = "0.39", default-features = false, features = ["dates"] }
 chardetng = "1"
 tempfile = "3"

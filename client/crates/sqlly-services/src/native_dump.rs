@@ -750,6 +750,8 @@ pub async fn run_native_dump(
     cancel: Arc<AtomicBool>,
     progress: &mut dyn FnMut(DumpProgress),
 ) -> StudioResult<DumpReport> {
+    let ready = sqlly_core::external_secret::ready(profile).await?;
+    let profile = ready.as_ref();
     let ep = endpoint_for(profile).await?;
     let password = resolve_credential(profile)?;
     // The tool fills a file of its own; the chosen one is only replaced once
@@ -806,6 +808,8 @@ pub async fn run_native_restore(
     progress: &mut dyn FnMut(DumpProgress),
 ) -> StudioResult<DumpReport> {
     crate::approved_changes::ensure_direct_writes(profile)?;
+    let ready = sqlly_core::external_secret::ready(profile).await?;
+    let profile = ready.as_ref();
     let ep = endpoint_for(profile).await?;
     let password = resolve_credential(profile)?;
     let (spec, mysql_file) = build_restore_spec(profile, tool, req, &ep, &password)?;

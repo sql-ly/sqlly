@@ -21,6 +21,9 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
+#[cfg(not(target_arch = "wasm32"))]
+use sqlly_ai::outbound::{Client, Feature, is_blocked};
+
 /// Bytes received so far and the expected total (0 while unknown), shared
 /// between the download task and the dialog's progress poll, plus the
 /// dialog's request to stop.
@@ -899,13 +902,13 @@ pub async fn download(
 
     // Everything that can fail without touching the disk comes before the
     // folder exists, so a failure here leaves nothing behind.
-    let _ = rustls::crypto::ring::default_provider().install_default();
-    let client = reqwest::Client::builder()
-        .connect_timeout(std::time::Duration::from_secs(30))
-        .read_timeout(std::time::Duration::from_secs(60))
-        .user_agent(update_user_agent())
-        .build()
-        .map_err(|_| update_error("updates.errors.download_start_failed"))?;
+    let client = Client::new(Feature::Updates, |builder| {
+        builder
+            .connect_timeout(std::time::Duration::from_secs(30))
+            .read_timeout(std::time::Duration::from_secs(60))
+            .user_agent(update_user_agent())
+    })
+    .map_err(|_| update_error("updates.errors.download_start_failed"))?;
     let url = artifact_url(&crate::store::base_url(), &latest);
 
     let dir = work_root().join(crate::app_update::display_version(&latest.version));
@@ -1078,7 +1081,7 @@ fn remove_archive_dir(archive: &Path) {
 /// cancels. The caller removes `partial` on failure.
 #[cfg(not(target_arch = "wasm32"))]
 async fn fetch_verified(
-    client: &reqwest::Client,
+    client: &Client,
     url: &str,
     partial: &Path,
     expected: &[u8; 32],
@@ -1089,7 +1092,13 @@ async fn fetch_verified(
 
     let mut resp = unless_cancelled(progress, client.get(url).send())
         .await?
-        .map_err(|_| update_error("updates.errors.download_server_unreachable"))?;
+        .map_err(|error| {
+            update_error(if is_blocked(&error) {
+                "workbench.privacy.stopped_offline"
+            } else {
+                "updates.errors.download_server_unreachable"
+            })
+        })?;
     if !resp.status().is_success() {
         return Err(update_error_with(
             "updates.errors.download_http_failed",
@@ -2307,6 +2316,10 @@ mod tests {
         assert!(matches!(progress.verdict(), Verdict::Cancelled));
     }
 
+    fn test_client() -> Client {
+        Client::new(Feature::Updates, |builder| builder).unwrap()
+    }
+
     /// Serve `body` once over plain HTTP/1.1 with a `Content-Length`, as the
     /// release blob does, and return its URL.
     async fn serve_once(body: Vec<u8>) -> String {
@@ -2336,14 +2349,13 @@ mod tests {
         let expected: [u8; 32] = sha2::Sha256::digest(&body).into();
         let dir = tempfile::tempdir().unwrap();
         let partial = dir.path().join("SQLLY.dmg.part");
-        let _ = rustls::crypto::ring::default_provider().install_default();
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .unwrap();
         let result = runtime.block_on(async {
             let url = serve_once(body).await;
-            fetch_verified(&reqwest::Client::new(), &url, &partial, &expected, progress).await
+            fetch_verified(&test_client(), &url, &partial, &expected, progress).await
         });
         (result, partial, dir)
     }
@@ -2379,7 +2391,6 @@ mod tests {
         let progress = std::sync::Arc::new(DownloadProgress::default());
         let dir = tempfile::tempdir().unwrap();
         let partial = dir.path().join("SQLLY.dmg.part");
-        let _ = rustls::crypto::ring::default_provider().install_default();
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -2404,14 +2415,8 @@ mod tests {
             });
             let started = std::time::Instant::now();
             let url = format!("http://{addr}/SQLLY.dmg");
-            let result = fetch_verified(
-                &reqwest::Client::new(),
-                &url,
-                &partial,
-                &[0u8; 32],
-                &progress,
-            )
-            .await;
+            let result =
+                fetch_verified(&test_client(), &url, &partial, &[0u8; 32], &progress).await;
             (result, started.elapsed())
         });
         assert_eq!(result, Err(cancelled()));

@@ -61,12 +61,15 @@ fn messages_findings(
     }
     let mut findings = diagnostics;
     if let Some((sql, db)) = live_lint {
-        use crate::editor::{group_by_lint, oracle_lint};
+        use crate::editor::{group_by_lint, migration_lint, oracle_lint};
         findings.extend(group_by_lint::group_by_lint_diagnostics(sql, db.family()));
         findings.extend(oracle_lint::oracle_lint_diagnostics(
             sql,
             oracle_lint::oracle_findings(sql, db),
         ));
+        findings.extend(migration_lint::diagnostics(migration_lint::findings(
+            sql, db,
+        )));
     }
     Some(findings)
 }
@@ -440,6 +443,17 @@ impl AppView {
         // KQL and DAX are checked in the editor as you type; the
         // SQL validator would only report KQL as broken SQL.
         if profile.database_type.is_kql() || profile.database_type.is_dax() {
+            return;
+        }
+        // Document stores: the store's client checks a request when it runs.
+        if profile.database_type.is_document_store() {
+            if !silent
+                && let Some(reason) =
+                    crate::capabilities::sql_editing(profile.database_type).reason()
+            {
+                self.set_status(StatusLevel::Info, reason);
+                cx.notify();
+            }
             return;
         }
 

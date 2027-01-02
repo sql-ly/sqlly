@@ -1326,9 +1326,9 @@ fn every_space_and_currency_sign_of_sql_server_is_known() {
 #[test]
 fn verbs_of_sql_server_are_ordinary_columns_on_every_other_engine() {
     for db in DatabaseType::ALL {
-        // Redis and Kusto have no SQL to read.
+        // Redis, Kusto and the document stores have no SQL to read.
         let sql_server = db.connection_kind() == sqlly_core::ConnectionKind::Tds;
-        if sql_server || db.is_kql() || db.is_command_engine() {
+        if sql_server || !db.speaks_sql() {
             continue;
         }
         for text in [

@@ -174,6 +174,8 @@ pub fn pipeline_url_for(profile: &ConnectionProfile, host: &str, port: u16) -> S
 /// profile whose certificate does not validate errors instead of
 /// downgrading.
 pub async fn open_client(profile: &ConnectionProfile) -> StudioResult<LibSqlClient> {
+    let ready = sqlly_core::external_secret::ready(profile).await?;
+    let profile = ready.as_ref();
     let (host, port) = crate::ssh::TunnelManager::global()
         .endpoint_for(profile)
         .await?;

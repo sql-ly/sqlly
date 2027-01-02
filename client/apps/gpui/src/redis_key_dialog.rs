@@ -390,6 +390,7 @@ impl RedisKeyDialog {
                         {
                             this.second_input
                                 .update(cx, |s, cx| s.set_value("", window, cx));
+                            this.typed_second.clear();
                         }
                     }
                     cx.notify();
@@ -799,6 +800,20 @@ impl RedisKeyDialog {
         }
         self.bulk.phase = BulkPhase::Ready;
         cx.notify();
+    }
+
+    /// Import: a file from the dialog. The dialog stays open beside the app, so
+    /// the commands of the file before may be running by now; those keep their
+    /// path and their count.
+    fn use_file(
+        &mut self,
+        path: &std::path::Path,
+        window: &mut Window,
+        cx: &mut gpui::Context<Self>,
+    ) {
+        if self.bulk.phase != BulkPhase::Applying {
+            crate::file_prompt::enter(path, &self.input, window, cx);
+        }
     }
 
     /// Import: read and parse the file before anything runs. A file that is
@@ -1289,31 +1304,21 @@ impl RedisKeyDialog {
                     .items_center()
                     .gap(px(s(8.0)))
                     .child(Input::new(&self.input).w_full().disabled(!editing))
-                    .child(
+                    .children((self.bulk.phase != BulkPhase::Applying).then(|| {
                         crate::theme::accent_pill_button(
                             "redis-import-browse",
                             crate::localization::text("explorer.redis_key_dialog.browse_button"),
                         )
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            let Some(path) = rfd::FileDialog::new()
-                                .add_filter(
-                                    crate::localization::text(
-                                        "explorer.redis_key_dialog.file_type",
-                                    ),
-                                    &["redis", "txt"],
-                                )
-                                .pick_file()
-                            else {
-                                return;
-                            };
-                            let text = path.display().to_string();
-                            this.input.update(cx, |state, cx| {
-                                state.set_value(text, window, cx);
-                            });
-                            this.error = None;
-                            cx.notify();
-                        })),
-                    ),
+                        .on_click(cx.listener(|_, _, window, cx| {
+                            crate::file_prompt::pick(
+                                false,
+                                None,
+                                window,
+                                cx,
+                                |this, path, window, cx| this.use_file(&path, window, cx),
+                            );
+                        }))
+                    })),
             );
         }
         // The TTL and PERSIST controls stay visible through the count: the
@@ -1856,6 +1861,121 @@ mod tests {
         let (shown, more) = selected_keys_preview(&[vec![0xff, b' ', b'x']]);
         assert_eq!(shown, vec!["\"\\xff x\""]);
         assert_eq!(more, 0);
+    }
+
+    fn open_dialog(
+        mode: RedisKeyDialogMode,
+        cx: &mut gpui::TestAppContext,
+    ) -> (Entity<RedisKeyDialog>, &mut gpui::VisualTestContext) {
+        use sqlly_intel::query::safety::ProductionDecision;
+        cx.update(gpui_component::init);
+        cx.add_window_view(|window, cx| {
+            RedisKeyDialog::new(
+                crate::tool_dialog::unreachable_tool_context(sqlly_core::DatabaseType::Redis),
+                mode,
+                ProductionDecision::NotProduction,
+                std::rc::Rc::new(|_| ProductionDecision::NotProduction),
+                window,
+                cx,
+            )
+        })
+    }
+
+    fn type_into(
+        field: impl Fn(&RedisKeyDialog) -> &Entity<InputState>,
+        text: &str,
+        dialog: &Entity<RedisKeyDialog>,
+        cx: &mut gpui::VisualTestContext,
+    ) {
+        dialog.update_in(cx, |this, window, cx| {
+            crate::file_prompt::enter(std::path::Path::new(text), field(this), window, cx);
+        });
+        cx.run_until_parked();
+    }
+
+    fn checked_import() -> BulkState {
+        BulkState {
+            phase: BulkPhase::Ready,
+            confirm_required: true,
+            pending_commands: sqlly_lang::redis::parse_script("DEL a").expect("one command"),
+            ..Default::default()
+        }
+    }
+
+    #[gpui::test]
+    fn a_confirmation_does_not_outlive_the_file_it_was_typed_for(cx: &mut gpui::TestAppContext) {
+        let mode = RedisKeyDialogMode::ImportCommands {
+            node_id: String::new(),
+        };
+        let (dialog, cx) = open_dialog(mode, cx);
+        type_into(|this| &this.input, "/first.redis", &dialog, cx);
+        dialog.update(cx, |this, _| this.bulk = checked_import());
+        let phrase = redis_bulk::IMPORT_CONFIRM_PHRASE;
+        type_into(|this| &this.second_input, phrase, &dialog, cx);
+        dialog.read_with(cx, |this, _| assert!(this.confirm_allowed()));
+
+        dialog.update_in(cx, |this, window, cx| {
+            this.use_file(std::path::Path::new("/second.redis"), window, cx);
+        });
+        cx.run_until_parked();
+        dialog.update(cx, |this, cx| {
+            assert_eq!(this.typed, "/second.redis");
+            assert!(this.bulk.pending_commands.is_empty());
+            // Only the check may follow, never the commands.
+            this.confirm(cx);
+            assert_eq!(this.bulk.phase, BulkPhase::Checking);
+            assert!(this.bulk.apply.is_none());
+
+            this.bulk = checked_import();
+            assert!(!this.confirm_allowed());
+            this.confirm(cx);
+            assert_eq!(this.bulk.phase, BulkPhase::Ready);
+        });
+    }
+
+    #[gpui::test]
+    fn a_confirmation_does_not_outlive_the_pattern_it_was_typed_for(cx: &mut gpui::TestAppContext) {
+        let mode = RedisKeyDialogMode::BulkDelete {
+            node_id: String::new(),
+            pattern: "old:*".into(),
+        };
+        let (dialog, cx) = open_dialog(mode, cx);
+        let counted = || BulkState {
+            phase: BulkPhase::Ready,
+            keys: vec![b"a".to_vec(), b"b".to_vec()],
+            ..Default::default()
+        };
+        dialog.update(cx, |this, _| this.bulk = counted());
+        type_into(|this| &this.second_input, "2", &dialog, cx);
+        dialog.read_with(cx, |this, _| assert!(this.confirm_allowed()));
+
+        type_into(|this| &this.input, "new:*", &dialog, cx);
+        dialog.update(cx, |this, cx| {
+            assert_eq!(this.bulk.phase, BulkPhase::Edit);
+            this.bulk = counted();
+            assert!(!this.confirm_allowed());
+            this.confirm(cx);
+            assert_eq!(this.bulk.phase, BulkPhase::Ready);
+            assert_eq!(this.bulk.delete_batches, 0);
+        });
+    }
+
+    #[gpui::test]
+    fn a_file_chosen_while_an_import_runs_leaves_it_alone(cx: &mut gpui::TestAppContext) {
+        let mode = RedisKeyDialogMode::ImportCommands {
+            node_id: String::new(),
+        };
+        let (dialog, cx) = open_dialog(mode, cx);
+        type_into(|this| &this.input, "/first.redis", &dialog, cx);
+        dialog.update(cx, |this, _| this.bulk.phase = BulkPhase::Applying);
+        dialog.update_in(cx, |this, window, cx| {
+            this.use_file(std::path::Path::new("/second.redis"), window, cx);
+        });
+        cx.run_until_parked();
+        dialog.read_with(cx, |this, _| {
+            assert_eq!(this.typed, "/first.redis");
+            assert_eq!(this.bulk.phase, BulkPhase::Applying);
+        });
     }
 
     #[test]

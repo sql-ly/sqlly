@@ -31,11 +31,13 @@ mod rules_estimates;
 mod rules_join;
 mod rules_memory;
 mod rules_misc;
+mod rules_paging;
 mod rules_predicate;
 mod rules_schema;
 mod strings;
 #[cfg(test)]
 mod tests;
+mod wishes;
 
 #[cfg(test)]
 pub(crate) use strings::catalog_entries as finding_catalog_entries;
@@ -46,6 +48,7 @@ use advice::{IndexAdvice, IndexSuggestion};
 use facts::Ctx;
 use sqlly_core::DisplayMessage;
 use strings::{Args, tr};
+pub use wishes::{IndexWish, index_wishes};
 
 fn message(key: &'static str, fallback: impl Into<String>) -> DisplayMessage {
     DisplayMessage::new(key, fallback)
@@ -101,6 +104,8 @@ pub enum FindingKind {
     SerialPlanForced,
     JitOverhead,
     PlanningTime,
+    /// A page reached by reading and skipping the rows before it.
+    LargeOffset,
     SchemaIndexNotUsed,
     SchemaFkUnindexed,
     SchemaTypeMismatch,
@@ -149,6 +154,7 @@ impl FindingKind {
         Self::SerialPlanForced,
         Self::JitOverhead,
         Self::PlanningTime,
+        Self::LargeOffset,
         Self::SchemaIndexNotUsed,
         Self::SchemaFkUnindexed,
         Self::SchemaTypeMismatch,
@@ -197,6 +203,7 @@ impl FindingKind {
             Self::SerialPlanForced => "serial_plan_forced",
             Self::JitOverhead => "jit_overhead",
             Self::PlanningTime => "planning_time",
+            Self::LargeOffset => "large_offset",
             Self::SchemaIndexNotUsed => "schema_index_not_used",
             Self::SchemaFkUnindexed => "schema_fk_unindexed",
             Self::SchemaTypeMismatch => "schema_type_mismatch",
@@ -238,7 +245,9 @@ impl FindingKind {
             | Self::JoinBuffer => C::Join,
             Self::ParallelWorkers | Self::ParallelSkew | Self::SerialPlanForced => C::Parallelism,
             Self::ImplicitConversion | Self::NonSargable | Self::CteMaterialization => C::Predicate,
-            Self::DependentSubquery | Self::ScalarUdf | Self::Spool => C::RowByRow,
+            Self::DependentSubquery | Self::ScalarUdf | Self::Spool | Self::LargeOffset => {
+                C::RowByRow
+            }
             Self::JitOverhead | Self::PlanningTime => C::Configuration,
             Self::SchemaIndexNotUsed
             | Self::SchemaFkUnindexed
@@ -481,16 +490,7 @@ fn findings_with_schema(plan: &ExecutionPlan, schema: Option<&SchemaContext>) ->
         return Vec::new();
     }
     let ctx = Ctx::new(plan, schema.filter(|schema| !schema.is_empty()));
-    let mut drafts: Vec<Draft> = Vec::new();
-    rules_access::run(&ctx, &mut drafts);
-    rules_predicate::run(&ctx, &mut drafts);
-    rules_estimates::run(&ctx, &mut drafts);
-    rules_memory::run(&ctx, &mut drafts);
-    rules_join::run(&ctx, &mut drafts);
-    rules_misc::run(&ctx, &mut drafts);
-    rules_schema::run(&ctx, &mut drafts);
-    rules_engines::run(&ctx, &mut drafts);
-    suppress_overlaps(&mut drafts);
+    let mut drafts = run_rules(&ctx);
     resolve_index_advice(&ctx, &mut drafts);
     // A statement that finishes in under a second has nothing critical in
     // it, whatever share of that time one operator takes.
@@ -508,6 +508,22 @@ fn findings_with_schema(plan: &ExecutionPlan, schema: Option<&SchemaContext>) ->
             .then_with(|| a.kind.as_str().cmp(b.kind.as_str()))
     });
     findings
+}
+
+/// Every rule's drafts, without the ones another finding makes redundant.
+fn run_rules(ctx: &Ctx<'_>) -> Vec<Draft> {
+    let mut drafts: Vec<Draft> = Vec::new();
+    rules_access::run(ctx, &mut drafts);
+    rules_predicate::run(ctx, &mut drafts);
+    rules_estimates::run(ctx, &mut drafts);
+    rules_memory::run(ctx, &mut drafts);
+    rules_join::run(ctx, &mut drafts);
+    rules_misc::run(ctx, &mut drafts);
+    rules_paging::run(ctx, &mut drafts);
+    rules_schema::run(ctx, &mut drafts);
+    rules_engines::run(ctx, &mut drafts);
+    suppress_overlaps(&mut drafts);
+    drafts
 }
 
 /// A finding under construction. Rules fill it in; [`Draft::finish`] turns

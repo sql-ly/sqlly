@@ -1092,6 +1092,7 @@ impl Theme {
             ConnectionKind::DatabricksHttp => 0.02,       // Databricks orange-red
             ConnectionKind::RedshiftWire => 0.75,         // Redshift purple
             ConnectionKind::Proprietary => 0.45,          // teal-green
+            ConnectionKind::DocStore => 0.38,             // MongoDB leaf green
         };
         let sat = if dark { 0.62 } else { 0.66 };
         let light = if dark { 0.66 } else { 0.44 };

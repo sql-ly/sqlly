@@ -506,7 +506,12 @@ fn render_from_snapshot(
             .map(|c| db.quote_identifier(c))
             .collect::<Vec<_>>()
             .join(", ");
-        match (&snapshot.pk_constraint_name, family) {
+        // PostgreSQL's own default name is left to it, so that the script
+        // still runs with another table name next to the original.
+        let given_name = snapshot.pk_constraint_name.as_ref().filter(|name| {
+            family != Dialect::Postgres || **name != format!("{}_pkey", snapshot.table)
+        });
+        match (given_name, family) {
             // MySQL names every primary key PRIMARY; naming it is an error.
             (Some(name), f) if f != Dialect::MySql && !name.is_empty() => lines.push(format!(
                 "CONSTRAINT {} PRIMARY KEY ({cols})",
@@ -1159,6 +1164,32 @@ mod tests {
         assert_eq!(
             script.sql,
             "CREATE TABLE `shop`.`orders` (\n    `id` int NOT NULL AUTO_INCREMENT,\n    `status` varchar(20) NOT NULL COMMENT 'it''s the lifecycle',\n    PRIMARY KEY (`id`),\n    INDEX `ix_status` (`status`)\n) COMMENT = 'customer orders';\n\n"
+        );
+    }
+
+    #[test]
+    fn postgres_names_a_primary_key_only_when_somebody_named_it() {
+        let mut t = table(
+            "public",
+            "orders",
+            vec![col("id", "integer", false)],
+            &["id"],
+        );
+        let sql = |t: &TableSnapshot| {
+            render_create_tables(
+                DatabaseType::Postgres,
+                std::slice::from_ref(t),
+                &HashSet::new(),
+            )
+            .sql
+        };
+        t.pk_constraint_name = Some("orders_pkey".into());
+        assert!(!sql(&t).contains("CONSTRAINT"), "{}", sql(&t));
+        t.pk_constraint_name = Some("orders_key".into());
+        assert!(
+            sql(&t).contains("CONSTRAINT \"orders_key\" PRIMARY KEY"),
+            "{}",
+            sql(&t)
         );
     }
 

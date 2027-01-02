@@ -972,11 +972,30 @@ impl NotebookView {
             rows_affected: None,
             masked: Vec::new(),
         };
+        // The cell may have been edited since. Without the text that made the
+        // output, nothing says what a document store was asked.
+        let made_by = output
+            .provenance
+            .origin
+            .as_deref()
+            .filter(|origin| origin.known);
+        let source = made_by.map(|origin| origin.source.clone());
+        let engine = output
+            .provenance
+            .engine
+            .or_else(|| (!self.doc.targets_local(id)).then(|| self.doc.database_type_for(id)));
+        let store = engine.filter(|db| db.is_document_store());
         let origin = crate::results::ResultOrigin {
             connections: output.provenance.connection_id.into_iter().collect(),
-            sql: self.doc.cell_by_id(id).map(|cell| cell.source.to_string()),
+            // The values of its parameters are not known, and any of them
+            // could name a field.
+            sql: source
+                .filter(|sql| store.is_none() || !sqlly_services::masking::has_parameters(sql)),
         };
         results.update(cx, |r, cx| {
+            if store.is_some() {
+                r.set_results_engine(store);
+            }
             r.set_historical_results(banner, vec![set], origin, cx)
         });
     }

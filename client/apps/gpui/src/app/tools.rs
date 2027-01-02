@@ -289,6 +289,9 @@ impl AppView {
             crate::tool_dialog::ToolDialogEvent::Status { message, .. } if message == "deploy-requested"
         ) {
             if let Some(request) = view.update(cx, |pane, _| pane.take_deploy_request()) {
+                if self.refuses_other_server(&request.profile, cx) {
+                    return;
+                }
                 let store = crate::connection::ConnectionStore::global();
                 let safety = crate::mutation_review::SafetyFeatures::effective_for_profile(
                     &request.profile,
@@ -2868,6 +2871,10 @@ impl AppView {
                 let targets = plan_targets(db, plan, &date);
                 let n = targets.len();
                 let folder = plan.folder.clone();
+                let what = format!("{n} tables to {}", folder.display());
+                if !self.admit_table_export(&profile, &what, cx) {
+                    return;
+                }
                 let format = plan.format;
                 let opts = plan.options.clone();
                 let database = plan.database.clone();
@@ -3389,7 +3396,7 @@ impl AppView {
             },
             A::RedisCopyToConnection => {
                 let targets: Vec<ConnectionProfile> = crate::connection::ConnectionStore::global()
-                    .list()
+                    .list_to_pick()
                     .into_iter()
                     .filter(|p| p.database_type.is_command_engine())
                     .collect();
@@ -4021,6 +4028,7 @@ impl AppView {
 
         let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
         self.dump_runs.insert(schedule_id, cancel.clone());
+        self.note_scheduled_export(&profile, &schedule.output_dir, cx);
         self.dump_schedule_active_id = Some(schedule_id);
 
         let services = self.services_for_profile(&profile);

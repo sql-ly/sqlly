@@ -54,6 +54,10 @@ fn settings_from(text: Option<String>) -> Option<TeamSettings> {
 pub struct SharedQuery {
     pub id: String,
     pub name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub folder: String,
     pub sql: String,
     #[serde(default)]
     pub connection: Option<String>,
@@ -64,6 +68,9 @@ pub struct SharedQuery {
     pub revision: u64,
     #[serde(default)]
     pub editable: bool,
+    /// May delete it and say who can see it.
+    #[serde(default)]
+    pub managed: bool,
 }
 
 /// The query in the active tab, as it would be shared.
@@ -104,7 +111,7 @@ impl Failure {
             Self::Refused(code) => match code.as_str() {
                 "signed_out" => "team_queries.error.signed_out",
                 "not_found" => "team_queries.error.not_found",
-                "not_yours" => "team_queries.error.not_yours",
+                "not_yours" => "team.problem.not_yours",
                 "changed" => "team_queries.error.changed",
                 "invalid" => "team_queries.error.invalid",
                 "full" => "team_queries.error.full",
@@ -179,9 +186,15 @@ pub fn launch(query: &SharedQuery, profiles: &[sqlly_core::ConnectionProfile]) -
 fn matches(query: &SharedQuery, filter: &str) -> bool {
     let filter = filter.trim().to_lowercase();
     filter.is_empty()
-        || [&query.name, &query.author, &query.sql]
-            .iter()
-            .any(|field| field.to_lowercase().contains(&filter))
+        || [
+            &query.name,
+            &query.description,
+            &query.folder,
+            &query.author,
+            &query.sql,
+        ]
+        .iter()
+        .any(|field| field.to_lowercase().contains(&filter))
 }
 
 enum Load {
@@ -195,6 +208,16 @@ enum Asking {
     Name(Draft),
     Rename(Box<SharedQuery>),
     Delete(Box<SharedQuery>),
+}
+
+/// The query's page on the server: versions, people and links.
+fn details_url(settings: &TeamSettings, id: &str) -> Option<String> {
+    use sqlly_core::release::{Feature, is_released};
+    if !is_released(Feature::TeamLibrary) {
+        return None;
+    }
+    let server = settings.queries.strip_suffix("/api/queries")?;
+    Some(format!("{server}/library/{id}"))
 }
 
 type MenuAction = Box<dyn Fn(&mut TeamQueriesPanel, &mut Window, &mut Context<TeamQueriesPanel>)>;
@@ -424,6 +447,7 @@ impl TeamQueriesPanel {
     ) {
         let this = cx.entity();
         let link = format!("{}{}", self.settings.link, query.id);
+        let details = details_url(&self.settings, &query.id);
         let menu = PopupMenu::build(window, cx, move |menu, _, _| {
             let item = |key: &str, run: MenuAction| {
                 let this = this.clone();
@@ -447,10 +471,18 @@ impl TeamQueriesPanel {
                         cx.emit(TeamQueriesEvent::LinkCopied);
                     }),
                 ));
+            let menu = match details {
+                Some(url) => menu.item(item(
+                    "team_queries.menu.details",
+                    Box::new(move |_, _, cx| cx.open_url(&url)),
+                )),
+                None => menu,
+            };
             if !query.editable {
                 return menu;
             }
-            menu.separator()
+            let menu = menu
+                .separator()
                 .item(item(
                     "team_queries.menu.replace",
                     Box::new(move |_, _, cx| {
@@ -465,16 +497,19 @@ impl TeamQueriesPanel {
                         let asking = Asking::Rename(Box::new(renamed.clone()));
                         panel.ask(asking, &renamed.name, window, cx);
                     }),
-                ))
-                .item(item(
-                    "team_queries.menu.delete",
-                    Box::new(move |panel, window, cx| {
-                        panel.asking_focus.focus(window, cx);
-                        panel.asking = Some(Asking::Delete(Box::new(deleted.clone())));
-                        panel.failure = None;
-                        cx.notify();
-                    }),
-                ))
+                ));
+            if !query.managed {
+                return menu;
+            }
+            menu.item(item(
+                "team_queries.menu.delete",
+                Box::new(move |panel, window, cx| {
+                    panel.asking_focus.focus(window, cx);
+                    panel.asking = Some(Asking::Delete(Box::new(deleted.clone())));
+                    panel.failure = None;
+                    cx.notify();
+                }),
+            ))
         });
         let dismiss = cx.subscribe(&menu, |this, _, _: &DismissEvent, cx| this.close_menu(cx));
         crate::tooltip::menu_opened(cx);
@@ -587,7 +622,11 @@ impl TeamQueriesPanel {
                             .text_size(px(Theme::font_size_ratio(0.85)))
                             .text_color(Theme::text_dim())
                             .truncate()
-                            .child(query.author.clone()),
+                            .child(if query.folder.is_empty() {
+                                query.author.clone()
+                            } else {
+                                format!("{} · {}", query.folder, query.author)
+                            }),
                     ),
             )
             .child(
@@ -702,6 +741,7 @@ mod tests {
     fn query(name: &str) -> SharedQuery {
         serde_json::from_value(serde_json::json!({
             "id": "1", "profile": "p", "name": name, "sql": "select total from orders",
+            "description": "For the month end", "folder": "Sales/Monthly",
             "connection": "Warehouse", "database": "sales", "author": "ana@example.com",
             "updatedBy": "bo@example.com", "updatedAt": "2026-12-24T00:00:00Z", "revision": 3,
         }))
@@ -765,13 +805,29 @@ mod tests {
         assert_eq!(elsewhere.connection_id, None);
         assert_eq!(elsewhere.database, None);
         assert_eq!(elsewhere.script, "select total from orders");
-        assert!(!query("x").editable, "read-only unless the server says so");
+        let unsaid = query("x");
+        assert!(!unsaid.editable && !unsaid.managed, "the server says so");
     }
 
     #[test]
-    fn the_filter_looks_at_name_author_and_text() {
+    fn details_are_on_the_same_server() {
+        if !sqlly_core::release::is_released(sqlly_core::release::Feature::TeamLibrary) {
+            return;
+        }
+        let settings: TeamSettings = serde_json::from_value(serde_json::json!({
+            "queries": "/team/api/queries", "link": "https://x/team/q/", "profile": "p",
+        }))
+        .unwrap();
+        assert_eq!(
+            details_url(&settings, "7").as_deref(),
+            Some("/team/library/7")
+        );
+    }
+
+    #[test]
+    fn the_filter_looks_at_every_field_a_person_knows() {
         let q = query("Late orders");
-        for hit in ["", " LATE ", "ana@", "total"] {
+        for hit in ["", " LATE ", "ana@", "total", "month end", "sales/"] {
             assert!(matches(&q, hit), "{hit}");
         }
         assert!(!matches(&q, "billing"));

@@ -1,11 +1,12 @@
 [package]
 name = "sqlly-cli"
-version = "1.57.0"
+version = "1.58.0"
 edition.workspace = true
 license.workspace = true
 publish = false
 
 [dependencies]
+tempfile = "3"
 rustls = { workspace = true }
 anyhow = { workspace = true }
 thiserror = { workspace = true }
@@ -22,6 +23,7 @@ tracing-subscriber = { workspace = true }
 sqlly-core = { workspace = true }
 sqlly-lang = { workspace = true }
 sqlly-intel = { workspace = true }
+sqlly-lsp = { workspace = true }
 sqlly-engines = { workspace = true }
 sqlly-ai = { workspace = true }
 sqlly-services = { workspace = true }
@@ -31,6 +33,7 @@ sqlly-remote = { workspace = true }
 sqlly-fabric = { workspace = true }
 sqlly-kusto = { workspace = true }
 sqlly-ssrs = { workspace = true }
+sqlly-docstore = { workspace = true }
 async-trait = { workspace = true }
 tokio = { workspace = true }
 uuid = { workspace = true }
@@ -81,6 +84,5 @@ async-trait = { workspace = true }
 rusqlite = { workspace = true }
 serde_json = { workspace = true }
 uuid = { workspace = true }
-tempfile = "3"
 # POSIX word splitting for the copied-CLI-line contract test.
 shlex = "2.0"

@@ -109,6 +109,10 @@ pub fn logical_type_of(
         }
         TypeClass::Character => classify_character(native, &base, params),
         TypeClass::Binary => (LogicalType::Binary, params, None),
+        // SQL Server's `timestamp` is a row version of eight bytes.
+        TypeClass::DateTime if base == "timestamp" && source.family() == Dialect::SqlServer => {
+            (LogicalType::Binary, params, None)
+        }
         TypeClass::DateTime => classify_datetime(native, &base, params),
         TypeClass::Boolean => (LogicalType::Boolean, params, None),
         TypeClass::Uuid => (LogicalType::Uuid, params, None),
@@ -686,6 +690,38 @@ mod tests {
     fn datetime2_to_sqlite_text() {
         let mapped = map_column_type("datetime2", DatabaseType::SqlServer, DatabaseType::Sqlite);
         assert_eq!(mapped.target_ddl, "text");
+    }
+
+    #[test]
+    fn a_timestamp_is_not_a_time_of_day() {
+        use DatabaseType::*;
+        for (native, source, want) in [
+            ("timestamp", Postgres, LogicalType::DateTime),
+            ("timestamp(3)", Postgres, LogicalType::DateTime),
+            (
+                "timestamp without time zone",
+                Postgres,
+                LogicalType::DateTime,
+            ),
+            (
+                "timestamp with time zone",
+                Postgres,
+                LogicalType::DateTimeOffset,
+            ),
+            ("timestamptz", Postgres, LogicalType::DateTimeOffset),
+            ("timestamp", MySql, LogicalType::DateTime),
+            ("TIMESTAMP(6)", Oracle, LogicalType::DateTime),
+            ("timestamp", SqlServer, LogicalType::Binary),
+            ("time", Postgres, LogicalType::Time),
+            ("time(6) without time zone", Postgres, LogicalType::Time),
+            ("timetz", Postgres, LogicalType::Time),
+        ] {
+            assert_eq!(
+                logical_type_of(native, source).0,
+                want,
+                "{native} {source:?}"
+            );
+        }
     }
 
     #[test]

@@ -317,6 +317,21 @@ pub struct DeployCartDialog {
 }
 
 impl DeployCartDialog {
+    /// The connections offered as the target, and `server_id` as a source.
+    #[cfg(test)]
+    pub(crate) fn offered(&self, server_id: uuid::Uuid) -> Vec<sqlly_core::ConnectionProfile> {
+        let group = DeployCartGroup {
+            server_id,
+            server_name: String::new(),
+            database: "sales".into(),
+            items: Vec::new(),
+        };
+        let source = self.resolve_group(&group).expect("saved").0.profile;
+        assert!(self.target_profiles.iter().any(|p| p.id.0 == server_id));
+        let targets = self.target_profiles.iter().cloned();
+        std::iter::once(source).chain(targets).collect()
+    }
+
     pub fn new(
         router: crate::service_router::ServiceRouter,
         window: &mut Window,
@@ -351,7 +366,7 @@ impl DeployCartDialog {
                         .unwrap_or_default(),
                 )
         });
-        let target_profiles = ConnectionStore::global().list();
+        let target_profiles = ConnectionStore::global().list_to_pick();
         let target_select = cx.new(|cx| {
             SelectState::new(
                 target_labels(&target_profiles),
@@ -680,6 +695,7 @@ impl DeployCartDialog {
             ));
         };
         profile.database = Some(group.database.clone());
+        profile = ConnectionStore::global().with_its_tunnel(profile);
         let services = self.router.services_for(&profile);
         let server_name = if group.server_name.is_empty() {
             profile.name.clone()

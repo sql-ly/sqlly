@@ -13,6 +13,9 @@ pub struct TableSnapshot {
     pub pk_constraint_name: Option<String>,
     pub indexes: Vec<IndexDef>,
     pub foreign_keys: Vec<ForeignKeyDef>,
+    /// True when what a key does on delete and update could not be read.
+    /// None on a key then means "not known".
+    pub foreign_key_rules_unread: bool,
     /// Verbatim stored DDL for indexes (SQLite `sqlite_master.sql`, PG
     /// `indexdef`, SQL Server built DDL). Replayed by the SQLite rebuild.
     pub stored_index_ddl: Vec<String>,

@@ -35,3 +35,5 @@ pub mod ssh;
 pub mod tcp_dial;
 pub mod tcp_keepalive;
 pub mod tds;
+#[cfg(test)]
+pub(crate) mod test_secret;

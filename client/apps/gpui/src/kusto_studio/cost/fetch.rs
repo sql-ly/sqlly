@@ -7,18 +7,19 @@ use std::time::Duration;
 
 use sqlly_kusto::cost::{PriceBook, PricePage, PriceScope, parse_page, price_urls};
 
+use sqlly_ai::outbound::{Client, Feature, error_text, is_blocked};
+
 use crate::localization;
 
-fn client() -> Result<&'static reqwest::Client, String> {
-    static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+fn client() -> Result<&'static Client, String> {
+    static CLIENT: OnceLock<Client> = OnceLock::new();
     if let Some(client) = CLIENT.get() {
         return Ok(client);
     }
-    let _ = rustls::crypto::ring::default_provider().install_default();
-    let built = reqwest::Client::builder()
-        .timeout(Duration::from_secs(30))
-        .build()
-        .map_err(|e| e.to_string())?;
+    let built = Client::new(Feature::CloudDiscovery, |builder| {
+        builder.timeout(Duration::from_secs(30))
+    })
+    .map_err(|e| e.to_string())?;
     Ok(CLIENT.get_or_init(|| built))
 }
 
@@ -35,20 +36,16 @@ fn worth_repeating(error: &reqwest::Error) -> bool {
         Some(status) => {
             status == reqwest::StatusCode::TOO_MANY_REQUESTS || status.is_server_error()
         }
-        None => error.is_connect() || error.is_timeout(),
+        None => !is_blocked(error) && (error.is_connect() || error.is_timeout()),
     }
 }
 
-async fn text_of(client: &reqwest::Client, url: &str) -> Result<String, reqwest::Error> {
+async fn text_of(client: &Client, url: &str) -> Result<String, reqwest::Error> {
     let answer = client.get(url).send().await?.error_for_status()?;
     answer.text().await
 }
 
-async fn body(
-    client: &reqwest::Client,
-    url: &str,
-    pauses: &[Duration],
-) -> Result<String, reqwest::Error> {
+async fn body(client: &Client, url: &str, pauses: &[Duration]) -> Result<String, reqwest::Error> {
     for pause in pauses {
         match text_of(client, url).await {
             Err(error) if worth_repeating(&error) => tokio::time::sleep(*pause).await,
@@ -59,9 +56,13 @@ async fn body(
 }
 
 async fn page(url: String, scope: &PriceScope) -> Result<PricePage, String> {
-    let body = body(client()?, &url, &PAUSES)
-        .await
-        .map_err(|e| e.without_url().to_string())?;
+    let body = body(client()?, &url, &PAUSES).await.map_err(|e| {
+        if is_blocked(&e) {
+            error_text(&e)
+        } else {
+            e.without_url().to_string()
+        }
+    })?;
     parse_page(&body, scope).map_err(|e| e.to_string())
 }
 
@@ -120,8 +121,8 @@ mod tests {
             .build()
             .unwrap();
         runtime.block_on(async {
-            let _ = rustls::crypto::ring::default_provider().install_default();
-            let client = reqwest::Client::builder().no_proxy().build().unwrap();
+            // Not a feature that offline mode stops, whatever this computer has set.
+            let client = Client::new(Feature::DatabaseConnection, |b| b.no_proxy()).unwrap();
             let pauses = [Duration::from_millis(1); 2];
 
             let url = server(&["429 Too Many Requests", "503 Busy", "200 OK"]).await;

@@ -145,7 +145,13 @@ fn hidden_columns(
     overrides: &sqlly_core::MaskingOverrides,
 ) -> Vec<usize> {
     let by_name = |columns: &[ResultColumn]| {
-        crate::tool_dialog::masked_column_indices(columns, rules, overrides, &[])
+        crate::tool_dialog::masked_column_indices(
+            Some(sqlly_core::DatabaseType::SqlServer),
+            columns,
+            rules,
+            overrides,
+            &[],
+        )
     };
     let mut hidden = by_name(columns);
     if !by_name(&[result_column("command", false)]).is_empty() {

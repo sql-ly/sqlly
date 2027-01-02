@@ -2,6 +2,7 @@
 
 use sqlly_core::connection::KubeTargetKind;
 use sqlly_engines::ssh::{KubectlLocation, locate_kubectl};
+use sqlly_lang::outbound::{Feature, permit_program};
 
 /// `namespace/data` → `data`; `pod/postgres-0` → `postgres-0`; lines without `/` are kept as-is; blank lines dropped.
 pub fn parse_names(output: &str) -> Vec<String> {
@@ -103,6 +104,11 @@ pub async fn run_discovery(
         context.as_deref(),
         namespace.as_deref(),
     );
+    if !permit_program(Feature::CloudDiscovery, "kubectl") {
+        return Err(crate::localization::text(
+            "workbench.privacy.not_started_offline",
+        ));
+    }
     let mut cmd = tokio::process::Command::new(bin);
     cmd.args(args)
         .stdin(std::process::Stdio::null())

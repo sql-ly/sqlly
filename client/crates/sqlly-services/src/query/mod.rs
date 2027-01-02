@@ -12,6 +12,8 @@
 //! cancel; this module orchestrates them (executor, drain loop) and re-exports
 //! the public surface so `crate::query::X` paths are stable.
 
+#[cfg(not(target_arch = "wasm32"))]
+pub mod docstore;
 mod large_cells;
 #[cfg(not(target_arch = "wasm32"))]
 mod manual_tx;
@@ -524,6 +526,8 @@ impl DefaultQueryExecutor {
     /// Share one pool across services (query executor + row editing) so the
     /// reaper and profile eviction cover every warm client the app holds.
     pub fn with_pool(pool: crate::tds_pool::TdsPool) -> Self {
+        crate::vault::install();
+        docstore::install_reader();
         pool.spawn_reaper();
         let pg_pool = crate::tds_pool::PgPool::new();
         pg_pool.spawn_reaper();

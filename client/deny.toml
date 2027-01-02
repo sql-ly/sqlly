@@ -67,6 +67,9 @@ allow-wildcard-paths = true
 
 deny = [
     { crate = "failure", use-instead = "anyhow or thiserror", reason = "The failure crate is deprecated." },
+    # Its blocking dialogs run the event loop inside an app update, and the next
+    # frame or background message then aborts the app.
+    { crate = "rfd", use-instead = "file_prompt.rs, or prompt_for_paths and prompt_for_new_path", reason = "Blocking file dialogs crash the app." },
 ]
 
 [advisories]

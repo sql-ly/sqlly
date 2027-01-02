@@ -1,9 +1,10 @@
 use crate::agent::connections::{
-    apply_database_override, effective_database, is_production, load_store, resolve_connection,
-    store_path,
+    StoreFile, apply_database_override, effective_database, inherited_safety, is_production,
+    load_store, resolve_connection, store_path,
 };
 use crate::agent::{CliError, ExitCode};
 use serde_json::{Value, json};
+use sqlly_services::audit_trail::rules::Rules;
 use sqlly_services::metadata::{BulkColumnRow, ForeignKeyRow, PrimaryKeyRow};
 use sqlly_services::transfer::plan::{
     NameCasing, TransferColumn, TransferMode, TransferPlan, TransferTable, chosen_parents,
@@ -103,6 +104,8 @@ async fn run_inner(args: TransferArgs) -> Result<TransferOutcome, CliError> {
     let casing = parse_casing(&args.casing)?;
     let parsed_tables = parse_tables(&args.tables)?;
 
+    let refused = source_refused(&store, &source_profile, &Rules::load());
+    admit_source(refused, &source_profile, &args.tables)?;
     // There the database is where the rows go, so it has to be known.
     let typed = args
         .target_schema
@@ -167,6 +170,41 @@ async fn run_inner(args: TransferArgs) -> Result<TransferOutcome, CliError> {
 
     let _ = progress_task.await;
     Ok(outcome)
+}
+
+/// Whether the Production rules keep whole tables in `source`.
+fn source_refused(
+    store: &StoreFile,
+    source: &sqlly_core::ConnectionProfile,
+    rules: &Rules,
+) -> bool {
+    rules.blocks_table_export(is_production(store, source) || inherited_safety(store, source).0)
+}
+
+/// Put on record that whole tables leave `source`, or that they may not.
+fn admit_source(
+    refused: bool,
+    source: &sqlly_core::ConnectionProfile,
+    tables: &[String],
+) -> Result<(), CliError> {
+    use sqlly_services::audit_trail::{AuditAction, AuditEntry, record};
+
+    let action = if refused {
+        AuditAction::Refusal
+    } else {
+        AuditAction::Export
+    };
+    let entry = AuditEntry::new(action)
+        .on(source)
+        .subject(format!("transfer: {}", tables.join(", ")));
+    let recorded = record(entry);
+    if refused {
+        return Err(CliError::policy(
+            "the Production rules block copying whole tables out of a production connection",
+            Some("change that in the app, under Audit Trail".into()),
+        ));
+    }
+    recorded.map_err(|e| CliError::io(format!("not run, it cannot be recorded: {e}")))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -492,5 +530,13 @@ mod tests {
             projects: Vec::new(),
         };
         assert!(is_production(&store, &profile));
+        // Nor do whole tables leave it once the rule is on.
+        let mut rules = Rules::strict();
+        assert!(source_refused(&store, &profile, &rules));
+        rules.block_table_export = false;
+        assert!(!source_refused(&store, &profile, &rules));
+        assert!(!source_refused(&store, &profile, &Rules::default()));
+        profile.environment = ConnectionEnvironment::default();
+        assert!(!source_refused(&store, &profile, &Rules::strict()));
     }
 }

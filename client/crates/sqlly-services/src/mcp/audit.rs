@@ -38,6 +38,15 @@ pub struct AuditRecord {
     pub approval: Option<AuditApproval>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
+    /// The key the call was made with; `None` for an agent without one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<AuditAgent>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AuditAgent {
+    pub key: Uuid,
+    pub name: String,
 }
 
 pub const AUDIT_ROTATE_BYTES: u64 = 10 * 1024 * 1024;
@@ -295,6 +304,7 @@ mod tests {
             proposal_id: None,
             approval: None,
             note: None,
+            agent: None,
         }
     }
 
@@ -381,6 +391,7 @@ mod tests {
             proposal_id: Some(Uuid::new_v4()),
             approval: Some(AuditApproval::Rejected),
             note: Some("user declined".into()),
+            agent: None,
         };
         let json = serde_json::to_string(&record).unwrap();
         let parsed: AuditRecord = serde_json::from_str(&json).unwrap();

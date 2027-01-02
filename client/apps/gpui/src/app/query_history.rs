@@ -339,7 +339,7 @@ impl AppView {
         );
         let dir = crate::query_version_history::VersionStore::base_dir().join(&key);
         let caps = self.query_history_prefs.caps();
-        let engine = run.source.only_engine();
+        let engines = run.source.engines();
         let connections = run.source.connections();
         cx.spawn(async move |this, cx| {
             let updated = cx
@@ -350,7 +350,7 @@ impl AppView {
                         .unwrap_or_else(|e| e.into_inner());
                     let mut store =
                         crate::query_version_history::VersionStore::open(dir, caps).ok()?;
-                    let _ = store.attach_results(&version_id, &sets, engine, connections);
+                    let _ = store.attach_results(&version_id, &sets, engines, connections);
                     Some(store)
                 })
                 .await;
@@ -420,10 +420,10 @@ impl AppView {
                     connections: store.results_connections(&version_id),
                     sql: Some(entry.sql.clone()),
                 };
-                Some((sets, store.results_engine(&version_id), origin))
+                Some((sets, store.results_engines(&version_id), origin))
             });
             match (self.tabs.get(tab_idx), stored) {
-                (Some(tab), Some((sets, engine, origin))) => {
+                (Some(tab), Some((sets, engines, origin))) => {
                     let banner = crate::localization::format(
                         "shell.history.viewing_results_banner",
                         &[(
@@ -431,11 +431,11 @@ impl AppView {
                             &crate::history_panel::HistoryPanelView::format_time(sealed_at),
                         )],
                     );
-                    // The engine the results ran on, as the version
-                    // recorded it (the tab may be connected elsewhere
+                    // The engines the results ran on, as the version
+                    // recorded them (the tab may be connected elsewhere
                     // now); unknown for versions stored before that.
                     tab.results.update(cx, |r, cx| {
-                        r.set_results_engine(engine);
+                        r.set_results_engines(engines);
                         r.set_historical_results(banner, sets, origin, cx)
                     });
                 }

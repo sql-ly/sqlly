@@ -82,6 +82,14 @@ impl<T: FramedTransport + 'static> RemoteCatalogService<T> {
     }
 }
 
+/// The engine sends these questions to its own AI provider, so offline mode
+/// and the preview choice apply before the question goes to it.
+#[cfg(not(target_arch = "wasm32"))]
+fn permit_ai(feature: sqlly_ai::outbound::Feature) -> StudioResult<()> {
+    sqlly_ai::outbound::permit_remote_engine(feature)
+        .map_err(|why| StudioError::QueryExecution(why.to_string()))
+}
+
 #[async_trait]
 impl<T: FramedTransport + 'static> CatalogService for RemoteCatalogService<T> {
     async fn sync_catalog(
@@ -123,6 +131,8 @@ impl<T: FramedTransport + 'static> CatalogService for RemoteCatalogService<T> {
     }
 
     async fn build_ai_cache(&self, profile: &ConnectionProfile) -> StudioResult<()> {
+        #[cfg(not(target_arch = "wasm32"))]
+        permit_ai(sqlly_ai::outbound::Feature::AiChat)?;
         let conn = engine_connection_json(profile)?;
         // The report (`BuildReport`) is not exposed by `sqlly-catalog`; the
         // trait returns `()`, so receiving the report frame is success enough.
@@ -142,6 +152,8 @@ impl<T: FramedTransport + 'static> CatalogService for RemoteCatalogService<T> {
         sql: String,
         dialect: Option<String>,
     ) -> StudioResult<sqlly_ai::catalog::SqlReviewReport> {
+        #[cfg(not(target_arch = "wasm32"))]
+        permit_ai(sqlly_ai::outbound::Feature::AiReview)?;
         let conn = engine_connection_json(profile)?;
         let tenant = self.tenant_scope_wire(profile);
         let args_json = serde_json::json!({ "sql": sql, "dialect": dialect }).to_string();
@@ -172,6 +184,8 @@ impl<T: FramedTransport + 'static> CatalogService for RemoteCatalogService<T> {
         row_count: Option<u64>,
         elapsed_ms: Option<u64>,
     ) -> StudioResult<sqlly_ai::catalog::QuerySummaryReport> {
+        #[cfg(not(target_arch = "wasm32"))]
+        permit_ai(sqlly_ai::outbound::Feature::AiSummary)?;
         let conn = engine_connection_json(profile)?;
         let args_json = serde_json::json!({
             "sql": sql,
@@ -259,6 +273,8 @@ impl<T: FramedTransport + 'static> CatalogService for RemoteCatalogService<T> {
         &self,
         profile: &ConnectionProfile,
     ) -> StudioResult<EmbeddingBuildReport> {
+        #[cfg(not(target_arch = "wasm32"))]
+        permit_ai(sqlly_ai::outbound::Feature::AiEmbeddings)?;
         let conn = engine_connection_json(profile)?;
         let body = self
             .engine
@@ -280,6 +296,8 @@ impl<T: FramedTransport + 'static> CatalogService for RemoteCatalogService<T> {
         system: Option<String>,
         purpose: SchemaPurpose,
     ) -> StudioResult<LlmResponse> {
+        #[cfg(not(target_arch = "wasm32"))]
+        permit_ai(sqlly_ai::outbound::Feature::AiChat)?;
         let conn = engine_connection_json(profile)?;
         let purpose_byte = match purpose {
             SchemaPurpose::SqlGeneration => 1u8,
@@ -318,6 +336,8 @@ impl<T: FramedTransport + 'static> CatalogService for RemoteCatalogService<T> {
         limit: Option<usize>,
         object_types: Vec<String>,
     ) -> StudioResult<Vec<SchemaSearchHit>> {
+        #[cfg(not(target_arch = "wasm32"))]
+        permit_ai(sqlly_ai::outbound::Feature::AiEmbeddings)?;
         let conn = engine_connection_json(profile)?;
         let body = self
             .engine
@@ -387,6 +407,8 @@ impl<T: FramedTransport + 'static> CatalogService for RemoteCatalogService<T> {
         system: Option<String>,
         max_attempts: Option<usize>,
     ) -> StudioResult<SqlGenerationResult> {
+        #[cfg(not(target_arch = "wasm32"))]
+        permit_ai(sqlly_ai::outbound::Feature::AiChat)?;
         let conn = engine_connection_json(profile)?;
         let tenant = self.tenant_scope_wire(profile);
         let body = self

@@ -510,6 +510,14 @@ pub fn default_port(engine: DatabaseType) -> u16 {
         | DatabaseType::BigQuery
         | DatabaseType::Databricks => 443,
         DatabaseType::Redshift => 5439,
+        DatabaseType::MongoDb => 27017,
+        DatabaseType::Cassandra => 9042,
+        // The REST port; gRPC is 6334.
+        DatabaseType::Qdrant => 6333,
+        DatabaseType::DynamoDb
+        | DatabaseType::Firestore
+        | DatabaseType::CosmosDb
+        | DatabaseType::Pinecone => 443,
         DatabaseType::Sqlite
         | DatabaseType::DuckDb
         | DatabaseType::Lance
