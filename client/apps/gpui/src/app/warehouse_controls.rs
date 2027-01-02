@@ -452,12 +452,20 @@ impl AppView {
                 };
                 let wh = warehouse_name.clone();
                 let handle = crate::tokio_handle().spawn(async move {
-                    sqlly_engines::snowflake::alter_warehouse_state(
+                    let what = format!("warehouse {wh}: {engine_action:?}");
+                    super::production_rules::admit_change(&ready_profile, None, &what)
+                        .await
+                        .map_err(sqlly_core::StudioError::Message)?;
+                    let done = sqlly_engines::snowflake::alter_warehouse_state(
                         &ready_profile,
                         &wh,
                         engine_action,
                     )
-                    .await
+                    .await;
+                    if done.is_err() {
+                        super::production_rules::change_failed(&ready_profile, None, &what).await;
+                    }
+                    done
                 });
                 cx.spawn(async move |this, cx| {
                     let result = handle.await;
@@ -523,15 +531,29 @@ impl AppView {
             cx.notify();
             self.with_warehouse_sign_in(profile, cx, move |app, ready_profile, cx| {
                 let handle = crate::tokio_handle().spawn(async move {
-                    let client = sqlly_engines::databricks::open_client(&ready_profile).await?;
-                    match action {
-                        DatabricksWarehouseControl::Start => {
-                            sqlly_engines::databricks::start_warehouse(&client).await
-                        }
-                        DatabricksWarehouseControl::Stop => {
-                            sqlly_engines::databricks::stop_warehouse(&client).await
+                    let what = match action {
+                        DatabricksWarehouseControl::Start => "warehouse: start",
+                        DatabricksWarehouseControl::Stop => "warehouse: stop",
+                    };
+                    super::production_rules::admit_change(&ready_profile, None, what)
+                        .await
+                        .map_err(sqlly_core::StudioError::Message)?;
+                    let done = async {
+                        let client = sqlly_engines::databricks::open_client(&ready_profile).await?;
+                        match action {
+                            DatabricksWarehouseControl::Start => {
+                                sqlly_engines::databricks::start_warehouse(&client).await
+                            }
+                            DatabricksWarehouseControl::Stop => {
+                                sqlly_engines::databricks::stop_warehouse(&client).await
+                            }
                         }
                     }
+                    .await;
+                    if done.is_err() {
+                        super::production_rules::change_failed(&ready_profile, None, what).await;
+                    }
+                    done
                 });
                 cx.spawn(async move |this, cx| {
                     let result = handle.await;

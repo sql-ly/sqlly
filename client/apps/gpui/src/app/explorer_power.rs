@@ -242,9 +242,20 @@ impl AppView {
             self.overlays.template_params_dialog = Some((open, context, name, made_for));
             return;
         }
+        let submits = matches!(
+            event,
+            crate::template_explorer::TemplateParamsEvent::Submit(_)
+        );
+        if submits
+            && let Some(profile) = &made_for
+            && self.refuses_other_server(profile, cx)
+        {
+            // What was typed stays on screen.
+            self.overlays.template_params_dialog = Some((open, context, name, made_for));
+            return;
+        }
         self.restore_editor_focus(cx);
         if let crate::template_explorer::TemplateParamsEvent::Submit(values) = event
-            && made_for.is_none_or(|made_for| !self.refuses_other_server(&made_for, cx))
             && let Some(template) = self.resolve_custom_action_template(&name, cx)
         {
             self.run_template_action(&context, &template, values, cx);

@@ -725,7 +725,10 @@ impl SchemaTree {
             .filter(|old| {
                 let way = crate::app::saved_way(old);
                 let now = profiles.iter().find(|new| new.id == old.id);
-                now.is_some_and(|new| crate::app::saved_way(new) != way)
+                now.is_some_and(|new| {
+                    // Without its saved tunnel a way never equals another.
+                    !crate::app::same_settings(old, new) && crate::app::saved_way(new) != way
+                })
             })
             .map(|old| old.id.0)
             .collect();
@@ -993,6 +996,8 @@ impl SchemaTree {
         }
         self.context_menu = Some(menu_ctx);
         self.context_menu_view = Some(view);
+        // Escape closes the menu through the tree, which needs the focus for it.
+        window.focus(&self.focus_handle, cx);
         self.context_menu_dismiss = Some(dismiss);
         cx.notify();
     }
@@ -1260,6 +1265,7 @@ impl SchemaTree {
         }
         self.context_menu = Some(menu_ctx);
         self.context_menu_view = Some(view);
+        window.focus(&self.focus_handle, cx);
         self.context_menu_dismiss = Some(dismiss);
         cx.notify();
     }
@@ -1338,6 +1344,7 @@ impl SchemaTree {
             position,
         });
         self.context_menu_view = Some(view);
+        window.focus(&self.focus_handle, cx);
         self.context_menu_dismiss = Some(dismiss);
         cx.notify();
     }
@@ -3851,6 +3858,17 @@ mod tests {
                 store.upsert_tunnel_profile(tunnel);
                 tree.set_connections(vec![shop.clone(), other.clone()], cx);
                 assert_eq!(listed(tree), [(0, false), (1, true)]);
+
+                // Only the refresh that notices a missing tunnel clears the list.
+                shop.tunnel_profile = Some(Uuid::new_v4());
+                relist(tree);
+                tree.set_connections(vec![shop.clone(), other.clone()], cx);
+                assert!(!listed(tree)[0].1, "its tunnel is gone");
+                relist(tree);
+                tree.set_runtime_entra_token(shop.id.0, "renewed".into(), cx);
+                shop.status.last_test_status = Some(sqlly_core::ConnectionTestStatus::Failed);
+                tree.set_connections(vec![shop.clone(), other.clone()], cx);
+                assert!(listed(tree)[0].1, "nothing else changed");
             });
         });
     }

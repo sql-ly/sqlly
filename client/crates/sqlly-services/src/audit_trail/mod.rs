@@ -12,6 +12,7 @@
 //! every entry with its hash to a log system, and `sqlly audit verify --head`
 //! checks the log against a hash noted down earlier.
 
+pub mod changes;
 pub mod export;
 pub mod forward;
 pub mod rules;
@@ -182,13 +183,20 @@ impl AuditEntry {
 
 /// `sql` with `?` for every number outside a quoted name: an account or
 /// identity number is a value like any other, and redaction keeps numbers.
+///
+/// `[` begins a name on some engines and an index on others, and the engine is
+/// not known here. So a number stays only where both readings have it inside
+/// quotes.
 fn without_numbers(sql: &str) -> String {
     let mut out = String::with_capacity(sql.len());
     let mut chars = sql.chars().peekable();
-    let mut quote = None;
+    // The character that ends the open name, with `[` as an index and as the
+    // beginning of a name.
+    let (mut index, mut name) = (None, None);
     let mut in_word = false;
     while let Some(c) = chars.next() {
-        if quote.is_none() && !in_word && c.is_ascii_digit() {
+        let quoted = index.is_some() && matches!(name, Some('"' | '`'));
+        if !quoted && !in_word && c.is_ascii_digit() {
             while chars
                 .next_if(|n| n.is_alphanumeric() || matches!(n, '.' | '_'))
                 .is_some()
@@ -197,10 +205,22 @@ fn without_numbers(sql: &str) -> String {
             continue;
         }
         out.push(c);
-        if quote == Some(c) {
-            quote = None;
-        } else if quote.is_none() && matches!(c, '"' | '`') {
-            quote = Some(c);
+        if c == ']' && name == Some(']') && chars.next_if_eq(&']').is_some() {
+            // `]]` is a bracket inside the name.
+            out.push(']');
+        } else if name == Some(c) {
+            name = None;
+        } else if name.is_none() {
+            name = match c {
+                '"' | '`' => Some(c),
+                '[' => Some(']'),
+                _ => None,
+            };
+        }
+        if index == Some(c) {
+            index = None;
+        } else if index.is_none() && matches!(c, '"' | '`') {
+            index = Some(c);
         }
         // `t1`, `$1` and `@p1` are names.
         in_word = c.is_alphanumeric() || matches!(c, '_' | '$' | '@' | '#');

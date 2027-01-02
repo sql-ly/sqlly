@@ -2202,48 +2202,52 @@ pub fn open_cell_preview_with_save(
     let bounds = Bounds::centered(None, size(px(720.), px(560.)), cx);
     let column_name = column_name.to_string();
     let raw_text = raw_text.to_string();
-    let _ = cx.open_window(
-        WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
-            titlebar: Some(TitlebarOptions {
-                title: Some(SharedString::from(title)),
+    // A result grid runs its menu actions while it paints, and a new window
+    // paints at once, so it waits until that is over.
+    cx.defer(move |cx| {
+        let _ = cx.open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                titlebar: Some(TitlebarOptions {
+                    title: Some(SharedString::from(title)),
+                    ..Default::default()
+                }),
+                app_id: Some(crate::about::APP_ID.into()),
+                is_resizable: true,
                 ..Default::default()
-            }),
-            app_id: Some(crate::about::APP_ID.into()),
-            is_resizable: true,
-            ..Default::default()
-        },
-        move |window, cx| {
-            let column_name = column_name.clone();
-            let raw_text = raw_text.clone();
-            let viewer = match preview {
-                ContentPreview::Json
-                | ContentPreview::Xml
-                | ContentPreview::Yaml
-                | ContentPreview::Markdown
-                | ContentPreview::Text => {
-                    cx.new(|cx| StructuredDataViewer::new(&column_name, &raw_text, window, cx))
+            },
+            move |window, cx| {
+                let column_name = column_name.clone();
+                let raw_text = raw_text.clone();
+                let viewer = match preview {
+                    ContentPreview::Json
+                    | ContentPreview::Xml
+                    | ContentPreview::Yaml
+                    | ContentPreview::Markdown
+                    | ContentPreview::Text => {
+                        cx.new(|cx| StructuredDataViewer::new(&column_name, &raw_text, window, cx))
+                    }
+                    ContentPreview::Image(fmt, bytes) => cx.new(|cx| {
+                        StructuredDataViewer::new_image(&column_name, fmt, bytes, window, cx)
+                    }),
+                    ContentPreview::Spatial(geom) => cx.new(|cx| {
+                        StructuredDataViewer::new_spatial(&column_name, raw_text, geom, window, cx)
+                    }),
+                    ContentPreview::Hex => cx.new(|cx| {
+                        StructuredDataViewer::new_hex(&column_name, raw_text, window, cx)
+                    }),
+                };
+                if let Some(save) = save.clone() {
+                    viewer.update(cx, |viewer, cx| viewer.set_save_bytes(save, cx));
                 }
-                ContentPreview::Image(fmt, bytes) => cx.new(|cx| {
-                    StructuredDataViewer::new_image(&column_name, fmt, bytes, window, cx)
-                }),
-                ContentPreview::Spatial(geom) => cx.new(|cx| {
-                    StructuredDataViewer::new_spatial(&column_name, raw_text, geom, window, cx)
-                }),
-                ContentPreview::Hex => {
-                    cx.new(|cx| StructuredDataViewer::new_hex(&column_name, raw_text, window, cx))
+                if let Some(payload) = payload {
+                    let identity = identity.clone();
+                    viewer.update(cx, |viewer, cx| viewer.set_payload(payload, identity, cx));
                 }
-            };
-            if let Some(save) = save.clone() {
-                viewer.update(cx, |viewer, cx| viewer.set_save_bytes(save, cx));
-            }
-            if let Some(payload) = payload {
-                let identity = identity.clone();
-                viewer.update(cx, |viewer, cx| viewer.set_payload(payload, identity, cx));
-            }
-            cx.new(|cx| gpui_component::Root::new(viewer, window, cx))
-        },
-    );
+                cx.new(|cx| gpui_component::Root::new(viewer, window, cx))
+            },
+        );
+    });
 }
 
 /// Open a new GPUI window displaying the structured data viewer for `raw_text`.
@@ -2285,6 +2289,59 @@ mod tests {
                 gpui_component::init(cx);
             }
         });
+    }
+
+    /// Opens its windows while it is painted, as a result grid's menu does.
+    struct OpensWhilePainting(std::rc::Rc<std::cell::Cell<bool>>);
+
+    impl Render for OpensWhilePainting {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let opened = self.0.clone();
+            gpui::canvas(
+                |_, _, _| {},
+                move |_, (), _, cx| {
+                    if opened.replace(true) {
+                        return;
+                    }
+                    open_cell_preview("note", ContentPreview::Text, "made up", cx);
+                    crate::result_export_dialog::open_result_export_dialog(
+                        crate::result_export_dialog::ExportPayload {
+                            columns: Vec::new(),
+                            rows: Vec::new(),
+                            all_columns: Vec::new(),
+                            all_rows: Vec::new(),
+                            has_selection: false,
+                            spill_truncated: false,
+                            whole_set: true,
+                            slot: 0,
+                            masks: Default::default(),
+                        },
+                        &Default::default(),
+                        sqlly_core::DatabaseType::Postgres,
+                        gpui::WeakEntity::new_invalid(),
+                        cx,
+                    );
+                },
+            )
+            .size_full()
+        }
+    }
+
+    struct Holds(Entity<OpensWhilePainting>);
+
+    impl Render for Holds {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().size_full().child(self.0.clone())
+        }
+    }
+
+    #[gpui::test]
+    fn a_window_asked_for_during_a_paint_opens_after_it(cx: &mut gpui::TestAppContext) {
+        init(cx);
+        let (_, cx) =
+            cx.add_window_view(|_, cx| Holds(cx.new(|_| OpensWhilePainting(Default::default()))));
+        cx.run_until_parked();
+        assert_eq!(cx.windows().len(), 3);
     }
 
     #[gpui::test]

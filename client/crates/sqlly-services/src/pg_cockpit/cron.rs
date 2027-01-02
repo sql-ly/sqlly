@@ -8,15 +8,38 @@
 use sqlly_core::ConnectionProfile;
 
 use super::{ExtVersion, cell, dollar_quoted, flag, literal};
-use crate::masking::{MaskingRules, mask_error_values};
-use crate::tool_read::ToolTable;
+use crate::tool_read::{ErrorMask, ToolTable};
 
-/// No row: pg_cron is not in this database. It lives in one of them.
-pub const VERSION_SQL: &str =
-    "SELECT extversion AS version FROM pg_catalog.pg_extension WHERE extname = 'pg_cron'";
+/// No row: pg_cron is not in this database. It lives in one of them. A
+/// function this version does not have gives NULL for its right.
+pub const VERSION_SQL: &str = "SELECT x.extversion AS version, \
+(SELECT bool_or(has_function_privilege(p.oid, 'EXECUTE'))::text FROM pg_catalog.pg_proc p \
+JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace \
+WHERE n.nspname = 'cron' AND p.proname = 'alter_job') AS may_alter, \
+(SELECT bool_or(has_function_privilege(p.oid, 'EXECUTE'))::text FROM pg_catalog.pg_proc p \
+JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace \
+WHERE n.nspname = 'cron' AND p.proname = 'schedule_in_database') AS may_schedule_elsewhere \
+FROM pg_catalog.pg_extension x WHERE x.extname = 'pg_cron'";
 
 pub fn read_version(table: &ToolTable) -> Option<ExtVersion> {
     ExtVersion::parse(&cell(table, 0, "version")?)
+}
+
+/// The functions of pg_cron the server said this role may not execute.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MissingRights {
+    /// `cron.alter_job`, which an edit, a pause and a resume call.
+    pub alter_job: bool,
+    /// `cron.schedule_in_database`, for a new job in another database.
+    pub schedule_in_database: bool,
+}
+
+pub fn read_missing_rights(table: &ToolTable) -> MissingRights {
+    let missing = |name| matches!(cell(table, 0, name).as_deref(), Some("false" | "f"));
+    MissingRights {
+        alter_job: missing("may_alter"),
+        schedule_in_database: missing("may_schedule_elsewhere"),
+    }
 }
 
 /// The same connection, in another database of the server.
@@ -119,20 +142,15 @@ pub struct CronRun {
 }
 
 /// An error message may quote values of the tables the job reads, so it goes
-/// through the masking rules.
-pub fn read_runs(
-    table: &ToolTable,
-    rules: &MaskingRules,
-    profile: &ConnectionProfile,
-) -> Vec<CronRun> {
+/// through the masking rules. A job can read more than its command names, such
+/// as in a procedure or a trigger.
+pub fn read_runs(table: &ToolTable, mask: &ErrorMask) -> Vec<CronRun> {
     (0..table.rows.len())
         .map(|row| CronRun {
             status: cell(table, row, "status").unwrap_or_default(),
             started: cell(table, row, "started"),
             duration_ms: table.number(row, &["duration_ms"]),
-            message: mask_error_values(
-                rules,
-                &profile.masking,
+            message: mask.text_of_any_read(
                 &cell(table, row, "command").unwrap_or_default(),
                 &cell(table, row, "message").unwrap_or_default(),
             ),
@@ -416,6 +434,36 @@ mod tests {
         assert!(!jobs_sql(ExtVersion(1, 0)).contains("j.active"));
         assert_read(&runs_sql(7));
         assert_read(VERSION_SQL);
+    }
+
+    #[test]
+    fn a_message_of_a_run_shows_no_stored_value() {
+        use crate::tool_read::test_support::mask_of;
+        let said = "ERROR:  invalid input syntax for type integer: \"hunter2\"";
+        for command in ["CALL nightly()", "SELECT nightly()", "VACUUM"] {
+            let runs = table(
+                &["status", "command", "message"],
+                &[&[Some("failed"), Some(command), Some(said)]],
+            );
+            let message = read_runs(&runs, &mask_of("tax_no")).remove(0).message;
+            assert!(!message.contains("hunter2"), "{command}: {message}");
+            assert!(message.contains("invalid input syntax"), "{message}");
+        }
+    }
+
+    #[test]
+    fn a_right_is_missing_only_when_the_server_says_so() {
+        let rights = |alter, elsewhere| {
+            read_missing_rights(&table(
+                &["version", "may_alter", "may_schedule_elsewhere"],
+                &[&[Some("1.6"), alter, elsewhere]],
+            ))
+        };
+        assert_eq!(rights(None, None), MissingRights::default());
+        assert_eq!(rights(Some("true"), None), MissingRights::default());
+        let missing = rights(Some("false"), Some("true"));
+        assert!(missing.alter_job && !missing.schedule_in_database);
+        assert!(rights(None, Some("false")).schedule_in_database);
     }
 
     #[test]

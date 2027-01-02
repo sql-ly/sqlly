@@ -125,6 +125,10 @@ pub(crate) fn standard_format_count(formats: &[ExportFormat]) -> usize {
 pub struct ResultExportDialog {
     payload: ExportPayload,
     results: WeakEntity<ResultsView>,
+    /// For the audit log. Taken when the window opens: the pane may show
+    /// another run by the time the rows are saved.
+    #[cfg(not(target_arch = "wasm32"))]
+    entry: sqlly_services::audit_trail::AuditEntry,
     db: DatabaseType,
     formats: Vec<ExportFormat>,
     /// Index into `formats` where the Programming group starts.
@@ -155,8 +159,17 @@ impl ResultExportDialog {
         let programming_start = standard_format_count(&formats);
         let save_to_file = formats.first().is_some_and(|f| f.is_binary());
         cx.notify();
+        #[cfg(not(target_arch = "wasm32"))]
+        let entry = results
+            .read_with(cx, |view, _| view.export_entry(0))
+            .unwrap_or_else(|_| {
+                use sqlly_services::audit_trail::{AuditAction, AuditEntry};
+                AuditEntry::new(AuditAction::Export).subject("result")
+            });
         Self {
             payload,
+            #[cfg(not(target_arch = "wasm32"))]
+            entry,
             results,
             db,
             formats,
@@ -376,6 +389,7 @@ impl ResultExportDialog {
         // takes a while); the writer and options match a save-to-file export.
         let prefs = self.prefs;
         let db = self.db;
+        let entry = self.entry.clone().rows(self.active_rows().len() as u64);
         let task = if crate::open_in_spreadsheet::spreadsheet_format(&prefs) == ExportFormat::Xlsx
             && let Some(results) = self.results.upgrade()
         {
@@ -386,10 +400,10 @@ impl ResultExportDialog {
                 self.active_rows(),
                 cx,
             );
-            crate::open_in_spreadsheet::spawn_open_workbook(cx, workbook)
+            crate::open_in_spreadsheet::spawn_open_workbook(cx, workbook, entry)
         } else {
             let (columns, rows) = self.take_active_data();
-            crate::open_in_spreadsheet::spawn_open(cx, move || {
+            crate::open_in_spreadsheet::spawn_open(cx, entry, move || {
                 crate::open_in_spreadsheet::spreadsheet_bytes(&prefs, db, &columns, &rows)
             })
         };
@@ -507,6 +521,7 @@ impl ResultExportDialog {
         let left_out = self.left_out(format);
         let masks = self.payload.masks.clone();
         let (columns, rows) = self.take_active_data();
+        let entry = self.entry.clone().rows(rows.len() as u64);
         let opts = self.options_for(format);
         let db = self.db;
         let slot = self.payload.slot;
@@ -565,7 +580,7 @@ impl ResultExportDialog {
                 .background_executor()
                 .spawn(async move {
                     job.write_to_path_deferred(&path, false)?;
-                    crate::app::production_rules::record_saved(&path)
+                    crate::app::production_rules::record_saved(entry, &path)
                 })
                 .await;
             let _ = results.update(cx, |view, cx| match (outcome, left_out) {
@@ -716,6 +731,7 @@ pub(crate) fn open_result_export_dialog(
     results: WeakEntity<ResultsView>,
     cx: &mut App,
 ) {
+    let prefs = *prefs;
     let bounds = gpui::Bounds::centered(None, gpui::size(px(480.0), px(560.0)), cx);
     let options = gpui::WindowOptions {
         window_bounds: Some(gpui::WindowBounds::Windowed(bounds)),
@@ -725,13 +741,17 @@ pub(crate) fn open_result_export_dialog(
         }),
         ..Default::default()
     };
-    let _ = cx.open_window(options, |window, cx| {
-        crate::localization::register_window_title_key(
-            window.window_handle(),
-            "results.export_dialog.window_title",
-        );
-        let dialog = cx.new(|cx| ResultExportDialog::new(payload, prefs, db, results, cx));
-        cx.new(|cx| gpui_component::Root::new(dialog, window, cx))
+    // A result grid runs its menu actions while it paints, and a new window
+    // paints at once, so it waits until that is over.
+    cx.defer(move |cx| {
+        let _ = cx.open_window(options, |window, cx| {
+            crate::localization::register_window_title_key(
+                window.window_handle(),
+                "results.export_dialog.window_title",
+            );
+            let dialog = cx.new(|cx| ResultExportDialog::new(payload, &prefs, db, results, cx));
+            cx.new(|cx| gpui_component::Root::new(dialog, window, cx))
+        });
     });
 }
 

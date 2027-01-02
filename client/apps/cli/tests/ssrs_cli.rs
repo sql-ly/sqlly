@@ -1,6 +1,8 @@
 //! `sqlly-cli ssrs` end to end against mock report servers. Nothing here
 //! touches the credential store: the password comes from the environment.
 
+mod own_audit_folder;
+
 use std::path::{Path, PathBuf};
 use std::process::Output;
 

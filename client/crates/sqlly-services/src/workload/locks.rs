@@ -451,7 +451,12 @@ async fn end_checked(
         return Err(ReadError::Cancelled);
     }
     sending(&sql);
-    let sets = match run_script(target, None, &sql, cancel).await {
+    // On record already, or reported as missing there.
+    let direct = Target {
+        executor: crate::query::recorded_by_caller(&target.executor),
+        ..target.clone()
+    };
+    let sets = match run_script(&direct, None, &sql, cancel).await {
         // "session marked for kill": Oracle ends it once its work is undone.
         Err(ReadError::Failed(why)) if why.contains("ORA-00031") => Vec::new(),
         sent => sent?,

@@ -242,6 +242,24 @@ fn save_targets(trail: &Trail, targets: &[Target]) -> Result<(), AuditError> {
         .map_err(|e| AuditError::io(&path, &e))
 }
 
+/// Whether both lead to one receiver, which would get every entry twice.
+fn same_place(
+    known: &Target,
+    new: &Target,
+    secrets: &dyn SecretStore,
+    secret: Option<&WebhookSecret>,
+) -> bool {
+    if known.label() != new.label() {
+        return false;
+    }
+    // One host can have several webhooks.
+    secret.is_none_or(|new| {
+        secrets
+            .load(known.id)
+            .is_ok_and(|known| known.url == new.url)
+    })
+}
+
 /// Add a target, which then gets the whole log from its first entry.
 pub fn add_target(
     trail: &Trail,
@@ -254,6 +272,15 @@ pub fn add_target(
         kind,
     };
     let mut targets = load_targets(trail)?;
+    if targets
+        .iter()
+        .any(|t| same_place(t, &target, secrets, secret))
+    {
+        return Err(ForwardError::BadAddress(format!(
+            "the log goes to {} already; remove that one first",
+            target.label()
+        )));
+    }
     trail.append(
         AuditEntry::new(AuditAction::Delivery)
             .subject(format!("Log copy to {} added", target.label())),
@@ -741,15 +768,74 @@ fn splunk_events(lines: &[String]) -> String {
     body
 }
 
+/// The targets for one round. While their file cannot be read nothing is sent,
+/// and `report` hears of it once, until it can be read again.
+fn targets_now(
+    trail: &Trail,
+    reported: &mut bool,
+    report: &(dyn Fn(&AuditError) + Send + Sync),
+) -> Vec<Target> {
+    match load_targets(trail) {
+        Ok(targets) => {
+            *reported = false;
+            targets
+        }
+        Err(error) => {
+            if !std::mem::replace(reported, true) {
+                tracing::error!(%error, "the audit log is not copied: the list of targets cannot be read");
+                report(&error);
+            }
+            Vec::new()
+        }
+    }
+}
+
+/// When a target that failed is tried again.
+struct Pause {
+    failed: DateTime<Utc>,
+    until: Instant,
+    length: Duration,
+}
+
+impl Pause {
+    fn after(last: Option<&Self>) -> Self {
+        let length = last.map_or(POLL, |last| (last.length * 2).min(MAX_BACKOFF));
+        Self {
+            failed: Utc::now(),
+            until: Instant::now() + length,
+            length,
+        }
+    }
+
+    /// Whether `status` leaves the target waiting. "Send now" can have
+    /// reached it in the meantime, and then nothing has to wait.
+    fn holds(&self, status: &Status) -> bool {
+        Instant::now() < self.until && status.last_sent.is_none_or(|sent| sent < self.failed)
+    }
+}
+
 /// Keep every target up to date until the task is dropped. Failures wait
-/// longer each time, up to five minutes, and show in [`status`].
-pub async fn run(trail: Trail, secrets: Arc<dyn SecretStore>) {
-    let mut waiting: HashMap<Uuid, (Instant, Duration)> = HashMap::new();
+/// longer each time, up to five minutes, and show in [`status`]. `report`
+/// hears when the list of targets cannot be read, which stops all of them.
+pub async fn run(
+    trail: Trail,
+    secrets: Arc<dyn SecretStore>,
+    report: impl Fn(&AuditError) + Send + Sync,
+) {
+    let mut waiting: HashMap<Uuid, Pause> = HashMap::new();
+    let mut reported = false;
+    let mut was_offline = false;
     loop {
-        for target in load_targets(&trail).unwrap_or_default() {
+        // What waited only for offline mode to end goes out at once.
+        let offline = sqlly_ai::outbound::offline();
+        if was_offline && !offline {
+            waiting.clear();
+        }
+        was_offline = offline;
+        for target in targets_now(&trail, &mut reported, &report) {
             if waiting
                 .get(&target.id)
-                .is_some_and(|(until, _)| Instant::now() < *until)
+                .is_some_and(|pause| pause.holds(&status(&trail, target.id)))
             {
                 continue;
             }
@@ -760,10 +846,8 @@ pub async fn run(trail: Trail, secrets: Arc<dyn SecretStore>) {
                 Err(ForwardError::Busy) => {}
                 Err(error) => {
                     tracing::warn!(collector = %target.label(), %error, "the audit log copy was not sent; it will be tried again");
-                    let wait = waiting
-                        .get(&target.id)
-                        .map_or(POLL, |(_, last)| (*last * 2).min(MAX_BACKOFF));
-                    waiting.insert(target.id, (Instant::now() + wait, wait));
+                    let pause = Pause::after(waiting.get(&target.id));
+                    waiting.insert(target.id, pause);
                 }
             }
         }

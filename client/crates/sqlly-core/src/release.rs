@@ -71,11 +71,8 @@ const _: () = assert!(
 
 /// Take a line out when the feature's `gate.md` has passed.
 const HELD_BACK: &[Feature] = &[
-    Feature::AuditTrail,
-    Feature::Privacy,
     Feature::AgentHub,
     Feature::LocalApi,
-    Feature::PgCockpit,
     Feature::Vault,
     Feature::TeamLibrary,
     Feature::TeamServers,

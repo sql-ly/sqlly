@@ -27,6 +27,8 @@ use sqlly_core::connection::{ConnectionProvenance, ConnectionRoute};
 use sqlly_core::{ConnectionId, ConnectionProfile};
 use sqlly_services::Services;
 
+use crate::app::production_rules::recorded;
+
 #[cfg(not(target_arch = "wasm32"))]
 use std::collections::HashMap;
 
@@ -77,9 +79,11 @@ pub struct ServiceRouter {
 }
 
 impl ServiceRouter {
+    /// Every dialog gets its services from a router, so this is where changes
+    /// on production are put on record.
     pub fn new(in_process: Services) -> Self {
         Self {
-            in_process,
+            in_process: recorded(in_process),
             #[cfg(not(target_arch = "wasm32"))]
             remote_sessions: Arc::new(StdMutex::new(HashMap::new())),
             proxy: Arc::new(StdMutex::new(None)),
@@ -151,7 +155,7 @@ impl ServiceRouter {
         self.remote_sessions
             .lock()
             .expect("remote session map poisoned")
-            .insert(profile.id, (way, services));
+            .insert(profile.id, (way, recorded(services)));
     }
 
     /// Drop any cached remote session for `id` (on disconnect or profile
@@ -168,7 +172,7 @@ impl ServiceRouter {
 
     /// Install the relay proxy session's services for every proxied profile.
     pub fn install_proxy(&self, services: Services) {
-        *self.proxy.lock().expect("proxy session poisoned") = Some(services);
+        *self.proxy.lock().expect("proxy session poisoned") = Some(recorded(services));
     }
 
     /// Forget the relay proxy session (it closed); proxied profiles then
@@ -219,7 +223,29 @@ mod tests {
     /// Same underlying port instances = same services. `Arc::ptr_eq` on the
     /// query executor is the identity check `Services` itself supports.
     fn same_services(a: &Services, b: &Services) -> bool {
-        Arc::ptr_eq(&a.queries, &b.queries)
+        use sqlly_services::query::recorded_by_caller;
+        Arc::ptr_eq(
+            &recorded_by_caller(&a.queries),
+            &recorded_by_caller(&b.queries),
+        )
+    }
+
+    #[test]
+    fn whatever_the_router_hands_out_records_changes() {
+        if !sqlly_services::audit_trail::is_on() {
+            return;
+        }
+        let records = |services: Services| services.queries.recorded_by_caller().is_some();
+        let router = ServiceRouter::new(Services::new());
+        let direct = profile(ConnectionRoute::Direct);
+        assert!(records(router.services_for(&direct)));
+        let relayed = profile(via_relay());
+        router.install(&relayed, Services::new());
+        assert!(records(router.services_for(&relayed)));
+        let mut proxied = direct;
+        proxied.provenance = ConnectionProvenance::Proxied;
+        router.install_proxy(Services::new());
+        assert!(records(router.services_for(&proxied)));
     }
 
     /// A proxied profile resolves to the installed proxy session, and to the

@@ -108,9 +108,9 @@ mod notebook_host;
 mod notebook_markdown_tests;
 mod own_connection;
 pub(crate) use own_connection::name_of as name_of_place;
-pub(crate) use own_connection::saved_way;
 pub(crate) use own_connection::why_not_staged_together;
 pub(crate) use own_connection::{asks_before_saving_a_row, why_a_row_is_not_saved};
+pub(crate) use own_connection::{same_settings, saved_way};
 #[cfg(not(target_arch = "wasm32"))]
 mod page_sign_in;
 #[cfg(not(target_arch = "wasm32"))]
@@ -184,6 +184,8 @@ mod style_rules;
 pub(crate) mod tools;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod transfer_task_tests;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod unsaved_dialog_tests;
 mod validation;
 pub(crate) mod warehouse_controls;
 mod warehouse_run;
@@ -946,6 +948,9 @@ pub struct AppView {
     production_unlocks: production_unlock::ProductionUnlocks,
     /// Refresh the explorer after a database DDL run completes.
     refresh_explorer_after_run: bool,
+    /// A dialog's script was refused just now: the dialog stays, with the work
+    /// in it.
+    keeps_dialog: bool,
     /// A database rename waiting for its run to succeed, so open tabs and the
     /// saved connection can follow the database to its new name.
     pending_database_rename: Option<database_rename::RenameRun>,
@@ -1385,6 +1390,7 @@ impl AppView {
     }
 
     pub fn new(services: Services, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let services = production_rules::recorded(services);
         // Follow the OS appearance from the first paint.
         crate::theme::set_system_dark(appearance_is_dark(window.appearance()));
 
@@ -1780,6 +1786,7 @@ impl AppView {
             mcp_for_window: Vec::new(),
             production_unlocks: Default::default(),
             refresh_explorer_after_run: false,
+            keeps_dialog: false,
             pending_database_rename: None,
             pending_rename_retry: None,
             production_unlock_tick: None,
@@ -2343,7 +2350,7 @@ impl AppView {
 
         #[cfg(not(target_arch = "wasm32"))]
         {
-            production_rules::start_forwarding();
+            production_rules::start_forwarding(cx);
             const MCP_PROPOSAL_POLL_SECS: u64 = 2;
             mcp_files::started();
             let weak = cx.weak_entity();
@@ -2894,7 +2901,20 @@ impl AppView {
             ConvertNotebookToScript,
             handle_convert_notebook_to_script_lance
         );
-        g!(CloseTab, handle_close_tab_action);
+        cx.on_action(|action: &crate::app::CloseTab, cx| {
+            let action = action.clone();
+            cx.defer(move |cx| {
+                // In a window of its own, such as a map, the shortcut must not
+                // close a tab of the workspace behind it.
+                let workspace = Self::active_app_window(cx).map(gpui::AnyWindowHandle::from);
+                if cx.active_window().is_some_and(|w| Some(w) != workspace) {
+                    return;
+                }
+                Self::update_active_app_view(cx, |view, win, cx| {
+                    view.handle_close_tab_action(&action, win, cx);
+                });
+            });
+        });
         g!(ToggleSidebar, handle_toggle_sidebar);
         g!(ShowSqlLibrary, handle_show_sql_library);
         g!(FocusExplorer, handle_focus_explorer);
@@ -8135,10 +8155,11 @@ impl AppView {
                 let server_id = dialog.server_id;
                 let database = dialog.database.clone();
                 let made_for = dialog.made_for.clone();
-                self.overlays.rename_dialog = None;
+                // A refusal leaves the typed name on screen.
                 if made_for.is_some_and(|made_for| self.refuses_other_server(&made_for, cx)) {
                     return;
                 }
+                self.overlays.rename_dialog = None;
                 let target =
                     self.resolve_explorer_target(server_id.as_ref(), database.as_deref(), cx);
                 self.with_explorer_target_active(target, cx, move |app, cx| {
@@ -10572,6 +10593,13 @@ impl Render for AppView {
             // context stack: without a context on the root, Escape did nothing
             // while focus sat on the tab strip or this bare workbench root.
             .key_context(tab_switcher::WORKBENCH_KEY_CONTEXT)
+            // An Escape nobody had a use for ends here. Left to macOS it would
+            // beep or end full screen.
+            .on_key_down(|event, _, cx| {
+                if event.keystroke.key == "escape" && !event.keystroke.modifiers.modified() {
+                    cx.stop_propagation();
+                }
+            })
             // The app's typeface is declared here, on the root, not on `main`.
             //
             // `main` is only one of `stack`'s children: the other eleven are

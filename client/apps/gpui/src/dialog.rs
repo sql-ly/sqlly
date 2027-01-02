@@ -449,6 +449,48 @@ impl DialogFrames {
 
 type Callback<V> = Rc<dyn Fn(&mut V, &mut Window, &mut Context<V>)>;
 
+/// Once the dialog `shown` stands for is gone, gives the keyboard back to
+/// what had it before, unless something else has taken it by then.
+fn hand_focus_back<T: 'static>(
+    shown: &Entity<T>,
+    dialog: &FocusHandle,
+    before: Option<FocusHandle>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let Some(before) = before.filter(|before| before != dialog) else {
+        return;
+    };
+    let (before, dialog) = (before.downgrade(), dialog.downgrade());
+    let still_shown = shown.downgrade();
+    // Outlives the dialog's view, which is gone when the focus is lost.
+    let listener = cx.new(|cx: &mut Context<Option<gpui::Subscription>>| {
+        Some(cx.on_focus_lost(window, move |_, window, cx| {
+            let (before, dialog) = (before.clone(), dialog.clone());
+            let still_shown = still_shown.clone();
+            let lost = window.focused(cx);
+            window.defer(cx, move |window, cx| {
+                // Another dialog may have asked for the keyboard meanwhile.
+                let now = window.focused(cx);
+                if now.is_some() && now != lost {
+                    return;
+                }
+                // While it is open, only a part of it went away.
+                let target = if still_shown.upgrade().is_some() {
+                    dialog.upgrade()
+                } else {
+                    before.upgrade()
+                };
+                if let Some(target) = target {
+                    window.focus(&target, cx);
+                }
+            });
+        }))
+    });
+    cx.observe_release(shown, move |_, cx| cx.defer(move |_| drop(listener)))
+        .detach();
+}
+
 /// Per-render builder for the unified dialog chrome. See the module docs.
 ///
 /// The caller fully controls the body via [`Dialog::child`]; the chrome owns
@@ -793,6 +835,27 @@ impl<V: 'static> Dialog<V> {
 
         let is_confirm = self.confirm.is_some();
 
+        // Without the keyboard, Escape and typing would go to whatever is
+        // behind the dialog. Confirm dialogs stay out of it: an Enter still
+        // held down from opening one must not confirm it. The state lasts as
+        // long as the dialog is shown, so each opening asks once.
+        let take_focus =
+            (self.easy_close && self.modal && !self.windowed && !is_confirm).then(|| {
+                let state = window.use_keyed_state(
+                    SharedString::from(format!("{}-took-focus", self.id)),
+                    cx,
+                    |_, cx| (false, cx.focus_handle()),
+                );
+                let (asked, own) = state.read(cx).clone();
+                // A dialog that tracks no focus of its own gets one here.
+                let focus = self.focus.get_or_insert(own).clone();
+                (!asked).then(|| {
+                    state.update(cx, |state, _| state.0 = true);
+                    (focus, window.focused(cx), state.downgrade())
+                })
+            });
+        let take_focus = take_focus.flatten();
+
         // Title bar: flush with the card (shadcn-style dialog header) and
         // doubling as the drag handle.
         let mut titlebar = div()
@@ -1029,7 +1092,25 @@ impl<V: 'static> Dialog<V> {
             // starting rectangle. It has no hitbox and paints nothing.
             .child(
                 canvas(
-                    move |bounds, _window, _cx| measured.set(Some(bounds)),
+                    move |bounds, window, cx| {
+                        measured.set(Some(bounds));
+                        // Deferred until this frame is on screen, when a text
+                        // box that focused itself counts as inside.
+                        if let Some((focus, mut before, shown)) = take_focus {
+                            window.defer(cx, move |window, cx| {
+                                let Some(shown) = shown.upgrade() else {
+                                    return;
+                                };
+                                if !focus.contains_focused(window, cx) {
+                                    // The editor takes what it asked for only
+                                    // while the frame is drawn.
+                                    before = window.focused(cx).or(before);
+                                    window.focus(&focus, cx);
+                                }
+                                hand_focus_back(&shown, &focus, before, window, cx);
+                            });
+                        }
+                    },
                     |_, _, _, _| {},
                 )
                 .absolute()

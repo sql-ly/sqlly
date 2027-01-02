@@ -32,7 +32,7 @@ sqlly-retrieval = { workspace = true }
 sqlly-fabric = { workspace = true }
 sqlly-kusto = { workspace = true }
 sqlly-intel = { workspace = true }
-sqlly-i18n = { path = "../../crates/sqlly-i18n", version = "1.69.0" }
+sqlly-i18n = { path = "../../crates/sqlly-i18n", version = "1.70.0" }
 sqlly-core = { workspace = true }
 sqlly-ai = { workspace = true }
 sqlly-lang = { workspace = true }
@@ -146,7 +146,7 @@ sqlly-remote = { workspace = true }
 sqlly-services = { workspace = true }
 sqlly-wire = { workspace = true }
 # `SQLLY mcp`: the app serves the CLI's MCP server itself.
-sqlly-cli = { path = "../cli", version = "1.58.0" }
+sqlly-cli = { path = "../cli", version = "1.59.0" }
 sqlly-engines = { workspace = true }
 sqlly-lance = { workspace = true }
 sqlly-diagram-introspection = { path = "../../crates/sqlly-diagram-introspection", features = ["native"], version = "1.57.0" }

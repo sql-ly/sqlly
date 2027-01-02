@@ -11,6 +11,8 @@
 
 #![cfg(not(target_arch = "wasm32"))]
 
+mod own_audit_folder;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;

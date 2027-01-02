@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::mlx::config::MlxSidecarConfig;
 use crate::mlx::error::MlxError;
-use crate::outbound::{Feature, send_to_model};
+use crate::outbound::{Feature, error_text, send_to_model};
 
 /// A reusable client bound to one MLX sidecar base URL.
 #[derive(Clone, Debug)]
@@ -199,7 +199,7 @@ impl MlxSidecarClient {
             .await
             .map_err(|err| MlxError::Transport {
                 url: url.clone(),
-                reason: err.to_string(),
+                reason: error_text(&err),
             })?;
         let resp = ensure_success(resp, &url).await?;
         decode(resp, &url).await

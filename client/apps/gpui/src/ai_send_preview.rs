@@ -28,9 +28,10 @@ pub fn install(cx: &mut App) {
     .detach();
 }
 
-/// `message` with the reason why a request was not sent in the language of the
-/// app. The reason travels as English text inside the provider's error.
-pub fn in_app_language(mut message: String) -> String {
+/// What a failed request shows. One that was not sent says only why, in the
+/// language of the app: the reason travels as English text inside an error
+/// that speaks of a failed connection.
+pub fn in_app_language(message: String) -> String {
     for (why, key) in [
         (NotSent::Offline, "workbench.privacy.stopped_offline"),
         (
@@ -40,9 +41,8 @@ pub fn in_app_language(mut message: String) -> String {
         (NotSent::Declined, "workbench.privacy.not_sent_declined"),
         (NotSent::Paused, "workbench.privacy.not_sent_paused"),
     ] {
-        let english = why.to_string();
-        if message.contains(&english) {
-            message = message.replace(&english, &localization::text(key));
+        if message.contains(&why.to_string()) {
+            return localization::text(key);
         }
     }
     message
@@ -227,14 +227,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_refusal_inside_an_error_is_shown_in_the_app_language() {
+    fn a_refusal_inside_an_error_is_shown_alone_in_the_app_language() {
         localization::activate(localization::Language::German, None).unwrap();
         let shown = in_app_language(format!("Query execution error: {}", NotSent::Offline));
         let other = in_app_language("HTTP 500".to_string());
         let expected = localization::text("workbench.privacy.stopped_offline");
         localization::activate(localization::Language::English, None).unwrap();
-        assert_eq!(shown, format!("Query execution error: {expected}"));
-        assert!(!shown.contains(&NotSent::Offline.to_string()));
+        assert_eq!(shown, expected);
         assert_eq!(other, "HTTP 500");
     }
 }

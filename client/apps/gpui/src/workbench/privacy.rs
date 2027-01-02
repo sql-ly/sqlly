@@ -18,7 +18,8 @@ use sqlly_ai::outbound::{
 use sqlly_core::{CellValue, ResultColumn};
 use sqlly_datatable::SqllyDataTable;
 use sqlly_services::ai_privacy::{
-    describe, is_logged, offline_limits, offline_text, preview_limits, preview_text, readable,
+    describe, is_logged, offered_features, offline_limits, offline_text, preview_limits,
+    preview_text, readable,
 };
 use sqlly_services::tool_read::ToolTable;
 
@@ -114,8 +115,8 @@ impl PrivacyView {
         cx.notify();
     }
 
-    fn save(&mut self, policy: Policy, cx: &mut Context<Self>) {
-        self.save_error = outbound::set_policy(policy).err();
+    fn save(&mut self, change: impl FnOnce(&mut Policy), cx: &mut Context<Self>) {
+        self.save_error = outbound::change_policy(change).err();
         self.reload(cx);
     }
 
@@ -127,11 +128,7 @@ impl PrivacyView {
                 .checked(status.policy.offline)
                 .disabled(status.forced_by_environment)
                 .on_click(cx.listener(|this, offline: &bool, _, cx| {
-                    let policy = Policy {
-                        offline: *offline,
-                        ..this.seen.status.policy
-                    };
-                    this.save(policy, cx);
+                    this.save(|policy| policy.offline = *offline, cx);
                 })),
         );
         section = section
@@ -166,11 +163,7 @@ impl PrivacyView {
                     .label(localization::message(preview_text(mode)))
                     .checked(mode == chosen)
                     .on_click(cx.listener(move |this, _: &bool, _, cx| {
-                        let policy = Policy {
-                            ai_preview: mode,
-                            ..this.seen.status.policy
-                        };
-                        this.save(policy, cx);
+                        this.save(|policy| policy.ai_preview = mode, cx);
                     })),
             );
         }
@@ -399,8 +392,7 @@ fn table(columns: &[&str], rows: Vec<Vec<String>>) -> ToolTable {
 }
 
 fn feature_table(signed_in: bool) -> ToolTable {
-    let rows = Feature::ALL
-        .into_iter()
+    let rows = offered_features()
         .map(|feature| {
             let info = describe(feature);
             let (state, host) = state_of(feature, signed_in);
@@ -494,6 +486,8 @@ fn state_of(feature: Feature, signed_in: bool) -> (State, Option<String>) {
     let (state, host) = configured_state(feature, signed_in);
     let local = host.as_deref().is_some_and(outbound::is_this_computer);
     let stopped = match feature.offline_rule() {
+        // macOS itself goes on asking the App Store for purchases.
+        _ if feature == Feature::AppStore => false,
         OfflineRule::LocalOnly => !local,
         OfflineRule::Stopped => true,
         OfflineRule::Connection | OfflineRule::NotCovered => false,
@@ -579,6 +573,14 @@ fn configured_state(feature: Feature, signed_in: bool) -> (State, Option<String>
             };
             (sqlly_app(state), None)
         }
+        Feature::AppStore => {
+            let state = if crate::distribution::is_app_store() {
+                State::On
+            } else {
+                State::NotInBuild
+            };
+            (state, None)
+        }
         Feature::Feedback => (sqlly_app(State::WhenUsed), None),
         Feature::ICloudSync => {
             let state = if crate::icloud_sync::is_offered() {
@@ -624,7 +626,7 @@ mod tests {
     #[test]
     fn the_table_lists_every_feature_with_no_blank_cell() {
         let table = feature_table(false);
-        assert_eq!(table.rows.len(), Feature::ALL.len());
+        assert_eq!(table.rows.len(), offered_features().count());
         for row in &table.rows {
             assert_eq!(row.len(), table.columns.len());
             for cell in row {

@@ -18,7 +18,9 @@ use crate::catalog::prompt::{
     GroundedObject, grounded_objects, render_system, wrap_llm_user_question,
 };
 use crate::catalog::search::{rank_for_question, search_store_objects};
-use crate::catalog::store::{AiCacheStatus, CatalogStore, SearchFilter, StoredObject};
+use crate::catalog::store::{
+    AiCacheStatus, CatalogError, CatalogStore, SearchFilter, StoredObject,
+};
 
 /// Default token budget for assembled context when none is specified.
 pub const DEFAULT_CONTEXT_TOKENS: usize = 4_000;
@@ -282,7 +284,8 @@ pub struct BuildReport {
 /// Each stale object gets a compact card, which is passed to the provider as
 /// context for a "describe this object" prompt. The provider's response becomes
 /// the stored AI card. On provider error we fall back to the compact card text
-/// so a flaky model never blocks the build.
+/// so a flaky model never blocks the build. A request that was not let out ends
+/// the build instead: the object and those after it stay stale.
 pub async fn build_ai_cache(
     store: &CatalogStore,
     provider: &DynLlmProvider,
@@ -312,7 +315,10 @@ pub async fn build_ai_cache(
                 };
                 let generated = match provider.ask(prompt).await {
                     Ok(response) => response.text,
-                    Err(_) => card.text,
+                    Err(error) => match not_sent(&error) {
+                        Some(why) => return Err(CatalogError::NotSent(why)),
+                        None => card.text,
+                    },
                 };
                 store.set_ai_card(key, &generated)?;
                 processed += 1;
@@ -329,6 +335,19 @@ pub async fn build_ai_cache(
         failed,
         remaining_stale,
     })
+}
+
+/// Why a request was held back, if that is what `error` says.
+#[cfg(not(target_arch = "wasm32"))]
+fn not_sent(error: &LlmError) -> Option<String> {
+    let why = crate::outbound::NotSent::named_in(&error.to_string())?;
+    Some(why.to_string())
+}
+
+/// The browser has no switch and no preview.
+#[cfg(target_arch = "wasm32")]
+fn not_sent(_: &LlmError) -> Option<String> {
+    None
 }
 
 /// Peek at the cache status without building.
@@ -548,6 +567,50 @@ mod tests {
         assert_eq!(report.processed, 2);
         assert_eq!(report.remaining_stale, 0);
         assert_eq!(ai_cache_status(&store).unwrap().valid, 2);
+    }
+
+    /// Fails every question with the same words.
+    struct FailingProvider(String, std::sync::atomic::AtomicUsize);
+
+    #[async_trait::async_trait]
+    impl crate::catalog::llm::LlmProvider for FailingProvider {
+        async fn complete(&self, _: CompletionRequest) -> Result<CompletionResponse, LlmError> {
+            Err(LlmError::Other(self.0.clone()))
+        }
+
+        async fn ask(&self, _: LlmPrompt) -> Result<LlmResponse, LlmError> {
+            self.1.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Err(LlmError::Other(self.0.clone()))
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[tokio::test]
+    async fn a_request_that_was_not_sent_ends_the_build() {
+        use crate::outbound::NotSent;
+        let three = [
+            table("users", &[("id", "INT")]),
+            table("orders", &[("id", "INT")]),
+            table("items", &[("id", "INT")]),
+        ];
+        for (error, calls, stale) in [
+            (NotSent::Declined.to_string(), 1, 3),
+            (NotSent::Offline.to_string(), 1, 3),
+            // A model that fails does not stop the build.
+            ("HTTP 500".to_string(), 3, 0),
+        ] {
+            let store = CatalogStore::open_in_memory().unwrap();
+            store.sync(&three).unwrap();
+            let failing = Arc::new(FailingProvider(error.clone(), Default::default()));
+            let provider: DynLlmProvider = failing.clone();
+            let built = build_ai_cache(&store, &provider).await;
+            assert_eq!(failing.1.load(std::sync::atomic::Ordering::SeqCst), calls);
+            assert_eq!(ai_cache_status(&store).unwrap().stale, stale, "{error}");
+            match built {
+                Ok(report) => assert_eq!(report.processed, 3),
+                Err(why) => assert_eq!(why.to_string(), error),
+            }
+        }
     }
 
     #[tokio::test]

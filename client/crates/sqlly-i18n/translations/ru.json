@@ -63854,6 +63854,10 @@
           "rate_limited": {
             "value": "{provider_name} ограничивает количество запросов. Подождите немного и попробуйте снова.",
             "location": "Settings → AI → Cloud → Profile details: status error shown after Fetch models when the provider answers HTTP 429 (too many requests); {provider_name} is the profile name."
+          },
+          "redirected": {
+            "location": "Settings → AI → Cloud → Profile details: status error shown after Fetch models or Test latency when the provider answers with a redirect to another host, port or scheme. {from} and {to} are web addresses such as https://api.example.com. Nothing was sent to {to}.",
+            "value": "{from} перенаправил запрос на {to}. SQLLY остановился и ничего не отправил на новый адрес. Если он верный, укажите его как базовый URL."
           }
         },
         "openai_compatible_reasoning": {
@@ -67625,11 +67629,11 @@
           "location": "Settings → AI → MCP → Which tables AI may read: small hint below the deny patterns input that says what a pattern without a dot covers and what happens with views. hr and *.hr are example patterns and stay as they are."
         },
         "table_rules_scope": {
-          "value": "Шаблоны действуют для агентов, подключённых через MCP, для режима агента в панели ИИ и для ячеек ИИ в блокнотах. Вопросы в чате, генерация SQL и автодополнение по-прежнему могут использовать имена запрещённых таблиц. Режим агента и блокноты следуют правилам на этой странице, но не правилам из файла .sqlly-mcp.json.",
+          "value": "Шаблоны действуют для агентов, подключённых через MCP, для режима агента в панели ИИ и для ячеек ИИ в блокнотах. Вопросы в чате, генерация SQL и автодополнение по-прежнему могут использовать имена и столбцы запрещённых таблиц. Режим агента и блокноты следуют правилам на этой странице, но не правилам из файла .sqlly-mcp.json.",
           "location": "Settings → AI → MCP → Which tables AI may read: text below the heading that says which AI features follow the lists. .sqlly-mcp.json is a file name and stays as it is."
         },
         "table_rules_scope_app_store": {
-          "value": "Шаблоны действуют для режима агента в панели ИИ и для ячеек ИИ в блокнотах. Вопросы в чате, генерация SQL и автодополнение по-прежнему могут использовать имена запрещённых таблиц.",
+          "value": "Шаблоны действуют для режима агента в панели ИИ и для ячеек ИИ в блокнотах. Вопросы в чате, генерация SQL и автодополнение по-прежнему могут использовать имена и столбцы запрещённых таблиц.",
           "location": "Mac App Store edition → Settings → AI → MCP → Which tables AI may read: text below the heading that says which AI features follow the lists. Other apps can't connect to this edition over MCP, so it doesn't mention them."
         },
         "http_access": {
@@ -118310,8 +118314,8 @@
         "location": "Workbench → Privacy tab → Offline mode section: note when an environment variable turned offline mode on."
       },
       "settings_unreadable": {
-        "value": "Не удалось прочитать сохранённые настройки конфиденциальности, поэтому включён автономный режим. Измените любую настройку здесь, чтобы сохранить их заново. ({error})",
-        "location": "Workbench → Privacy tab: warning when the saved privacy settings are damaged."
+        "location": "Workbench → Privacy tab: warning when the saved privacy settings are damaged.",
+        "value": "Не удалось прочитать сохранённые настройки конфиденциальности, поэтому включён автономный режим. Измените любую настройку здесь, чтобы сохранить их заново. Другая настройка получит значение по умолчанию: автономный режим выключен или показ первого запроса ИИ в каждом сеансе. ({error})"
       },
       "save_failed": {
         "value": "Не сохранено: {error}",
@@ -118326,8 +118330,8 @@
         "location": "Workbench → Privacy tab → Show AI requests before sending section: explanation above the preview choices."
       },
       "preview_limits": {
-        "value": "При первом варианте командная строка отправляет без вопроса. На вопросы ИИ о подключении через ретранслятор или мост отвечает настроенный там поставщик ИИ, поэтому их текст здесь не показан.",
-        "location": "Workbench → Privacy tab → Show AI requests before sending section: which requests are not shown."
+        "location": "Workbench → Privacy tab → Show AI requests before sending section: which requests are not shown.",
+        "value": "При первом варианте командная строка отправляет без вопроса. На вопросы ИИ о подключении через ретранслятор или мост отвечает настроенный там поставщик ИИ, поэтому их текст здесь не показан. К MCP-серверу, указанному в вопросе, SQLly обращается до показа запроса."
       },
       "preview_first_time": {
         "value": "Первый запрос каждого сеанса, покидающий этот компьютер",
@@ -118362,7 +118366,7 @@
         "location": "Workbench → Privacy tab: heading of the table of features that can contact a host."
       },
       "features_note": {
-        "value": "Для функций ИИ указан сервер из ваших текущих настроек.",
+        "value": "Для функций ИИ указан сервер из ваших текущих настроек. Имена и столбцы таблиц, закрытых для ИИ в настройках MCP, всё равно могут отправляться с вопросами в чате, при генерации SQL и автодополнении.",
         "location": "Workbench → Privacy tab: note above the feature table."
       },
       "column_feature": {
@@ -118478,8 +118482,8 @@
         "location": "Workbench → Privacy tab → AI requests this session section: heading of the list of AI requests."
       },
       "requests_note": {
-        "value": "Текст каждого запроса, отправленного самим SQLly. То, что отправляют Claude Code, Codex и переранжирование LanceDB, здесь не показано.",
-        "location": "Workbench → Privacy tab → AI requests this session section: note above the list of AI requests."
+        "location": "Workbench → Privacy tab → AI requests this session section: note above the list of AI requests.",
+        "value": "Текст каждого запроса, отправленного самим SQLly. То, что отправляют Claude Code и Codex, здесь не показано."
       },
       "requests_empty": {
         "value": "Запросов к ИИ пока нет.",
@@ -118812,6 +118816,18 @@
       "not_sent_paused": {
         "value": "Не отправлено: в разделе «Конфиденциальность» выбран предварительный показ запросов к ИИ, а эта функция отправляет их сама. Разрешите её на этот сеанс в разделе «Конфиденциальность».",
         "location": "Tools → Privacy → AI chat: error shown when a feature that sends on its own waits, because Privacy is set to show AI requests first (not_sent_paused)."
+      },
+      "app_store_name": {
+        "location": "Workbench → Privacy tab → What can contact a host table: feature name: App Store purchase.",
+        "value": "Покупка в App Store"
+      },
+      "app_store_sends": {
+        "location": "Workbench → Privacy tab → What can contact a host table: what the feature sends: row of the feature app_store.",
+        "value": "Запросы цены, покупки и восстановления лицензии, которые macOS отправляет с вашим аккаунтом Apple"
+      },
+      "rule_app_store": {
+        "location": "Workbench → Privacy tab → What can contact a host table, \"In offline mode\" cell: what offline mode does to the feature App Store purchase.",
+        "value": "Загрузка цены, покупка и восстановление останавливаются. macOS по-прежнему может обращаться в App Store по поводу покупок"
       }
     },
     "boards": {
@@ -122329,6 +122345,10 @@
         "needs_version": {
           "value": "Нужна версия {extension} {version} или новее.",
           "location": "Tools → PostgreSQL Cockpit → PostgreSQL Cockpit tab: The installed extension is too old"
+        },
+        "empty_sample": {
+          "location": "Tools → PostgreSQL Cockpit → PostgreSQL Cockpit tab: Vectors, after Random row or Measure recall, when the sample of a large table was empty",
+          "value": "SQLLY просмотрел небольшую выборку из этой большой таблицы и не нашёл подходящей строки. Попробуйте ещё раз."
         }
       },
       "extensions": {
@@ -122903,6 +122923,10 @@
         "name_needed": {
           "value": "Заданию для другой базы данных нужно имя.",
           "location": "Tools → PostgreSQL Cockpit → PostgreSQL Cockpit tab: A job for another database needs a name"
+        },
+        "no_execute_right": {
+          "location": "Tools → PostgreSQL Cockpit → PostgreSQL Cockpit tab: Scheduled jobs, above the buttons of a job and in the editor of a new one: the server said the role may not run the function the script calls; {function} is its name",
+          "value": "У вашей роли {role} нет права EXECUTE на {function}, поэтому сервер отклонит скрипт. Администратор может выдать это право."
         }
       },
       "policies": {
@@ -123490,8 +123514,8 @@
         "location": "Audit Trail → Production rules: button that saves the rules"
       },
       "not_covered": {
-        "value": "Не ограничиваются и не записываются: планы выполнения, анализ в блокнотах, чтение ИИ-помощником и через MCP, чтение проводником и другими инструментами, а также команды sqlly-cli, кроме query, notebook и transfer. Копирование в буфер обмена не записывается. Пока столбец показан без маски, его значения видны и в копиях, экспорте и диаграммах.",
-        "location": "Audit Trail → Production rules: line under the summary, naming what the rules and the log leave out"
+        "location": "Audit Trail → Production rules: line under the summary, naming what the rules and the log leave out",
+        "value": "Не ограничиваются и не записываются: планы выполнения запросов на чтение, анализ в блокнотах, чтение ИИ-помощником и через MCP, чтение проводником и другими инструментами, а также команды sqlly-cli, кроме query, notebook, boards и transfer. Копирование в буфер обмена не записывается. Пока столбец показан без маски, его значения видны и в копиях, экспорте и диаграммах. Инструкции, которые что-то завершают или отменяют, например ROLLBACK, выполняются, даже если записать в журнал аудита нельзя. Изменения в отладчике PL/SQL, на страницах LanceDB, в Fabric Studio и на серверах отчётов не записываются. У изменения, которое не удалось, было отменено или завершение которого SQLLY не увидел, есть вторая запись с указанием этого."
       },
       "rules_unsaved": {
         "value": "Ограничения выключены. Запросы в рабочей среде записываются, но результаты не обрезаются, а экспорт не запрещается. Чтобы включить ограничение, задайте его ниже, укажите причину и нажмите «Сохранить правила».",
@@ -123504,6 +123528,18 @@
       "rules_unreadable": {
         "value": "Сохранённые правила не читаются, поэтому действуют строгие: результаты из рабочей среды обрываются на 10 000 строк, а экспорт таблиц и дампы из неё запрещены. Проверьте правила ниже и сохраните их снова.",
         "location": "Audit Trail → Production rules: error when the saved rules file is damaged or cannot be opened"
+      },
+      "size": {
+        "location": "Workbench → Audit Trail tab: label of the card that shows how much disk space the log takes.",
+        "value": "Размер"
+      },
+      "rules_changed_elsewhere": {
+        "location": "Audit Trail → Production rules: error after Save when another window or program changed the rules since this tab read them",
+        "value": "Тем временем правила изменили в другом месте. Закройте эту вкладку, откройте её снова и внесите своё изменение."
+      },
+      "targets_unreadable": {
+        "location": "Main window → Status bar: when the list of addresses the audit log is sent to cannot be read; {error} is the technical reason.",
+        "value": "Журнал аудита не отправляется, потому что список адресов назначения не удаётся прочитать: {error}"
       }
     },
     "publish": {

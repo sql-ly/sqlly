@@ -283,6 +283,14 @@ impl Trail {
         Ok((head, Some(Recovered::HeadMissing)))
     }
 
+    /// How much disk space the entries take. The log only ever grows.
+    pub fn size_bytes(&self) -> Result<u64, AuditError> {
+        self.segments()?.iter().try_fold(0_u64, |sum, (_, path)| {
+            let len = file_len(path).map_err(|e| AuditError::io(path, &e))?;
+            Ok(sum.saturating_add(len))
+        })
+    }
+
     /// The log's files, oldest first.
     fn segments(&self) -> Result<Vec<(u32, PathBuf)>, AuditError> {
         let entries = match std::fs::read_dir(&self.dir) {

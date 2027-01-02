@@ -20,7 +20,7 @@ use std::time::Duration;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
-use crate::outbound::{Feature, send_to_model};
+use crate::outbound::{Feature, error_text, send_to_model};
 
 /// Default Ollama base URL: the loopback address the daemon listens on.
 pub const DEFAULT_BASE_URL: &str = "http://127.0.0.1:11434";
@@ -272,7 +272,7 @@ impl OllamaClient {
             .await
             .map_err(|err| OllamaError::Transport {
                 url: url.clone(),
-                reason: err.to_string(),
+                reason: error_text(&err),
             })?;
         let resp = ensure_success(resp, &url).await?;
         let parsed: VersionResponse = decode(resp, &url).await?;
@@ -296,7 +296,7 @@ impl OllamaClient {
             .await
             .map_err(|err| OllamaError::Transport {
                 url: url.clone(),
-                reason: err.to_string(),
+                reason: error_text(&err),
             })?;
         let resp = ensure_success(resp, &url).await?;
         let parsed: TagsResponse = decode(resp, &url).await?;

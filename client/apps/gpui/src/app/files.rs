@@ -463,6 +463,11 @@ impl TableWorkFailure {
     }
 }
 
+/// An export that did not start because it is not on the audit trail.
+fn not_recorded(refusal: String) -> TableWorkFailure {
+    TableWorkFailure::Message(sqlly_core::DisplayMessage::raw(refusal))
+}
+
 /// Drain a query handle into full in-memory columns + rows (spill files
 /// included), for bounded exports that materialize the whole set.
 #[cfg(not(target_arch = "wasm32"))]
@@ -773,6 +778,8 @@ impl AppView {
                 return;
             }
         };
+        // Another run may take the view's place before the file is written.
+        let entry = results_entity.read(cx).export_entry(0);
         let export_label = format.label();
         let opts = ExportOptionsPreferences::load().to_options(format);
         let display_path = gz_path(&path, opts.gzip);
@@ -807,7 +814,7 @@ impl AppView {
                 app_recv.update(&mut cx, |this, cx| {
                     // Worded here: the export ran off the UI thread.
                     let outcome = outcome.map_err(crate::localization::message);
-                    this.finish_export_task(id, outcome, left_out, cx);
+                    this.finish_export_task(id, outcome, left_out, entry, cx);
                 });
             }
         })
@@ -854,6 +861,7 @@ impl AppView {
         id: crate::background_tasks::TaskId,
         outcome: Result<u64, String>,
         left_out: Option<String>,
+        entry: sqlly_services::audit_trail::AuditEntry,
         cx: &mut Context<Self>,
     ) {
         use crate::background_tasks::TaskState;
@@ -875,8 +883,11 @@ impl AppView {
                     message = format!("{message} · {left_out}");
                 }
                 self.set_status(StatusLevel::Success, message.clone());
-                self.note_result_export(&label, path.as_deref(), rows, cx);
                 if let Some(path) = path {
+                    self.note_audit(
+                        super::production_rules::saved_entry(entry.rows(rows), &path),
+                        cx,
+                    );
                     self.record_export_saved_with_path(message, path, cx);
                 } else {
                     self.record_export_saved(message, cx);
@@ -1429,7 +1440,13 @@ impl AppView {
     /// connection editor does after a save.
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn connections_imported(&mut self, cx: &mut Context<Self>) {
-        self.sidebar.update(cx, |s, cx| s.refresh_connections(cx));
+        self.show_saved_connections(cx);
+        self.in_other_windows(cx, |app, cx| app.show_saved_connections(cx));
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn show_saved_connections(&mut self, cx: &mut Context<Self>) {
+        self.follow_saved_connections(cx);
         self.follow_saved_models(cx);
         cx.notify();
     }
@@ -1442,7 +1459,8 @@ impl AppView {
             return;
         };
         if changes.connections_changed {
-            self.connections_imported(cx);
+            // Every window hears of the sync itself.
+            self.show_saved_connections(cx);
         }
         if changes.snippets_changed {
             self.apply_snippet_preferences(cx);
@@ -2705,6 +2723,7 @@ impl AppView {
             cx.notify();
             return;
         };
+        let entry = results_entity.read(cx).export_entry(job.row_count());
         let write_path = path.clone();
         let weak_self = cx.weak_entity();
         let async_cx = cx.to_async();
@@ -2755,7 +2774,10 @@ impl AppView {
                         this.set_status(level, saved.clone());
                         this.record_export_saved(saved, cx);
                         this.note_audit(
-                            super::production_rules::saved_entry(std::path::Path::new(&saved_path)),
+                            super::production_rules::saved_entry(
+                                entry,
+                                std::path::Path::new(&saved_path),
+                            ),
                             cx,
                         );
                         if truncated {
@@ -2912,7 +2934,7 @@ impl AppView {
             return;
         };
         let qt = crate::table_actions::QualifiedTable::new(&name).with_schema(&schema);
-        if !self.admit_table_export(&profile, &qt.multipart_identifier(), cx) {
+        if self.refuses_table_export(&profile, &qt.multipart_identifier(), cx) {
             return;
         }
         let db_type = profile.database_type;
@@ -2940,10 +2962,13 @@ impl AppView {
             let Ok(Ok(Some(path))) = rx.await else {
                 return;
             };
-            {
+            let export = {
                 let mut cx = async_cx.clone();
                 let identifier = identifier.clone();
+                let profile = &profile;
                 weak.update(&mut cx, |this, cx| {
+                    // Only now is it certain that there will be an export.
+                    let export = this.admit_table_export(profile, &identifier, cx)?;
                     this.set_status(
                         StatusLevel::Busy,
                         crate::localization::format(
@@ -2952,14 +2977,18 @@ impl AppView {
                         ),
                     );
                     cx.notify();
+                    Some(export)
                 })
-                .ok();
-            }
+            };
+            let Ok(Some(export)) = export else {
+                return;
+            };
             let (tx, result_rx) =
                 tokio::sync::oneshot::channel::<Result<(usize, bool), TableWorkFailure>>();
             let write_path = path.clone();
             crate::tokio_handle().spawn(async move {
                 let result = async {
+                    export.admit().await.map_err(not_recorded)?;
                     // Full values: a saved file must hold every cell whole.
                     let handle = services
                         .queries
@@ -3058,9 +3087,9 @@ impl AppView {
         };
 
         let qt = crate::table_actions::QualifiedTable::new(&name).with_schema(&schema);
-        if !self.admit_table_export(&profile, &qt.multipart_identifier(), cx) {
+        let Some(export) = self.admit_table_export(&profile, &qt.multipart_identifier(), cx) else {
             return;
-        }
+        };
         let db_type = profile.database_type;
         let select_sql = format!("SELECT * FROM {}", qt.schema_qualified_table_for(db_type));
         // The script's SELECT runs on the server, so it follows the profile's
@@ -3090,6 +3119,10 @@ impl AppView {
         cx.background_spawn(async move {
             crate::tokio_handle()
                 .spawn(async move {
+                    if let Err(refusal) = export.admit().await {
+                        let _ = tx.send(Err(not_recorded(refusal)));
+                        return;
+                    }
                     // MERGE scripts prefer the table's real primary key as the
                     // match key; discovery is best-effort (an error simply
                     // falls back to the first column, called out in the

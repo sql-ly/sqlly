@@ -51,6 +51,8 @@ pub struct GraphIndexAdvisorPane {
     evidence: Vec<PlanEvidence>,
     /// Indexes into `report.suggestions` the user wants scripted.
     chosen: BTreeSet<usize>,
+    /// The selection as proposed or last sent to the editor.
+    saved_choice: BTreeSet<usize>,
     running: bool,
     generation: u64,
     focus_handle: FocusHandle,
@@ -138,6 +140,7 @@ impl GraphIndexAdvisorPane {
             report: None,
             evidence,
             chosen: BTreeSet::new(),
+            saved_choice: BTreeSet::new(),
             running: false,
             generation: 0,
             focus_handle: cx.focus_handle(),
@@ -247,6 +250,7 @@ impl GraphIndexAdvisorPane {
                     &evidence,
                 );
                 this.chosen = default_choice(&report);
+                this.saved_choice.clone_from(&this.chosen);
                 this.report = Some(report);
                 this.running = false;
                 cx.notify();
@@ -271,6 +275,8 @@ impl GraphIndexAdvisorPane {
             sql: advice_script(&picked),
             profile: Box::new(self.context.profile.clone()),
         });
+        self.saved_choice.clone_from(&self.chosen);
+        cx.notify();
     }
 
     fn close(&mut self, window: &mut Window, cx: &mut gpui::Context<Self>) {
@@ -502,6 +508,8 @@ impl Render for GraphIndexAdvisorPane {
             }
         };
         let focus_handle = self.focus_handle.clone();
+        let dirty = self.chosen != self.saved_choice;
+        self.frame.set_dirty(dirty);
         let mut dialog = Dialog::new("graph-index-advisor-pane", |this: &mut Self| {
             &mut this.frame
         })

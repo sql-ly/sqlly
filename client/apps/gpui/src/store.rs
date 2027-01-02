@@ -1226,12 +1226,25 @@ pub async fn list_shared_relay_devices(
     Err(StoreError::BrowserUnsupported)
 }
 
-/// Lists this account's route pairs (`GET /api/relay/pairs`), bearer-authenticated.
-/// Opening a relayed connection needs them, so offline mode lets this through.
+/// Lists this account's route pairs for the settings, where it is an account
+/// request like the list of devices beside it.
 #[cfg(not(target_arch = "wasm32"))]
 pub async fn list_relay_pairs(access_token: &str) -> Result<Vec<RelayPair>, StoreError> {
     ensure_online()?;
-    let client = shared_http_client(Feature::RelayConnection)?;
+    relay_pairs(shared_http_client(Feature::Account)?, access_token).await
+}
+
+/// The same list for opening a relayed connection, which offline mode lets
+/// through.
+#[cfg(not(target_arch = "wasm32"))]
+pub async fn relay_pairs_to_connect(access_token: &str) -> Result<Vec<RelayPair>, StoreError> {
+    ensure_online()?;
+    relay_pairs(shared_http_client(Feature::RelayConnection)?, access_token).await
+}
+
+/// `GET /api/relay/pairs`, bearer-authenticated.
+#[cfg(not(target_arch = "wasm32"))]
+async fn relay_pairs(client: Client, access_token: &str) -> Result<Vec<RelayPair>, StoreError> {
     let resp = client
         .get(format!("{}/api/relay/pairs", base_url()))
         .bearer_auth(access_token)

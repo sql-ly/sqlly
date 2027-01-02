@@ -251,6 +251,12 @@ fn fill_csv_fields(fields: &mut Vec<String>, row: &[CellValue]) {
     }
 }
 
+/// A cut result in a format other programs read: the note goes beside the
+/// rows, not among them.
+fn note_cut() {
+    eprintln!("note: a result stopped at the row limit; there are more rows");
+}
+
 fn render_delimited(sets: &[ResultSet], delimiter: u8) -> String {
     let mut out = String::new();
     let mut fields: Vec<String> = Vec::new();
@@ -271,7 +277,7 @@ fn render_delimited(sets: &[ResultSet], delimiter: u8) -> String {
         }
         out.push_str(&String::from_utf8(writer.into_inner().expect("csv bytes")).expect("utf8"));
         if set.truncated {
-            out.push_str("(truncated at --limit)\n");
+            note_cut();
         }
     }
     out.trim_end().to_string()
@@ -446,15 +452,14 @@ impl<W: std::io::Write> StreamWriter<W> {
         Ok(())
     }
 
-    /// Close the current set; `truncated` appends the `--limit` note CSV/TSV
-    /// carry in buffered mode.
+    /// Close the current set; `truncated` says so on stderr.
     pub fn end_set(&mut self, truncated: bool) -> std::io::Result<()> {
         self.current = None;
         if let StreamSink::Delimited { state, .. } = &mut self.sink {
-            let out = state.finish_active()?;
-            if truncated {
-                out.write_all(b"(truncated at --limit)\n")?;
-            }
+            state.finish_active()?;
+        }
+        if truncated {
+            note_cut();
         }
         Ok(())
     }

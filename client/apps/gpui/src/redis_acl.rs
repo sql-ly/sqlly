@@ -408,6 +408,8 @@ pub struct RedisAclPane {
     error: Option<String>,
     form_mode: Option<FormMode>,
     form: AclForm,
+    /// The open form as it was filled in, before anybody typed.
+    form_opened: AclForm,
     inputs: [Entity<InputState>; 6],
     form_error: Option<String>,
     generation: u64,
@@ -476,6 +478,7 @@ impl RedisAclPane {
             error: None,
             form_mode: None,
             form: AclForm::new_user(),
+            form_opened: AclForm::default(),
             inputs,
             form_error: None,
             generation: 0,
@@ -551,6 +554,7 @@ impl RedisAclPane {
             input.update(cx, |state, cx| state.set_value(value, window, cx));
         }
         self.form = form;
+        self.form_opened = self.read_form(cx);
         self.form_mode = Some(mode);
         self.form_error = None;
         cx.notify();
@@ -800,6 +804,8 @@ impl Render for RedisAclPane {
         } else {
             "explorer.redis_acl.log_empty"
         });
+        let dirty = self.form_mode.is_some() && self.read_form(cx) != self.form_opened;
+        self.frame.set_dirty(dirty);
         Dialog::new("redis-acl-pane", |this: &mut Self| &mut this.frame)
             .title(crate::localization::format(
                 "explorer.redis_acl.title",

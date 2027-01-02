@@ -45,10 +45,16 @@ impl AppView {
             .and_then(|target| target.database.clone())
             .or_else(|| profile.database.clone())
             .unwrap_or_default();
-        let executor = self.services_for_profile(&profile).queries.clone();
+        let services = self.services_for_profile(&profile);
+        let executor = services.queries.clone();
+        let lists = sqlly_services::mcp::table_access::TableAccess::new(
+            &services,
+            crate::mcp_settings::saved_policy(),
+        );
         let task = crate::tokio_handle().spawn(async move {
             sqlly_services::ai_privacy::grounding::catalog_facts(
                 executor,
+                &lists,
                 &profile,
                 &database,
                 &sql,

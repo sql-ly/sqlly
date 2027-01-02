@@ -243,6 +243,9 @@ fn origin_text(o: &ElementOrigin) -> String {
 // View
 // ---------------------------------------------------------------------------
 
+/// Graph name, target, junctions, table-name labels, copy data.
+type FkChoices = (String, usize, bool, bool, bool);
+
 pub struct FkGenerateDialog {
     context: ToolDialogContext,
     database: String,
@@ -257,6 +260,8 @@ pub struct FkGenerateDialog {
     detect_junctions: bool,
     table_name_labels: bool,
     copy_data: bool,
+    /// The choices as opened or last sent to the editor.
+    saved: FkChoices,
     draft: Option<FkGraphDraft>,
     focus_handle: FocusHandle,
     _subscriptions: Vec<gpui::Subscription>,
@@ -279,7 +284,8 @@ impl FkGenerateDialog {
                 database.to_lowercase().replace([' ', '-', '.'], "_")
             )
         };
-        let name_input = cx.new(|cx| InputState::new(window, cx).default_value(default_name));
+        let name_input =
+            cx.new(|cx| InputState::new(window, cx).default_value(default_name.clone()));
         let target_select = cx.new(|cx| SelectState::new(Vec::<String>::new(), None, window, cx));
         let name_sub = cx.subscribe_in(
             &name_input,
@@ -316,6 +322,7 @@ impl FkGenerateDialog {
             detect_junctions: true,
             table_name_labels: false,
             copy_data: true,
+            saved: (default_name, 0, true, false, true),
             draft: None,
             focus_handle: cx.focus_handle(),
             _subscriptions: vec![name_sub, target_sub],
@@ -460,9 +467,21 @@ impl FkGenerateDialog {
         .map_err(|e| e.to_string())
     }
 
+    fn choices(&self, cx: &gpui::App) -> FkChoices {
+        (
+            self.name_input.read(cx).value().to_string(),
+            self.target_ix,
+            self.detect_junctions,
+            self.table_name_labels,
+            self.copy_data,
+        )
+    }
+
     fn open_script(&mut self, cx: &mut gpui::Context<Self>) {
         match self.script(cx) {
             Ok(sql) => {
+                self.saved = self.choices(cx);
+                cx.notify();
                 let mut profile = self.context.profile.clone();
                 if !self.database.is_empty() {
                     profile.database = Some(self.database.clone());
@@ -742,6 +761,8 @@ impl Render for FkGenerateDialog {
                 )
                 .into_any_element()
         };
+        let dirty = self.choices(cx) != self.saved;
+        self.frame.set_dirty(dirty);
         Dialog::new("graph-fk-generate", |this: &mut Self| &mut this.frame)
             .title(crate::localization::text("graph.fk_generate.title"))
             .easy_close(true)

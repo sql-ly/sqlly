@@ -119,6 +119,9 @@ async fn a_dead_collector_loses_nothing() {
     let down = status(&trail, target.id);
     assert_eq!(down.sent_up_to(), 0);
     assert!(down.last_error.is_some());
+    let pause = Pause::after(Some(&Pause::after(None)));
+    assert_eq!(pause.length, POLL * 2);
+    assert!(pause.holds(&down));
 
     add(&trail, 1);
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -136,6 +139,7 @@ async fn a_dead_collector_loses_nothing() {
     let got = collector.await.unwrap();
     assert_eq!(got.matches("<110>1 ").count(), 4, "{got}");
     let up = status(&trail, target.id);
+    assert!(!pause.holds(&up), "it was reached, so nothing has to wait");
     assert_eq!((up.sent_up_to(), up.last_error), (4, None));
 }
 
@@ -159,6 +163,31 @@ async fn a_collector_that_hangs_up_or_hangs_has_not_taken_the_batch() {
         assert!(sent.is_err(), "{keeps_open}: {sent:?}");
         assert_eq!(status(&trail, target.id).sent_up_to(), 0);
     }
+}
+
+#[test]
+fn a_list_of_targets_that_cannot_be_read_is_reported_once() {
+    let (_dir, trail) = log_of(1);
+    save_targets(&trail, &[syslog(6514)]).unwrap();
+    let errors = std::sync::Mutex::new(Vec::new());
+    let report = |error: &AuditError| errors.lock().unwrap().push(error.to_string());
+    let mut reported = false;
+    assert_eq!(targets_now(&trail, &mut reported, &report).len(), 1);
+    assert!(errors.lock().unwrap().is_empty());
+
+    let path = trail.dir().join(TARGETS_FILE);
+    std::fs::write(&path, "{ damaged").unwrap();
+    for _ in 0..3 {
+        assert!(targets_now(&trail, &mut reported, &report).is_empty());
+    }
+    assert_eq!(errors.lock().unwrap().len(), 1);
+
+    // Repaired and damaged again: that is news.
+    std::fs::remove_file(&path).unwrap();
+    targets_now(&trail, &mut reported, &report);
+    std::fs::write(&path, "{ damaged").unwrap();
+    targets_now(&trail, &mut reported, &report);
+    assert_eq!(errors.lock().unwrap().len(), 2);
 }
 
 #[test]
@@ -239,6 +268,23 @@ fn a_webhook_token_is_never_in_the_settings_file() {
     remove_target(&trail, &secrets, target.id).unwrap();
     assert!(load_targets(&trail).unwrap().is_empty());
     assert!(secrets.load(target.id).is_err());
+}
+
+#[test]
+fn one_receiver_is_not_added_twice() {
+    let (_dir, trail) = log_of(0);
+    let secrets = Memory::default();
+    let add = |address: &str| {
+        let (kind, secret) = parse_address(address, None, WebhookFormat::JsonLines, None).unwrap();
+        add_target(&trail, &secrets, kind, secret.as_ref()).is_ok()
+    };
+    assert!(add("tls://siem.example.com"));
+    assert!(!add("tls://siem.example.com:6514"));
+    assert!(add("tls://siem.example.com:6515"));
+    assert!(add("https://siem.example.com/one"));
+    assert!(!add("https://siem.example.com/one"));
+    assert!(add("https://siem.example.com/two"));
+    assert_eq!(load_targets(&trail).unwrap().len(), 4);
 }
 
 /// The log keeps growing while offline, and nothing counts as sent.

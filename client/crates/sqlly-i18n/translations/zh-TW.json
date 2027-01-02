@@ -63854,6 +63854,10 @@
           "rate_limited": {
             "value": "{provider_name} 正在限制請求頻率。請稍候再試一次。",
             "location": "Settings → AI → Cloud → Profile details: status error shown after Fetch models when the provider answers HTTP 429 (too many requests); {provider_name} is the profile name."
+          },
+          "redirected": {
+            "location": "Settings → AI → Cloud → Profile details: status error shown after Fetch models or Test latency when the provider answers with a redirect to another host, port or scheme. {from} and {to} are web addresses such as https://api.example.com. Nothing was sent to {to}.",
+            "value": "{from} 將要求重新導向至 {to}。SQLLY 已就此停止，沒有向新位址傳送任何內容。如果該位址正確，請將其填入為基礎 URL。"
           }
         },
         "openai_compatible_reasoning": {
@@ -67625,11 +67629,11 @@
           "location": "Settings → AI → MCP → Which tables AI may read: small hint below the deny patterns input that says what a pattern without a dot covers and what happens with views. hr and *.hr are example patterns and stay as they are."
         },
         "table_rules_scope": {
-          "value": "這些模式適用於透過 MCP 連線的代理程式、AI 面板中的代理模式，以及筆記本中的 AI 儲存格。聊天提問、SQL 產生和自動完成仍可能使用被拒絕的資料表名稱。代理模式和筆記本遵循此頁面上的規則，但不遵循 .sqlly-mcp.json 檔案中的規則。",
+          "value": "這些模式適用於透過 MCP 連線的代理程式、AI 面板中的代理模式，以及筆記本中的 AI 儲存格。聊天提問、SQL 產生和自動完成仍可能使用被拒絕的資料表的名稱和欄位。代理模式和筆記本遵循此頁面上的規則，但不遵循 .sqlly-mcp.json 檔案中的規則。",
           "location": "Settings → AI → MCP → Which tables AI may read: text below the heading that says which AI features follow the lists. .sqlly-mcp.json is a file name and stays as it is."
         },
         "table_rules_scope_app_store": {
-          "value": "這些模式適用於 AI 面板中的代理模式，以及筆記本中的 AI 儲存格。聊天提問、SQL 產生和自動完成仍可能使用被拒絕的資料表名稱。",
+          "value": "這些模式適用於 AI 面板中的代理模式，以及筆記本中的 AI 儲存格。聊天提問、SQL 產生和自動完成仍可能使用被拒絕的資料表的名稱和欄位。",
           "location": "Mac App Store edition → Settings → AI → MCP → Which tables AI may read: text below the heading that says which AI features follow the lists. Other apps can't connect to this edition over MCP, so it doesn't mention them."
         },
         "http_access": {
@@ -118310,8 +118314,8 @@
         "location": "Workbench → Privacy tab → Offline mode section: note when an environment variable turned offline mode on."
       },
       "settings_unreadable": {
-        "value": "無法讀取已儲存的隱私設定，因此已開啟離線模式。請在此變更一項設定以重新儲存。（{error}）",
-        "location": "Workbench → Privacy tab: warning when the saved privacy settings are damaged."
+        "location": "Workbench → Privacy tab: warning when the saved privacy settings are damaged.",
+        "value": "無法讀取已儲存的隱私設定，因此已開啟離線模式。請在此變更一項設定以重新儲存。另一項設定將恢復預設值：離線模式關閉，或顯示每次工作階段的首個 AI 要求。（{error}）"
       },
       "save_failed": {
         "value": "未儲存：{error}",
@@ -118326,8 +118330,8 @@
         "location": "Workbench → Privacy tab → Show AI requests before sending section: explanation above the preview choices."
       },
       "preview_limits": {
-        "value": "在第一個選項下，命令列會直接傳送而不詢問。對於透過轉送或橋接的連線，AI 問題由那一端設定的 AI 提供者回答，因此此處不顯示其文字。",
-        "location": "Workbench → Privacy tab → Show AI requests before sending section: which requests are not shown."
+        "location": "Workbench → Privacy tab → Show AI requests before sending section: which requests are not shown.",
+        "value": "在第一個選項下，命令列會直接傳送而不詢問。對於透過轉送或橋接的連線，AI 問題由那一端設定的 AI 提供者回答，因此此處不顯示其文字。問題中指定的 MCP 伺服器會在顯示要求之前先被存取。"
       },
       "preview_first_time": {
         "value": "每次工作階段中首個離開本機的要求",
@@ -118362,7 +118366,7 @@
         "location": "Workbench → Privacy tab: heading of the table of features that can contact a host."
       },
       "features_note": {
-        "value": "AI 功能的主機為您目前設定中的主機。",
+        "value": "AI 功能的主機為您目前設定中的主機。在 MCP 設定中禁止 AI 讀取的資料表，其名稱與欄位仍可能隨聊天問題、SQL 產生與自動完成一起傳送。",
         "location": "Workbench → Privacy tab: note above the feature table."
       },
       "column_feature": {
@@ -118478,8 +118482,8 @@
         "location": "Workbench → Privacy tab → AI requests this session section: heading of the list of AI requests."
       },
       "requests_note": {
-        "value": "SQLly 自身傳送的每個要求的文字。此處不顯示 Claude Code、Codex 和 LanceDB 重新排序傳送的內容。",
-        "location": "Workbench → Privacy tab → AI requests this session section: note above the list of AI requests."
+        "location": "Workbench → Privacy tab → AI requests this session section: note above the list of AI requests.",
+        "value": "SQLly 自身傳送的每個要求的文字。此處不顯示 Claude Code 和 Codex 傳送的內容。"
       },
       "requests_empty": {
         "value": "尚無 AI 要求。",
@@ -118812,6 +118816,18 @@
       "not_sent_paused": {
         "value": "未傳送：「隱私」設定為先顯示 AI 要求，而此功能會自行傳送。請在「隱私」中允許它在這次工作階段傳送。",
         "location": "Tools → Privacy → AI chat: error shown when a feature that sends on its own waits, because Privacy is set to show AI requests first (not_sent_paused)."
+      },
+      "app_store_name": {
+        "location": "Workbench → Privacy tab → What can contact a host table: feature name: App Store purchase.",
+        "value": "App Store 購買"
+      },
+      "app_store_sends": {
+        "location": "Workbench → Privacy tab → What can contact a host table: what the feature sends: row of the feature app_store.",
+        "value": "取得價格、購買和恢復授權的要求，由 macOS 使用您的 Apple 帳號傳送"
+      },
+      "rule_app_store": {
+        "location": "Workbench → Privacy tab → What can contact a host table, \"In offline mode\" cell: what offline mode does to the feature App Store purchase.",
+        "value": "取得價格、購買和恢復會停止。macOS 仍可能就購買事宜聯絡 App Store"
       }
     },
     "boards": {
@@ -122329,6 +122345,10 @@
         "needs_version": {
           "value": "這需要 {extension} {version} 或更新版本。",
           "location": "Tools → PostgreSQL Cockpit → PostgreSQL Cockpit tab: The installed extension is too old"
+        },
+        "empty_sample": {
+          "location": "Tools → PostgreSQL Cockpit → PostgreSQL Cockpit tab: Vectors, after Random row or Measure recall, when the sample of a large table was empty",
+          "value": "SQLLY 查看了這個大型資料表的一小部分樣本，沒有找到合適的列。請再試一次。"
         }
       },
       "extensions": {
@@ -122903,6 +122923,10 @@
         "name_needed": {
           "value": "針對其他資料庫的工作需要名稱。",
           "location": "Tools → PostgreSQL Cockpit → PostgreSQL Cockpit tab: A job for another database needs a name"
+        },
+        "no_execute_right": {
+          "location": "Tools → PostgreSQL Cockpit → PostgreSQL Cockpit tab: Scheduled jobs, above the buttons of a job and in the editor of a new one: the server said the role may not run the function the script calls; {function} is its name",
+          "value": "您的角色 {role} 沒有 {function} 的 EXECUTE 權限，因此伺服器會拒絕該指令碼。管理員可以授予此權限。"
         }
       },
       "policies": {
@@ -123490,8 +123514,8 @@
         "location": "Audit Trail → Production rules: button that saves the rules"
       },
       "not_covered": {
-        "value": "以下操作不受限制也不會記錄：執行計畫、筆記本分析、AI 助理和 MCP 的讀取、總管和其他工具的讀取，以及 query、notebook 和 transfer 以外的 sqlly-cli 命令。複製到剪貼簿不會記錄。資料行取消遮罩期間，複製、匯出和圖表中也會顯示其內容。",
-        "location": "Audit Trail → Production rules: line under the summary, naming what the rules and the log leave out"
+        "location": "Audit Trail → Production rules: line under the summary, naming what the rules and the log leave out",
+        "value": "以下操作不受限制也不會記錄：讀取陳述式的執行計畫、筆記本分析、AI 助理和 MCP 的讀取、總管和其他工具的讀取，以及 query、notebook、boards 和 transfer 以外的 sqlly-cli 命令。複製到剪貼簿不會記錄。資料行取消遮罩期間，複製、匯出和圖表中也會顯示其內容。結束或復原某項作業的陳述式（例如 ROLLBACK）即使無法寫入稽核記錄也會執行。在 PL/SQL 偵錯工具、LanceDB 頁面、Fabric Studio 和報表伺服器上所做的變更不會記錄。失敗、被取消或 SQLLY 未看到其結束的變更會有第二筆記錄說明這一點。"
       },
       "rules_unsaved": {
         "value": "限制已關閉。生產環境中的陳述式會被記錄，但不會截斷結果，也不會拒絕匯出。若要啟用某項限制，請在下方設定，填寫原因，然後按「儲存規則」。",
@@ -123504,6 +123528,18 @@
       "rules_unreadable": {
         "value": "無法讀取已儲存的規則，因此採用嚴格規則：生產結果在 10,000 列處停止，並拒絕從生產環境匯出資料表和傾印。請檢查下方的規則並重新儲存。",
         "location": "Audit Trail → Production rules: error when the saved rules file is damaged or cannot be opened"
+      },
+      "size": {
+        "location": "Workbench → Audit Trail tab: label of the card that shows how much disk space the log takes.",
+        "value": "大小"
+      },
+      "rules_changed_elsewhere": {
+        "location": "Audit Trail → Production rules: error after Save when another window or program changed the rules since this tab read them",
+        "value": "規則在此期間已在別處變更。請關閉此分頁並重新開啟，然後再進行變更。"
+      },
+      "targets_unreadable": {
+        "location": "Main window → Status bar: when the list of addresses the audit log is sent to cannot be read; {error} is the technical reason.",
+        "value": "無法讀取目標位址清單，因此稽核記錄未傳送：{error}"
       }
     },
     "publish": {

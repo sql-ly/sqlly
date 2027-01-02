@@ -41,6 +41,14 @@ impl Desk<'_> {
             .with(|app, cx| app.unlock_production_writes(UnlockWindow::FiveMinutes, cx));
     }
 
+    /// Waits for `sql` to reach the server. A change on production is written
+    /// to the audit log first, which takes as long as the disk does.
+    fn sends(&mut self, sql: &str) {
+        let (server, sent) = (self.tab.server.clone(), format!("execute {sql}"));
+        let arrived = self.tab.until(|_| executed(&server).contains(&sent));
+        assert!(arrived, "{}", self.tab.status());
+    }
+
     fn locked(&mut self, profile: &ConnectionProfile) -> bool {
         self.tab
             .with(|app, _| app.production_writes_locked(profile))
@@ -272,7 +280,9 @@ fn an_open_row_goes_by_the_settings_of_now(cx: &mut TestAppContext) {
         editor.clone()
     });
     let ready = |desk: &mut Desk<'_>| {
-        for _ in 0..200 {
+        // Entries of the log go to the disk first, which a busy one delays.
+        let began = std::time::Instant::now();
+        while began.elapsed() < Duration::from_secs(30) {
             desk.tab.until(|_| true);
             if desk.tab.cx.update(|_, cx| editor.read(cx).is_ready()) {
                 return;
@@ -495,6 +505,7 @@ fn a_database_keeps_its_name_unless_the_rename_ran(cx: &mut TestAppContext) {
         assert_eq!(review.sql, RENAME);
         app.confirm_mutation(cx);
     });
+    desk.sends(RENAME);
     desk.tab.server.finish();
     super::notebook::settle(&mut desk.tab);
     assert_eq!(
@@ -543,6 +554,7 @@ fn an_agent_with_full_access_needs_only_its_approval(cx: &mut TestAppContext) {
         assert!(review.agents && review.production);
         app.confirm_mutation(cx);
     });
+    desk.sends(CHANGE);
     super::notebook::settle(&mut desk.tab);
     assert_eq!(executed(&desk.tab.server), [format!("execute {CHANGE}")]);
 }
@@ -777,9 +789,21 @@ fn an_edited_tunnel_refuses_what_was_made_for_the_old_one(cx: &mut TestAppContex
         assert_eq!(status == refused, edited, "{status}");
         assert_eq!(waiting(&mut desk.tab), usize::from(!edited), "{status}");
         assert_eq!(desk.tab.with(|app, _| app.tabs.len()), tabs);
+        let open = desk
+            .tab
+            .with(|app, _| app.overlays.database_dialog.is_some());
+        assert_eq!(open, edited, "what was entered stays after a refusal");
         if !edited {
             continue;
         }
+        desk.tab.cx.update(|_, cx| {
+            dialog.update(cx, |_, cx| {
+                cx.emit(crate::tool_dialog::ToolDialogEvent::Close);
+            });
+        });
+        desk.tab.cx.run_until_parked();
+        desk.tab
+            .with(|app, _| assert!(app.overlays.database_dialog.is_none(), "closed by hand"));
 
         // The list was read again by now. One that was not is refused as well.
         store.upsert_tunnel_profile(sqlly_core::TunnelProfile {
@@ -798,6 +822,37 @@ fn an_edited_tunnel_refuses_what_was_made_for_the_old_one(cx: &mut TestAppContex
                 });
             });
         }
+    }
+}
+
+/// What was typed is not lost when a new name is refused.
+#[gpui::test]
+fn a_refused_rename_keeps_the_typed_name(cx: &mut TestAppContext) {
+    let mut desk = Desk::open(cx);
+    let saved = desk.tab.profile.clone();
+    save(&saved);
+    let mut moved = saved.clone();
+    moved.server = "elsewhere.example".into();
+    for refused in [true, false] {
+        save(if refused { &moved } else { &saved });
+        desk.tab.with(|app, cx| {
+            app.overlays.rename_dialog = Some(crate::app::overlays::RenameDialogState {
+                server_id: Some(saved.id.0),
+                database: saved.database.clone(),
+                schema: "dbo".into(),
+                name: "orders".into(),
+                kind: crate::table_actions::ScriptObjectKind::Table,
+                db: saved.database_type,
+                input: None,
+                value: "sales".into(),
+                error: None,
+                made_for: Some(saved.clone()),
+                _subscription: None,
+            });
+            app.confirm_rename(cx);
+            let typed = app.overlays.rename_dialog.as_ref().map(|d| d.value.clone());
+            assert_eq!(typed, refused.then(|| "sales".to_string()));
+        });
     }
 }
 

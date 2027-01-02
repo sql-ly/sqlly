@@ -46,6 +46,9 @@ async fn token(
     provider: &EntraSqlTokenProvider,
     account: &EntraAccountBinding,
 ) -> Result<String, String> {
+    if let Some(why) = crate::azure_http::stopped_offline() {
+        return Err(why);
+    }
     match provider
         .ensure_token_for_scope(account, AZURE_BROWSER_SCOPE)
         .await

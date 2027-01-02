@@ -47,7 +47,8 @@ enum Command {
         #[arg(long, value_name = "SEQ:HASH")]
         head: Option<Anchor>,
     },
-    /// Print the newest entry's number and hash, to keep somewhere else.
+    /// Print the newest entry's number and hash, to keep somewhere else, and
+    /// how much space the log takes.
     Head,
     /// Show the newest entries.
     List {
@@ -170,7 +171,14 @@ pub async fn run(args: Args, json: bool) -> ExitCode {
     }
     let result = match args.command {
         Command::Verify { head } => return check(&trail, head.as_ref(), json),
-        Command::Head => head(&trail),
+        Command::Head => {
+            let found = head(&trail);
+            // Apart from the head, which scripts pass on to `--head` as it is.
+            if let (false, Ok((_, data))) = (json, &found) {
+                eprintln!("{}", size_line(data));
+            }
+            found
+        }
         Command::List { filter, limit } => list(&trail, filter, limit),
         Command::Export {
             filter,
@@ -209,20 +217,39 @@ fn check(trail: &Trail, anchor: Option<&Anchor>, json: bool) -> ExitCode {
         "crashed_writes": found.crashed_writes,
         "unknown_entries": found.unknown_entries,
     });
-    let mut text = format!("{} entries in {} files", found.entries, found.files);
+    let mut text = format!(
+        "{} {} in {} {}",
+        found.entries,
+        if found.entries == 1 {
+            "entry"
+        } else {
+            "entries"
+        },
+        found.files,
+        if found.files == 1 { "file" } else { "files" }
+    );
     if let Some(last) = &last {
         text.push_str(&format!("\nhead {last}"));
     }
     if found.crashed_writes > 0 {
         text.push_str(&format!(
-            "\n{} unfinished lines from a crash; none was reported as recorded",
-            found.crashed_writes
+            "\n{} unfinished {} from a crash; none was reported as recorded",
+            found.crashed_writes,
+            if found.crashed_writes == 1 {
+                "line"
+            } else {
+                "lines"
+            }
         ));
     }
     if found.unknown_entries > 0 {
         text.push_str(&format!(
-            "\n{} entries come from a newer version; their chain was checked",
-            found.unknown_entries
+            "\n{} from a newer version; the chain was checked",
+            if found.unknown_entries == 1 {
+                "1 entry is".to_owned()
+            } else {
+                format!("{} entries are", found.unknown_entries)
+            }
         ));
     }
     if found.is_intact() {
@@ -257,8 +284,17 @@ fn head(trail: &Trail) -> Output {
     };
     Ok((
         anchor.to_string(),
-        json!({ "seq": anchor.seq, "hash": anchor.hash }),
+        json!({
+            "seq": anchor.seq,
+            "hash": anchor.hash,
+            "size_bytes": trail.size_bytes().map_err(log_error)?,
+        }),
     ))
+}
+
+fn size_line(head: &Value) -> String {
+    let bytes = head["size_bytes"].as_u64().unwrap_or_default();
+    format!("log size: {}", crate::agent::query::format_bytes(bytes))
 }
 
 fn list(trail: &Trail, filter: FilterArgs, limit: usize) -> Output {
@@ -547,6 +583,20 @@ mod tests {
         let text = std::fs::read_to_string(&path).unwrap();
         std::fs::write(&path, text.replace("one.csv", "1.csv")).unwrap();
         assert_eq!(verify(&trail), ExitCode::AssertionFailed);
+    }
+
+    #[test]
+    fn the_head_comes_with_the_size_of_the_log() {
+        let dir = tempfile::tempdir().unwrap();
+        let trail = Trail::new(dir.path());
+        trail
+            .append(AuditEntry::new(AuditAction::Export).subject("one.csv"))
+            .unwrap();
+        let (text, data) = head(&trail).unwrap();
+        assert!(text.parse::<Anchor>().is_ok(), "{text}");
+        let file = std::fs::metadata(dir.path().join("trail-000001.jsonl")).unwrap();
+        assert_eq!(data["size_bytes"], file.len());
+        assert!(size_line(&data).starts_with("log size: "));
     }
 
     #[tokio::test]

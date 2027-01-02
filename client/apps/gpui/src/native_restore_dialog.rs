@@ -23,6 +23,7 @@ use sqlly_services::{
 };
 
 use crate::app::StatusLevel;
+use crate::app::production_rules::{admit_change, change_cancelled, change_failed};
 use crate::dialog::{Dialog, DialogFrame};
 use crate::preferences::native_tool_locations;
 use crate::theme::Theme;
@@ -428,8 +429,30 @@ impl NativeRestoreDialog {
                     })
                     .ok();
             };
-            let result =
-                run_native_restore(&services, &profile, &loc, &req, cancel, &mut progress_fn).await;
+            // The tool changes the database by a connection of its own.
+            let what = format!("restore of a backup into {}", req.database);
+            let result = match admit_change(&profile, None, &what).await {
+                Ok(()) => {
+                    let done = run_native_restore(
+                        &services,
+                        &profile,
+                        &loc,
+                        &req,
+                        cancel,
+                        &mut progress_fn,
+                    )
+                    .await;
+                    match &done {
+                        Ok(report) if report.cancelled => {
+                            change_cancelled(&profile, None, &what).await;
+                        }
+                        Ok(_) => {}
+                        Err(_) => change_failed(&profile, None, &what).await,
+                    }
+                    done
+                }
+                Err(refusal) => Err(sqlly_core::StudioError::Message(refusal)),
+            };
             let mut cx = async_cx;
             weak.update(&mut cx, |this, cx| {
                 this.running = false;

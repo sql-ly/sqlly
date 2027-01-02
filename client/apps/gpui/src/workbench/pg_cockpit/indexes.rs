@@ -149,18 +149,12 @@ impl IndexesPane {
             ],
             rows,
         );
-        let profile = &target.profile;
-        let safety = crate::mutation_review::SafetyFeatures::effective_for_profile(
-            profile,
-            crate::connection::ConnectionStore::global(),
-        );
-        let locked = safety.is_production || safety.selects_only() || profile.enforces_read_only();
         let lists = suggested_lists(column.size.rows).to_string();
         let metric = Metric::choices(column.target.kind, column.version)
             .first()
             .copied()
             .unwrap_or(Metric::Cosine);
-        Self {
+        let mut this = Self {
             grid: ui::grid(&table, cx),
             m: ui::text_input("16", window, cx),
             ef_construction: ui::text_input("64", window, cx),
@@ -173,12 +167,21 @@ impl IndexesPane {
             measured: None,
             report: Load::Idle,
             report_grid: None,
-            locked,
+            locked: true,
             method: IndexMethod::Hnsw,
             metric,
             problem: None,
             _work: None,
-        }
+        };
+        this.refresh();
+        this
+    }
+
+    /// Go by the connection and its safety settings as they are now.
+    fn refresh(&mut self) {
+        self.target.refresh();
+        let limits = self.target.limits();
+        self.locked = limits.production || limits.reads_only;
     }
 
     /// Other settings always need a yes: they change a session.
@@ -194,6 +197,11 @@ impl IndexesPane {
 
     fn measure(&mut self, asking: Asking, cx: &mut Context<Self>) {
         self.asking = None;
+        self.refresh();
+        if self.locked && !asking.settings.is_empty() {
+            // The page says why next to the button.
+            return;
+        }
         self.report = Load::Loading;
         self.report_grid = None;
         self.measured = Some(asking.index.clone());
@@ -203,7 +211,7 @@ impl IndexesPane {
             .services(&self.target.profile)
             .queries
             .clone();
-        let (profile, k) = (self.target.profile.clone(), self.k);
+        let (profile, k, locked) = (self.target.profile.clone(), self.k, self.locked);
         let mask = kit::error_mask(&profile);
         let work = kit::run_signed(
             &self.target.ctx,
@@ -211,7 +219,7 @@ impl IndexesPane {
             cx,
             move |[profile], cancel| {
                 let Asking { index, settings } = asking;
-                measure_recall(executor, profile, index, k, settings, mask, cancel)
+                measure_recall(executor, profile, index, k, settings, locked, mask, cancel)
             },
             |this: &mut Self, result, cx| {
                 this.report = match result {
@@ -385,9 +393,11 @@ impl IndexesPane {
             &[("name", index.name.as_str())],
         )));
         if report.queries == 0 {
-            return Some(view.child(ui::note(localization::text(
-                "workbench.pg_cockpit.indexes.no_rows",
-            ))));
+            return Some(view.child(ui::note(if index.size.sampled_by_page() {
+                ui::empty_sample()
+            } else {
+                localization::text("workbench.pg_cockpit.indexes.no_rows")
+            })));
         }
         let view = view
             .child(ui::note(localization::format(
@@ -504,7 +514,7 @@ fn report_grid(report: &RecallReport, cx: &mut Context<IndexesPane>) -> ui::Grid
                     SearchSetting::assignment,
                 )),
                 ui::optional(m.recall.map(percent)),
-                ui::optional(m.average_ms.map(crate::number_format::millis)),
+                ui::optional(m.average_ms.map(search_time)),
                 m.used_index
                     .map_or(CellValue::Null, |used| ui::string(ui::yes_no(used))),
                 ui::string(if m.best_trade {
@@ -530,6 +540,7 @@ fn report_grid(report: &RecallReport, cx: &mut Context<IndexesPane>) -> ui::Grid
 
 impl Render for IndexesPane {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.refresh();
         let picked = ui::selected(&self.grid, cx)
             .and_then(|i| self.indexes.get(i))
             .or_else(|| self.indexes.first())
@@ -555,9 +566,62 @@ fn rebuild_label() -> String {
     localization::text("workbench.pg_cockpit.indexes.rebuild")
 }
 
+/// A search by an index often takes far less than a millisecond.
+fn search_time(ms: f64) -> String {
+    if ms < 1.0 {
+        format!("{ms:.2} ms")
+    } else {
+        crate::number_format::millis(ms)
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use gpui::TestAppContext;
+
+    use super::super::test_support;
     use super::*;
+    use crate::connection::ConnectionStore;
+
+    #[test]
+    fn a_short_search_does_not_read_as_no_time() {
+        assert_eq!(search_time(0.034), "0.03 ms");
+        assert_eq!(search_time(12.34), "12.3 ms");
+    }
+
+    #[gpui::test]
+    fn a_connection_limited_while_the_page_is_open_keeps_its_settings(cx: &mut TestAppContext) {
+        let target = test_support::silent_target();
+        let mut profile = target.profile.clone();
+        let id = profile.id.0;
+        ConnectionStore::global().change_in_memory(id, Some(profile.clone()));
+        let (window, pane) = test_support::mount(cx, move |window, cx| {
+            IndexesPane::new(target, test_support::column(), &[], window, cx)
+        });
+        let asking = || {
+            let index = test_support::index();
+            let settings = sweep(&index, 10);
+            assert!(!settings.is_empty());
+            Asking { index, settings }
+        };
+        window
+            .update(cx, |_, _, cx| {
+                pane.update(cx, |pane, cx| {
+                    pane.measure(asking(), cx);
+                    assert!(pane.report.is_loading(), "still allowed");
+                    pane.report = Load::Idle;
+                    pane._work = None;
+
+                    profile.enforce_read_only = true;
+                    ConnectionStore::global().change_in_memory(id, Some(profile));
+                    pane.measure(asking(), cx);
+                    assert!(pane.locked);
+                    assert!(!pane.report.is_loading() && pane._work.is_none());
+                })
+            })
+            .unwrap();
+        ConnectionStore::global().change_in_memory(id, None);
+    }
 
     #[test]
     fn automatic_probes_are_explained_and_a_number_is_shown() {

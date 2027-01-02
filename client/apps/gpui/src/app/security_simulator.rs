@@ -129,14 +129,20 @@ impl AppView {
 
     pub(super) fn handle_security_simulator_event(
         &mut self,
-        _view: Entity<SecuritySimulatorView>,
+        view: Entity<SecuritySimulatorView>,
         event: &SecuritySimulatorEvent,
         cx: &mut Context<Self>,
     ) {
         match event {
             SecuritySimulatorEvent::OpenSqlInNewTab(sql) => {
-                self.new_tab(cx, Some(sql.clone()));
-                cx.notify();
+                // The window can be on another connection by now.
+                if let Some(profile) = view.read(cx).profile().cloned() {
+                    let title = crate::localization::text("security_simulator.tab_title");
+                    self.open_page_script(&profile, &title, sql, cx);
+                } else {
+                    self.new_tab(cx, Some(sql.clone()));
+                    cx.notify();
+                }
             }
         }
     }

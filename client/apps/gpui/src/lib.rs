@@ -604,6 +604,14 @@ use sqlly_services::Services;
 
 use crate::app::{AppView, Quit};
 
+/// Whether offline mode is on. The browser version has no such switch.
+pub(crate) fn offline() -> bool {
+    #[cfg(target_arch = "wasm32")]
+    return false;
+    #[cfg(not(target_arch = "wasm32"))]
+    sqlly_lang::outbound::offline()
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 static TOKIO_RT: OnceLock<tokio::runtime::Handle> = OnceLock::new();
 

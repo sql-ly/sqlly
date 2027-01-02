@@ -90,6 +90,8 @@ impl AppView {
         if let Some((title, body, can_open_as_query)) =
             self.overlays.waiting_tool_outputs.pop_front()
         {
+            // The next one gives the keyboard back to what has it as it opens.
+            self.restore_editor_focus(cx);
             self.show_tool_output(&title, body, can_open_as_query, cx);
         }
     }
@@ -351,7 +353,14 @@ impl AppView {
         }
         if self.apply_tool_dialog_event(event, cx) {
             self.overlays.schema_compare_pane = None;
-            self.restore_editor_focus(cx);
+            // The browser version has no Schema History to go back to.
+            #[cfg(not(target_arch = "wasm32"))]
+            let history_open = self.overlays.schema_history_dialog.is_some();
+            #[cfg(target_arch = "wasm32")]
+            let history_open = false;
+            if !history_open {
+                self.restore_editor_focus(cx);
+            }
             cx.notify();
         }
     }
@@ -2625,7 +2634,7 @@ impl AppView {
                 cx.notify();
                 true
             }
-            crate::tool_dialog::ToolDialogEvent::Close => true,
+            crate::tool_dialog::ToolDialogEvent::Close => !self.keeps_dialog,
             #[cfg(not(target_arch = "wasm32"))]
             crate::tool_dialog::ToolDialogEvent::RunSqlFile { path } => {
                 self.overlays.pending_run_sql_file_path = Some(path.clone());
@@ -2872,9 +2881,9 @@ impl AppView {
                 let n = targets.len();
                 let folder = plan.folder.clone();
                 let what = format!("{n} tables to {}", folder.display());
-                if !self.admit_table_export(&profile, &what, cx) {
+                let Some(export) = self.admit_table_export(&profile, &what, cx) else {
                     return;
-                }
+                };
                 let format = plan.format;
                 let opts = plan.options.clone();
                 let database = plan.database.clone();
@@ -2889,15 +2898,19 @@ impl AppView {
                 let (id, progress) =
                     self.background_tasks
                         .start(TaskKind::Export, label, Some(folder.clone()));
-                let (tx, mut rx) = tokio::sync::mpsc::channel::<
-                    Vec<(
-                        crate::table_export::TableExportTarget,
-                        Result<u64, sqlly_core::DisplayMessage>,
-                    )>,
-                >(1);
+                // `Err`: not on the audit trail, so nothing was exported.
+                type Exported = Vec<(
+                    crate::table_export::TableExportTarget,
+                    Result<u64, sqlly_core::DisplayMessage>,
+                )>;
+                let (tx, mut rx) = tokio::sync::mpsc::channel::<Result<Exported, String>>(1);
                 cx.background_spawn(async move {
                     crate::tokio_handle()
                         .spawn(async move {
+                            if let Err(refusal) = export.admit().await {
+                                let _ = tx.send(Err(refusal)).await;
+                                return;
+                            }
                             let results = export_stream::run_table_exports(
                                 services,
                                 profile,
@@ -2910,7 +2923,7 @@ impl AppView {
                                 |_index, _table| {},
                             )
                             .await;
-                            let _ = tx.send(results).await;
+                            let _ = tx.send(Ok(results)).await;
                         })
                         .await
                         .ok();
@@ -2922,6 +2935,16 @@ impl AppView {
                     if let Some(results) = rx.recv().await {
                         let mut cx = async_cx.clone();
                         app.update(&mut cx, |this, cx| {
+                            let results = match results {
+                                Ok(results) => results,
+                                Err(refusal) => {
+                                    let state = TaskState::Failed(refusal.clone());
+                                    this.background_tasks.finish(id, state);
+                                    this.set_status(StatusLevel::Error, refusal);
+                                    cx.notify();
+                                    return;
+                                }
+                            };
                             let mut ok = 0usize;
                             let mut failed = Vec::new();
                             let mut cancelled = false;

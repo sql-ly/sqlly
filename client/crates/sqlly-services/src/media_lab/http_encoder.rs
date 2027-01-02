@@ -189,6 +189,7 @@ impl HttpMultimodalEncoder {
             .map_err(|error| {
                 EncoderError::Failed(match error {
                     SendError::NotSent(why) => why.to_string(),
+                    SendError::Redirected(redirected) => redirected.to_string(),
                     SendError::Http(error) => format!(
                         "could not reach the encoder at {}: {}",
                         self.endpoint,

@@ -336,6 +336,14 @@ pub(crate) enum ExportSnapshotJob {
 }
 
 impl ExportSnapshotJob {
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn row_count(&self) -> usize {
+        match self {
+            Self::Excel { snapshot } => snapshot.row_count(),
+            Self::Bytes { rows, .. } | Self::Text { rows, .. } => rows.len(),
+        }
+    }
+
     /// Materializes export bytes (applying any deferred export masks). Safe to
     /// call on a background executor thread.
     #[cfg_attr(not(test), allow(dead_code))]

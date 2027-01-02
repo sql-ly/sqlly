@@ -70,6 +70,10 @@ struct Controls {
     _subscriptions: Vec<Subscription>,
 }
 
+/// Title, statement and new board's name; board, column, aggregate, chart
+/// and rows; what the tile shows.
+type PinFields = ([String; 3], [usize; 5], Shape);
+
 pub struct PinDialog {
     store: BoardStore,
     profile: ConnectionProfile,
@@ -88,6 +92,7 @@ pub struct PinDialog {
     chart: usize,
     rows: usize,
     controls: Option<Controls>,
+    opened: Option<PinFields>,
     error: Option<String>,
     frame: DialogFrame,
 }
@@ -193,6 +198,7 @@ impl PinDialog {
             chart: 0,
             rows,
             controls: None,
+            opened: None,
             error,
             frame: DialogFrame::new_auto(Theme::scaled(560.0)),
         }
@@ -202,7 +208,27 @@ impl PinDialog {
     fn ensure_controls(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.controls.is_none() {
             self.controls = Some(self.make_controls(window, cx));
+            self.opened = self.fields(cx);
         }
+    }
+
+    fn fields(&self, cx: &gpui::App) -> Option<PinFields> {
+        let controls = self.controls.as_ref()?;
+        Some((
+            [
+                controls.title.read(cx).value().to_string(),
+                controls.sql.read(cx).value().to_string(),
+                controls.new_board.read(cx).value().to_string(),
+            ],
+            [
+                selected(&controls.board, cx),
+                selected(&controls.column, cx),
+                selected(&controls.aggregate, cx),
+                self.chart,
+                self.rows,
+            ],
+            self.shape,
+        ))
     }
 
     fn make_controls(&self, window: &mut Window, cx: &mut Context<Self>) -> Controls {
@@ -278,20 +304,21 @@ impl PinDialog {
             SelectState::new(labels, Some(IndexPath::new(how)), window, cx)
         });
         let _subscriptions = vec![
-            cx.subscribe(&title, |this, _, event: &InputEvent, cx| {
-                if let InputEvent::PressEnter { .. } = event {
-                    this.save(cx);
-                }
+            cx.subscribe(&title, |this, _, event: &InputEvent, cx| match event {
+                InputEvent::PressEnter { .. } => this.save(cx),
+                InputEvent::Change => cx.notify(),
+                _ => {}
             }),
-            cx.subscribe(&new_board, |this, _, event: &InputEvent, cx| {
-                if let InputEvent::PressEnter { .. } = event {
-                    this.save(cx);
-                }
+            cx.subscribe(&new_board, |this, _, event: &InputEvent, cx| match event {
+                InputEvent::PressEnter { .. } => this.save(cx),
+                InputEvent::Change => cx.notify(),
+                _ => {}
             }),
             // What else the dialog shows follows from these.
             cx.observe(&sql, |_, _, cx| cx.notify()),
             cx.observe(&board, |_, _, cx| cx.notify()),
             cx.observe(&column, |_, _, cx| cx.notify()),
+            cx.observe(&aggregate, |_, _, cx| cx.notify()),
         ];
         Controls {
             title,
@@ -583,6 +610,8 @@ impl Render for PinDialog {
                 text("workbench.boards.pin_button"),
             )
         };
+        let dirty = self.fields(cx) != self.opened;
+        self.frame.set_dirty(dirty);
         Dialog::new("pin-to-board", |this: &mut Self| &mut this.frame)
             .title(title)
             .easy_close(true)

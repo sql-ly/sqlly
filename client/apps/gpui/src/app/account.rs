@@ -1882,14 +1882,19 @@ impl AppView {
             }
             UpdateCheckState::Failed => {
                 if std::mem::take(&mut self.awaiting_manual_update_check) {
-                    self.set_status(
-                        StatusLevel::Warning,
-                        crate::localization::text("updates.status.check_failed"),
-                    );
+                    let offline = crate::offline();
+                    let why = |key| {
+                        crate::localization::text(if offline {
+                            "workbench.privacy.stopped_offline"
+                        } else {
+                            key
+                        })
+                    };
+                    self.set_status(StatusLevel::Warning, why("updates.status.check_failed"));
                     Self::toast_update_outcome(
-                        gpui_component::notification::Notification::warning(
-                            crate::localization::text("updates.toast.check_failed"),
-                        ),
+                        gpui_component::notification::Notification::warning(why(
+                            "updates.toast.check_failed",
+                        )),
                         cx,
                     );
                     cx.notify();

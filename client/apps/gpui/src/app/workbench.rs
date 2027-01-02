@@ -68,33 +68,4 @@ impl AppView {
             } => self.open_page_script(profile, title, text, cx),
         }
     }
-
-    /// A script of a page, in a tab pinned to the connection it was made on.
-    pub(super) fn open_page_script(
-        &mut self,
-        profile: &ConnectionProfile,
-        title: &str,
-        text: &str,
-        cx: &mut Context<Self>,
-    ) {
-        if self.refuses_other_server(profile, cx) {
-            return;
-        }
-        self.new_tab(cx, Some(text.to_string()));
-        // Pinned to the surface's connection and idle until Run.
-        if let Some(tab) = self.tabs.get_mut(self.active_tab) {
-            tab.name = title.to_string();
-            tab.auto_named = false;
-            tab.connection_target = Some(crate::tabs::TabConnectionTarget {
-                profile_id: profile.id.0,
-                database: profile.database.clone().filter(|d| !d.is_empty()),
-            });
-            tab.restored_connection_inert = true;
-            let engine = profile.database_type;
-            tab.editor
-                .clone()
-                .update(cx, |e, cx| e.set_database_type(engine, cx));
-        }
-        cx.notify();
-    }
 }

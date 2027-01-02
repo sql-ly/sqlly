@@ -73,6 +73,9 @@ struct PostureView {
 /// token goes to Azure Resource Manager only.
 async fn read_resource(profile: ConnectionProfile) -> Result<Resource, NotRead> {
     let failed = |message: String| NotRead::Failed(FetchError::Failed(message));
+    if let Some(why) = crate::azure_http::stopped_offline() {
+        return Err(failed(why));
+    }
     let binding = profile.entra_account.as_ref().ok_or(NotRead::NoAccount)?;
     let host = KustoEndpoint::parse(&profile.server)
         .map_err(|e| failed(e.to_string()))?

@@ -10,6 +10,8 @@ mod policies;
 mod policy_views;
 mod search;
 mod statements;
+#[cfg(test)]
+mod test_support;
 mod ui;
 mod vectors;
 
@@ -26,7 +28,9 @@ use sqlly_services::tool_read::ReadError;
 
 use super::WorkbenchContext;
 use super::kit::{self, CancelOnDrop, Load};
+use crate::connection::ConnectionStore;
 use crate::localization;
+use crate::mutation_review::SafetyFeatures;
 use ui::Choice;
 
 pub fn build(ctx: WorkbenchContext, window: &mut Window, cx: &mut App) -> AnyView {
@@ -42,7 +46,44 @@ struct Target {
     extensions: Arc<Vec<Extension>>,
 }
 
+/// The connection as it is saved now, with the tunnel it goes through.
+fn saved(profile: &ConnectionProfile) -> ConnectionProfile {
+    ConnectionStore::global().picked(profile)
+}
+
+/// What the safety settings of a connection keep the page from doing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Limits {
+    production: bool,
+    reads_only: bool,
+}
+
 impl Target {
+    /// Use the connection as it is saved now: the tab can be open for long.
+    /// For the start of every action, and before its buttons are drawn.
+    /// The server and the database stay the ones the page shows: if the
+    /// connection leads elsewhere by now, its new settings are not taken over,
+    /// and a script made here is refused.
+    fn refresh(&mut self) {
+        if ConnectionStore::global().current(&self.profile).is_none() {
+            return;
+        }
+        let database = self.profile.database.take();
+        self.profile = ConnectionProfile {
+            database,
+            ..saved(&self.profile)
+        };
+    }
+
+    fn limits(&self) -> Limits {
+        let store = ConnectionStore::global();
+        let safety = SafetyFeatures::effective_for_profile(&self.profile, store);
+        Limits {
+            production: safety.is_production,
+            reads_only: safety.selects_only() || self.profile.enforces_read_only(),
+        }
+    }
+
     fn installed(&self, name: &str) -> Option<&Extension> {
         self.extensions
             .iter()
@@ -127,7 +168,7 @@ impl Cockpit {
             .picker
             .index(cx)
             .and_then(|i| self.profiles.get(i))
-            .cloned()
+            .map(saved)
         else {
             return;
         };
@@ -281,5 +322,41 @@ impl Render for Cockpit {
             (Load::Loading, None) => kit::loading(),
             _ => ui::note(localization::text("workbench.pg_cockpit.shell.pick")).into_any_element(),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_page_stays_on_the_server_and_database_it_shows() {
+        let store = ConnectionStore::global();
+        let mut target = test_support::silent_target();
+        target.profile.database = Some("app".into());
+        let first = target.profile.clone();
+        let id = first.id.0;
+        store.change_in_memory(id, Some(first.clone()));
+
+        let mut now = first.clone();
+        now.name = "Renamed".into();
+        now.database = Some("other".into());
+        now.production_override = Some(true);
+        store.change_in_memory(id, Some(now.clone()));
+        target.refresh();
+        assert_eq!(target.profile.name, "Renamed");
+        assert_eq!(target.profile.database.as_deref(), Some("app"));
+        assert!(target.limits().production);
+
+        now.server = "new.example".into();
+        now.name = "Moved".into();
+        store.change_in_memory(id, Some(now));
+        target.refresh();
+        assert_eq!(target.profile.server, first.server);
+        assert_eq!(target.profile.name, "Renamed");
+
+        store.change_in_memory(id, None);
+        target.refresh();
+        assert_eq!(target.profile.server, first.server);
     }
 }

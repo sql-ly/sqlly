@@ -6,6 +6,8 @@
 //! up any name, and fails with an ordinary connection error; one to this
 //! computer goes there directly, past any proxy and without redirects. Model
 //! requests to this computer do so online too, or a proxy would see them.
+//! An AI client never follows a redirect to another address: the user agreed
+//! to the one shown, and the key is meant for that one.
 //!
 //! [`send_to_model`] takes the finished request, so what the user is shown is
 //! the body that is sent, byte for byte.
@@ -25,6 +27,8 @@ const OLLAMA_CLOUD: &str = "ollama.com";
 const OLLAMA_PORT: u16 = 11434;
 /// How long Ollama's answer about where a model runs is reused.
 const ASK_OLLAMA_AFTER: Duration = Duration::from_secs(60);
+/// Redirects followed within one address.
+const MAX_REDIRECTS: usize = 5;
 
 type Configure = dyn Fn(reqwest::ClientBuilder) -> reqwest::ClientBuilder + Send + Sync;
 
@@ -54,7 +58,7 @@ impl Client {
         let _ = rustls::crypto::ring::default_provider().install_default();
         Ok(Self {
             feature,
-            online: configure(reqwest::Client::builder()).build()?,
+            online: configure(builder_for(feature)).build()?,
             local: Arc::new(OnceLock::new()),
             configure: Arc::new(configure),
         })
@@ -124,6 +128,56 @@ impl Client {
     }
 }
 
+/// An AI server answered that the request should go to another address.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[error(
+    "Not sent on: {from} redirects to {to}. SQLLY does not follow that, so no text and no key went to {to}. Enter that address in the AI settings if you trust it."
+)]
+pub struct Redirected {
+    pub from: String,
+    /// Scheme, host and port. Never the path, which could repeat a secret.
+    pub to: String,
+}
+
+impl Redirected {
+    /// The redirect that stopped a request, if that is why it failed.
+    pub fn of(error: &reqwest::Error) -> Option<Self> {
+        let mut source = std::error::Error::source(error);
+        while let Some(cause) = source {
+            if let Some(redirected) = cause.downcast_ref::<Self>() {
+                return Some(redirected.clone());
+            }
+            source = cause.source();
+        }
+        None
+    }
+}
+
+fn address(url: &reqwest::Url) -> String {
+    url.origin().ascii_serialization()
+}
+
+/// A feature that changes the redirect rule in its own `configure` keeps it.
+fn builder_for(feature: Feature) -> reqwest::ClientBuilder {
+    let builder = reqwest::Client::builder();
+    if !feature.is_model_call() && feature != Feature::AiSetup {
+        return builder;
+    }
+    builder.redirect(reqwest::redirect::Policy::custom(|attempt| {
+        let (from, to) = match attempt.previous() {
+            [first, ..] => (address(first), address(attempt.url())),
+            [] => return attempt.stop(),
+        };
+        if from != to {
+            attempt.error(Redirected { from, to })
+        } else if attempt.previous().len() > MAX_REDIRECTS {
+            attempt.stop()
+        } else {
+            attempt.follow()
+        }
+    }))
+}
+
 /// Fails every name lookup, so the client that holds it never connects.
 struct RefuseLookups;
 
@@ -157,10 +211,12 @@ pub fn is_blocked(error: &reqwest::Error) -> bool {
 }
 
 /// What to tell the user about a failed request: that offline mode stopped
-/// it, or the transport's own words.
+/// it, where a redirect wanted to go, or the transport's own words.
 pub fn error_text(error: &reqwest::Error) -> String {
     if is_blocked(error) {
         NotSent::Offline.to_string()
+    } else if let Some(redirected) = Redirected::of(error) {
+        redirected.to_string()
     } else {
         error.to_string()
     }
@@ -168,7 +224,7 @@ pub fn error_text(error: &reqwest::Error) -> String {
 
 /// Whether Ollama runs `model` on ollama.com and only passes the text on.
 /// Its names end in `-cloud` or `:cloud`; a copy under another name is found
-/// by [`passed_on_to`].
+/// by asking Ollama.
 pub fn is_ollama_cloud_model(model: &str) -> bool {
     let model = model.trim().to_ascii_lowercase();
     model.ends_with("-cloud") || model.ends_with(":cloud")
@@ -195,12 +251,37 @@ pub enum NotSent {
     NoOneToAsk,
 }
 
+impl NotSent {
+    const ALL: [Self; 5] = [
+        Self::Offline,
+        Self::OfflineCloudModel,
+        Self::Declined,
+        Self::Paused,
+        Self::NoOneToAsk,
+    ];
+
+    /// The reason inside a provider's error, which carries it as text.
+    pub fn named_in(error: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|why| error.contains(&why.to_string()))
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum SendError {
     #[error(transparent)]
     NotSent(#[from] NotSent),
     #[error(transparent)]
-    Http(#[from] reqwest::Error),
+    Redirected(#[from] Redirected),
+    #[error(transparent)]
+    Http(reqwest::Error),
+}
+
+impl From<reqwest::Error> for SendError {
+    fn from(error: reqwest::Error) -> Self {
+        Redirected::of(&error).map_or(Self::Http(error), Self::Redirected)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -288,10 +369,34 @@ const KEPT_BYTES: usize = 8 * 1024 * 1024;
 
 type Allowed = (Feature, String);
 
+/// A yes that covers later requests too, and what it was given for.
+#[derive(Clone, Copy, Debug)]
+struct Allowance {
+    mode: AiPreview,
+    elsewhere: bool,
+}
+
+impl Allowance {
+    /// A stricter setting chosen later asks again, and a yes to a model on
+    /// this computer is none to one that passes the text on.
+    fn covers(self, mode: AiPreview, elsewhere: bool) -> bool {
+        strictness(self.mode) >= strictness(mode) && (self.elsewhere || !elsewhere)
+    }
+}
+
+fn strictness(mode: AiPreview) -> u8 {
+    match mode {
+        AiPreview::Never => 0,
+        AiPreview::FirstTime => 1,
+        AiPreview::Elsewhere => 2,
+        AiPreview::All => 3,
+    }
+}
+
 #[derive(Default)]
 struct Gate {
     asker: Option<mpsc::UnboundedSender<Preview>>,
-    allowed: HashSet<Allowed>,
+    allowed: HashMap<Allowed, Allowance>,
     paused: HashSet<Allowed>,
     requests: VecDeque<ModelRequest>,
     /// Where Ollama said a model runs, by address and model.
@@ -312,12 +417,24 @@ pub fn take_previews() -> mpsc::UnboundedReceiver<Preview> {
     previews
 }
 
-/// Allow a feature that sends on its own for the rest of the session.
+impl Gate {
+    fn allows(&self, key: &Allowed, mode: AiPreview, elsewhere: bool) -> bool {
+        self.allowed
+            .get(key)
+            .is_some_and(|given| given.covers(mode, elsewhere))
+    }
+
+    fn allow(&mut self, key: Allowed, mode: AiPreview, elsewhere: bool) {
+        self.paused.remove(&key);
+        self.allowed.insert(key, Allowance { mode, elsewhere });
+    }
+}
+
+/// Allow a feature that sends on its own for the rest of the session, or
+/// until a stricter setting is chosen.
 pub fn allow_for_session(feature: Feature, host: &str) {
-    let key = (feature, host.to_string());
-    let mut gate = gate();
-    gate.paused.remove(&key);
-    gate.allowed.insert(key);
+    let mode = status().policy.ai_preview;
+    gate().allow((feature, host.to_string()), mode, true);
 }
 
 /// Forget every "for this session" answer.
@@ -389,33 +506,60 @@ fn ollama_show_url(url: &reqwest::Url) -> Option<reqwest::Url> {
     Some(show)
 }
 
-/// The host that Ollama on this computer passes the text for `model` on to,
-/// or `None` when the model runs here. Other local programs do not say.
-async fn passed_on_to(client: &reqwest::Client, url: &reqwest::Url, model: &str) -> Option<String> {
+/// Where the program a request goes to has the text for a model read.
+#[derive(Debug, PartialEq, Eq)]
+enum PassedOn {
+    /// It keeps the text, as far as it says.
+    No,
+    To(String),
+    /// Ollama was asked and gave no usable answer.
+    Unknown,
+}
+
+impl PassedOn {
+    fn of(host: Option<String>) -> Self {
+        host.map_or(Self::No, Self::To)
+    }
+}
+
+/// Whether Ollama on this computer passes the text for `model` on. Other local
+/// programs do not say.
+async fn passed_on_to(client: &reqwest::Client, url: &reqwest::Url, model: &str) -> PassedOn {
     if !is_this_computer(url.host_str().unwrap_or_default()) {
-        return None;
+        return PassedOn::No;
     }
     if is_ollama_cloud_model(model) {
-        return Some(OLLAMA_CLOUD.to_string());
+        return PassedOn::To(OLLAMA_CLOUD.to_string());
     }
-    let show = ollama_show_url(url)?;
+    let Some(show) = ollama_show_url(url) else {
+        return PassedOn::No;
+    };
     let key = (show.to_string(), model.to_string());
     let known = gate().runs_on.get(&key).cloned();
     if let Some((at, host)) = known
         && at.elapsed() < ASK_OLLAMA_AFTER
     {
-        return host;
+        return PassedOn::of(host);
     }
     let answer = client
         .post(show)
         .timeout(Duration::from_secs(5))
         .json(&serde_json::json!({ "model": model }))
         .send()
-        .await
-        .ok()?
-        .json::<serde_json::Value>()
-        .await
-        .ok()?;
+        .await;
+    let answer = match answer {
+        Ok(answer) if answer.status().is_success() => answer.json::<serde_json::Value>().await,
+        // No such model, or a program that is not Ollama.
+        Ok(answer) if answer.status() == reqwest::StatusCode::NOT_FOUND => {
+            Ok(serde_json::Value::Null)
+        }
+        // Nothing runs there, so the request itself fails too.
+        Err(error) if error.is_connect() => return PassedOn::No,
+        Ok(_) | Err(_) => return PassedOn::Unknown,
+    };
+    let Ok(answer) = answer else {
+        return PassedOn::Unknown;
+    };
     let host = answer["remote_host"]
         .as_str()
         .filter(|remote| !remote.is_empty())
@@ -426,7 +570,7 @@ async fn passed_on_to(client: &reqwest::Client, url: &reqwest::Url, model: &str)
                 .unwrap_or_else(|| remote.to_string())
         });
     gate().runs_on.insert(key, (Instant::now(), host.clone()));
-    host
+    PassedOn::of(host)
 }
 
 /// Send a finished request to a model: refuse it offline, show it first when
@@ -445,19 +589,22 @@ pub async fn send_to_model(
         return Err(NotSent::Offline.into());
     }
     let passed_on = passed_on_to(&client, request.url(), model).await;
-    let is_passed_on = passed_on.is_some();
-    let host = passed_on.unwrap_or(host);
-    let elsewhere = !is_this_computer(&host);
+    let host = match &passed_on {
+        PassedOn::To(remote) => remote.clone(),
+        PassedOn::No | PassedOn::Unknown => host,
+    };
+    // What is not known counts as leaving.
+    let elsewhere = passed_on == PassedOn::Unknown || !is_this_computer(&host);
     let body: Arc<str> = request
         .body()
         .and_then(|body| body.as_bytes())
         .map(String::from_utf8_lossy)
         .unwrap_or_default()
         .into();
-    let verdict = if is_passed_on && offline() {
-        Err(NotSent::OfflineCloudModel)
-    } else {
-        ask(feature, &host, model, elsewhere, &body).await
+    let verdict = match passed_on {
+        PassedOn::To(_) if offline() => Err(NotSent::OfflineCloudModel),
+        PassedOn::Unknown if offline() => Err(NotSent::Offline),
+        _ => ask(feature, &host, model, elsewhere, &body).await,
     };
     record(feature, &host, verdict.is_ok());
     let written = write_send(ModelSend {
@@ -514,9 +661,10 @@ fn permit_host(feature: Feature, host: String) -> Result<(), NotSent> {
     }
     let mode = status().policy.ai_preview;
     let key = (feature, host);
+    let elsewhere = !is_this_computer(&key.1);
     let mut gate = gate();
-    let allowed = gate.allowed.contains(&key);
-    let verdict = match must_ask(mode, true, !is_this_computer(&key.1), allowed) {
+    let allowed = gate.allows(&key, mode, elsewhere);
+    let verdict = match must_ask(mode, true, elsewhere, allowed) {
         Ask::No => Ok(()),
         Ask::Yes | Ask::Pause => Err(NotSent::Paused),
     };
@@ -526,7 +674,7 @@ fn permit_host(feature: Feature, host: String) -> Result<(), NotSent> {
         host: key.1.clone(),
         model: None,
         bytes: None,
-        elsewhere: !is_this_computer(&key.1),
+        elsewhere,
         held_back: verdict.err(),
     };
     if verdict.is_err() {
@@ -548,7 +696,7 @@ async fn ask(
     let key = (feature, host.to_string());
     let waiting = {
         let mut gate = gate();
-        let allowed = gate.allowed.contains(&key);
+        let allowed = gate.allows(&key, mode, elsewhere);
         match must_ask(mode, feature.is_automatic(), elsewhere, allowed) {
             Ask::No => return Ok(()),
             Ask::Pause => {
@@ -581,8 +729,9 @@ async fn ask(
         waiting
     };
     match waiting.await {
-        Ok(Answer::SendForSession) => allow_for_session(feature, host),
-        Ok(Answer::Send) if mode == AiPreview::FirstTime => allow_for_session(feature, host),
+        // The yes counts for the setting the window was opened under.
+        Ok(Answer::SendForSession) => gate().allow(key, mode, elsewhere),
+        Ok(Answer::Send) if mode == AiPreview::FirstTime => gate().allow(key, mode, elsewhere),
         Ok(Answer::Send) => {}
         Ok(Answer::DontSend) | Err(_) => return Err(NotSent::Declined),
     }
@@ -676,6 +825,67 @@ mod tests {
         assert_eq!(written.held_back, None);
     }
 
+    /// Ollama that gives no usable answer about a model. The paths it was
+    /// asked for are kept.
+    async fn busy_ollama() -> (std::net::SocketAddr, Arc<Mutex<Vec<String>>>) {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let paths = Arc::clone(&asked);
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let mut request = [0u8; 4096];
+                let read = socket.read(&mut request).await.unwrap_or(0);
+                let text = String::from_utf8_lossy(&request[..read]).into_owned();
+                let path = text.split(' ').nth(1).unwrap_or_default().to_string();
+                let status = if path == "/api/show" {
+                    "500 Internal Server Error"
+                } else {
+                    "200 OK"
+                };
+                paths.lock().unwrap().push(path);
+                let answer = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}"
+                );
+                let _ = socket.write_all(answer.as_bytes()).await;
+            }
+        });
+        (address, asked)
+    }
+
+    #[tokio::test]
+    async fn a_model_ollama_does_not_describe_counts_as_leaving() {
+        let (address, asked) = busy_ollama().await;
+        let client = Client::new(Feature::AiReview, |builder| builder).unwrap();
+        let request = || {
+            client
+                .post(format!("http://{address}/api/chat"))
+                .body("{\"question\":1}")
+        };
+        let held = OfflineHere::start();
+        let stopped = send_to_model(Feature::AiReview, "undescribed-model", request()).await;
+        drop(held);
+        assert!(matches!(stopped, Err(SendError::NotSent(NotSent::Offline))));
+        assert_eq!(*asked.lock().unwrap(), ["/api/show"]);
+
+        let _ = send_to_model(Feature::AiReview, "undescribed-model", request()).await;
+        let logged = model_requests()
+            .into_iter()
+            .find(|request| request.model == "undescribed-model")
+            .expect("the request is kept");
+        assert!(logged.elsewhere);
+    }
+
+    #[test]
+    fn a_refusal_is_found_inside_an_error() {
+        for why in NotSent::ALL {
+            let error = format!("llm provider error: {why}");
+            assert_eq!(NotSent::named_in(&error), Some(why));
+        }
+        assert_eq!(NotSent::named_in("HTTP 500"), None);
+    }
+
     #[test]
     fn only_ollama_is_asked_where_a_model_runs() {
         let show = |url: &str| {
@@ -743,5 +953,124 @@ mod tests {
             .await
             .expect_err("nothing may be sent");
         assert!(matches!(error, SendError::NotSent(NotSent::Offline)));
+    }
+
+    /// A server on this computer. It answers the first path with `first` and
+    /// every other one with 200, and keeps what it was sent.
+    async fn stand_in(first: impl Fn(u16) -> String) -> (u16, Arc<Mutex<Vec<String>>>) {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let first = first(port);
+        let got = Arc::new(Mutex::new(Vec::new()));
+        let kept = Arc::clone(&got);
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let mut request = [0u8; 4096];
+                let read = socket.read(&mut request).await.unwrap_or(0);
+                let text = String::from_utf8_lossy(&request[..read]).into_owned();
+                let answer = if text.contains(" /v1/first ") {
+                    first.clone()
+                } else {
+                    "200 OK".to_string()
+                };
+                kept.lock().unwrap().push(text);
+                let answer =
+                    format!("HTTP/1.1 {answer}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                let _ = socket.write_all(answer.as_bytes()).await;
+            }
+        });
+        (port, got)
+    }
+
+    fn ai_client(feature: Feature) -> reqwest::Client {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        builder_for(feature).no_proxy().build().unwrap()
+    }
+
+    #[tokio::test]
+    async fn no_ai_request_follows_a_redirect_to_another_address() {
+        const SECRETS: [&str; 2] = ["a-made-up-key", "a made-up question"];
+        for status in ["301 Moved", "302 Found", "307 Temporary", "308 Permanent"] {
+            let (other, arrived) = stand_in(|_| "200 OK".into()).await;
+            // Another port, and another name for the same computer.
+            for host in ["127.0.0.1", "localhost"] {
+                let (port, _) = stand_in(|_| {
+                    format!(
+                        "{status}\r\nLocation: http://{host}:{other}/v1/next?k={}",
+                        SECRETS[0]
+                    )
+                })
+                .await;
+                for feature in [Feature::AiChat, Feature::AiEmbeddings, Feature::AiSetup] {
+                    let error = ai_client(feature)
+                        .post(format!("http://127.0.0.1:{port}/v1/first"))
+                        .bearer_auth(SECRETS[0])
+                        .body(SECRETS[1])
+                        .send()
+                        .await
+                        .expect_err("not followed");
+                    let redirected = Redirected::of(&error).expect("says why");
+                    assert_eq!(redirected.to, format!("http://{host}:{other}"));
+                    assert_eq!(redirected.from, format!("http://127.0.0.1:{port}"));
+                    let text = error_text(&error);
+                    assert!(
+                        SECRETS.iter().all(|secret| !text.contains(secret)),
+                        "{text}"
+                    );
+                    assert!(matches!(SendError::from(error), SendError::Redirected(_)));
+                }
+            }
+            assert_eq!(*arrived.lock().unwrap(), [""; 0], "{status}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_redirect_within_one_address_is_followed() {
+        let (port, got) = stand_in(|_| "307 Temporary\r\nLocation: /v1/next".into()).await;
+        let answer = ai_client(Feature::AiChat)
+            .post(format!("http://127.0.0.1:{port}/v1/first"))
+            .body("a question")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(answer.status(), 200);
+        let got = got.lock().unwrap().clone();
+        assert!(got[1].starts_with("POST /v1/next ") && got[1].ends_with("a question"));
+
+        let (port, got) = stand_in(|_| "307 Temporary\r\nLocation: /v1/first".into()).await;
+        let answer = ai_client(Feature::AiChat)
+            .get(format!("http://127.0.0.1:{port}/v1/first"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(answer.status(), 307, "a circle ends");
+        assert_eq!(got.lock().unwrap().len(), MAX_REDIRECTS + 1);
+    }
+
+    #[test]
+    fn a_yes_counts_until_a_stricter_setting_or_another_place() {
+        use AiPreview::{All, Elsewhere, FirstTime, Never};
+        let key = (Feature::AiChat, "model.test".to_string());
+        // (mode of the yes, it was for elsewhere, mode now, elsewhere now)
+        for (given, was_elsewhere, now, elsewhere, holds) in [
+            (FirstTime, true, FirstTime, true, true),
+            (FirstTime, true, Elsewhere, true, false),
+            (FirstTime, true, All, true, false),
+            (Elsewhere, true, All, true, false),
+            (Never, true, FirstTime, true, false),
+            (Elsewhere, true, FirstTime, true, true),
+            (All, true, Elsewhere, true, true),
+            (All, false, All, true, false),
+            (All, true, All, false, true),
+        ] {
+            let mut gate = Gate::default();
+            assert!(!gate.allows(&key, now, elsewhere));
+            gate.allow(key.clone(), given, was_elsewhere);
+            let case = (given, was_elsewhere, now, elsewhere);
+            assert_eq!(gate.allows(&key, now, elsewhere), holds, "{case:?}");
+            let other = (Feature::AiChat, "other.test".to_string());
+            assert!(!gate.allows(&other, now, elsewhere), "another provider");
+        }
     }
 }

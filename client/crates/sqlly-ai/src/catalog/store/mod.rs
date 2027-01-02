@@ -75,6 +75,9 @@ pub enum CatalogError {
         "catalog was written by a newer app (schema generation {stamped}, this build supports {supported}); update the app"
     )]
     NewerSchema { stamped: i32, supported: i32 },
+    /// The user or offline mode did not let a request go to the model.
+    #[error("{0}")]
+    NotSent(String),
 }
 
 impl CatalogError {
@@ -84,6 +87,7 @@ impl CatalogError {
             Self::Sqlite(error) => DisplayMessage::raw(error.to_string()),
             Self::Io(error) => DisplayMessage::raw(error.to_string()),
             Self::Json(error) => DisplayMessage::raw(error.to_string()),
+            Self::NotSent(why) => DisplayMessage::raw(why),
             Self::Corrupt(detail) => {
                 DisplayMessage::new("services.ai.catalog.corrupt", self.to_string())
                     .with_arg("detail", detail)

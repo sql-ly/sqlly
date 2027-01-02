@@ -8,13 +8,14 @@ use gpui_component::input::{InputState, Textarea, TextareaState};
 use sqlly_core::{CellValue, ConnectionProfile};
 use sqlly_services::pg_cockpit::ExtVersion;
 use sqlly_services::pg_cockpit::cron::{
-    CronHome, CronJob, CronRun, JobDraft, JobProblem, LISTED_RUNS, PURGE_SCRIPT, RECENT_RUNS,
-    SEARCHED_RUNS, VERSION_SQL, active_script, create_script, edit_script, has_history,
-    in_database, jobs_sql, read_jobs, read_runs, read_version, runs_sql, unschedule_script,
+    CronHome, CronJob, CronRun, JobDraft, JobProblem, LISTED_RUNS, MissingRights, PURGE_SCRIPT,
+    RECENT_RUNS, SEARCHED_RUNS, VERSION_SQL, active_script, create_script, edit_script,
+    has_history, in_database, jobs_sql, read_jobs, read_missing_rights, read_runs, read_version,
+    runs_sql, unschedule_script,
 };
 
 use super::super::kit::{self, CancelOnDrop, Load};
-use super::ui::{Choice, Hidden};
+use super::ui::Choice;
 use super::{Target, ui};
 use crate::localization;
 
@@ -30,13 +31,13 @@ struct Editor {
 
 struct Jobs {
     version: ExtVersion,
+    missing: MissingRights,
     list: Vec<CronJob>,
     truncated: bool,
 }
 
 pub(super) struct JobsPane {
     target: Target,
-    hidden: Hidden,
     databases: Vec<String>,
     /// The database pg_cron is looked for in.
     home: Choice,
@@ -93,7 +94,6 @@ impl JobsPane {
             |this: &mut Self, _, cx| this.load(cx),
         );
         let mut this = Self {
-            hidden: Hidden::load(&target.profile),
             target,
             databases,
             home,
@@ -126,6 +126,7 @@ impl JobsPane {
     }
 
     fn load(&mut self, cx: &mut Context<Self>) {
+        self.target.refresh();
         self.jobs = Load::Loading;
         self.grid = None;
         self.editor = None;
@@ -140,7 +141,7 @@ impl JobsPane {
             cx,
             |this: &mut Self, result, cx| match result {
                 Ok(table) => match read_version(&table) {
-                    Some(version) => this.load_jobs(version, cx),
+                    Some(version) => this.load_jobs(version, read_missing_rights(&table), cx),
                     None => this.jobs = Load::Ready(None),
                 },
                 Err(error) => this.jobs = Load::Error(error),
@@ -149,7 +150,7 @@ impl JobsPane {
         self._jobs_work = Some(read);
     }
 
-    fn load_jobs(&mut self, version: ExtVersion, cx: &mut Context<Self>) {
+    fn load_jobs(&mut self, version: ExtVersion, missing: MissingRights, cx: &mut Context<Self>) {
         let read = kit::run_read(
             &self.target.ctx,
             &self.profile(cx),
@@ -161,6 +162,7 @@ impl JobsPane {
                     this.grid = jobs_grid(&list, cx);
                     this.jobs = Load::Ready(Some(Jobs {
                         version,
+                        missing,
                         list,
                         truncated: table.truncated,
                     }));
@@ -172,6 +174,7 @@ impl JobsPane {
     }
 
     fn load_runs(&mut self, job: i64, cx: &mut Context<Self>) {
+        self.target.refresh();
         self.runs = Load::Loading;
         self.runs_of = Some(job);
         self.runs_grid = None;
@@ -183,7 +186,7 @@ impl JobsPane {
             |this: &mut Self, result, cx| {
                 this.runs = match result {
                     Ok(table) => {
-                        let runs = read_runs(&table, this.hidden.rules(), &this.target.profile);
+                        let runs = read_runs(&table, &kit::error_mask(&this.target.profile));
                         this.runs_grid = runs_grid(&runs, cx);
                         Load::Ready(runs)
                     }
@@ -266,7 +269,25 @@ impl JobsPane {
         }
     }
 
+    /// That the script will be refused, when the server said so.
+    fn no_right(&self, function: &str) -> gpui::Div {
+        ui::warning(localization::format(
+            "workbench.pg_cockpit.jobs.no_execute_right",
+            &[
+                ("role", self.target.env.role.as_str()),
+                ("function", function),
+            ],
+        ))
+    }
+
     fn editor_view(&self, editor: &Editor, cx: &mut Context<Self>) -> gpui::Div {
+        let elsewhere = editor.job.is_none()
+            && editor
+                .database
+                .name(cx)
+                .is_some_and(|name| name != self.home_name(cx));
+        let refused = elsewhere
+            && matches!(&self.jobs, Load::Ready(Some(jobs)) if jobs.missing.schedule_in_database);
         let title = match &editor.job {
             Some(job) => localization::format(
                 "workbench.pg_cockpit.jobs.edit_job",
@@ -311,6 +332,7 @@ impl JobsPane {
                 )
                 .w_full(),
             )
+            .children(refused.then(|| self.no_right("cron.schedule_in_database")))
             .children(editor.problem.clone().map(ui::problem))
             .child(
                 ui::row()
@@ -334,7 +356,8 @@ impl JobsPane {
             )
     }
 
-    fn job_view(&self, job: &CronJob, version: ExtVersion, cx: &mut Context<Self>) -> gpui::Div {
+    fn job_view(&self, job: &CronJob, jobs: &Jobs, cx: &mut Context<Self>) -> gpui::Div {
+        let version = jobs.version;
         let (edited, removed, opened) = (job.clone(), job.clone(), job.clone());
         let switch = active_script(job, !job.active, version);
         let id = job.id;
@@ -343,6 +366,11 @@ impl JobsPane {
         ui::column()
             .child(ui::heading(title.clone()))
             .child(ui::code(job.command.clone()))
+            .children(
+                jobs.missing
+                    .alter_job
+                    .then(|| self.no_right("cron.alter_job")),
+            )
             .child(
                 ui::row()
                     .child(
@@ -560,7 +588,7 @@ impl Render for JobsPane {
                 },
             )
         };
-        let details = picked.map(|job| self.job_view(job, jobs.version, cx));
+        let details = picked.map(|job| self.job_view(job, jobs, cx));
         let editor = self
             .editor
             .as_ref()

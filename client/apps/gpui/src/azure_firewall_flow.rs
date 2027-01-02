@@ -264,6 +264,9 @@ pub async fn run_firewall_flow_with_rule(
         Some(p) => p,
         None => return FirewallFlowOutcome::AccountNotRegistered,
     };
+    if let Some(why) = crate::azure_http::stopped_offline() {
+        return FirewallFlowOutcome::Failed(why);
+    }
     let tenant_id = profile.tenant_id.clone();
     let cache_ref = profile.token_cache_ref.clone();
     // Resolve an access token, silently refreshing if possible.

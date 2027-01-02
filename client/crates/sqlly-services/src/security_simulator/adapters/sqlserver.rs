@@ -921,6 +921,8 @@ struct Resolution {
     denies: Vec<GrantPath>,
     column_denies: Vec<GrantPath>,
     overridden_denies: Vec<GrantPath>,
+    /// Grants on some columns only, for a request that names none.
+    column_only: Vec<(GrantPath, Vec<String>)>,
     evidence: Vec<Evidence>,
     via_server: bool,
 }
@@ -2988,6 +2990,29 @@ impl SqlServerSecurityAdapter {
                         });
                     }
                 }
+            } else if !resolution.column_only.is_empty() {
+                authorization = Outcome::Conditional;
+                let mut columns = BTreeSet::new();
+                for (path, granted) in resolution.column_only {
+                    columns.extend(granted);
+                    d.alternate_paths.push(path);
+                }
+                for g in resolution.overridden_denies {
+                    d.rejected_paths.push(RejectedPath {
+                        chain: g.chain,
+                        reason: sim_text!(
+                            "services.security_simulator.sqlserver.reason.table_level_deny_superseded_column_same",
+                            "Table-level DENY superseded for this column by the same principal's column-level GRANT."
+                        ),
+                    });
+                }
+                let list = columns.into_iter().collect::<Vec<_>>().join(", ");
+                d.limitations.push(sim_text!(
+                "services.security_simulator.mysql.limitation.granted_columns_statements_touching_other_columns",
+                "{action_up} is granted only on columns ({list}); statements touching other columns (or SELECT *) are refused.",
+                action_up = action_up,
+                list = list
+            ));
             } else {
                 let server_scope_incomplete = (login.is_some()
                     || principal.attributes.mapped_login_unresolved)
@@ -3023,7 +3048,9 @@ impl SqlServerSecurityAdapter {
         }
 
         // Ownership chaining, EXECUTE AS, dynamic SQL, and module signing (AC09).
-        if authorization == Outcome::Allowed && is_module(resource.kind) {
+        if matches!(authorization, Outcome::Allowed | Outcome::Conditional)
+            && is_module(resource.kind)
+        {
             if let Some(ExecutionSecurityMode::Definer { run_as, .. }) =
                 &resource.attributes.security_mode
             {
@@ -3107,7 +3134,12 @@ impl SqlServerSecurityAdapter {
         d.row_access = unless_unknown(row_access);
         d.write_check_access = write_check;
         d.applied_policies = applied_policies;
-        d.column_access = unless_unknown(column_access);
+        d.column_access =
+            if authorization == Outcome::Conditional && column_access == DataOutcome::FullRows {
+                DataOutcome::Unknown
+            } else {
+                unless_unknown(column_access)
+            };
         d.applied_masks = applied_masks;
         d
     }
@@ -3196,6 +3228,8 @@ impl SqlServerSecurityAdapter {
         let mut excepted: Vec<GrantPath> = Vec::new();
         let mut column_allows: Vec<(NativeId, GrantPath)> = Vec::new();
         let mut object_denies: Vec<(NativeId, GrantPath)> = Vec::new();
+        let mut column_only: Vec<(NativeId, GrantPath, Vec<String>)> = Vec::new();
+        let mut overridden_for: Vec<NativeId> = Vec::new();
         for row in rows {
             if !covering.contains(&(row.class, row.action_up.clone())) {
                 continue;
@@ -3291,7 +3325,11 @@ impl SqlServerSecurityAdapter {
                         ),
                         ..gp
                     }),
-                    _ => {}
+                    None => {
+                        column_allows.push((row.subject.clone(), gp.clone()));
+                        column_only.push((row.subject.clone(), gp, row.columns.clone()));
+                    }
+                    Some(_) => {}
                 }
                 continue;
             }
@@ -3332,17 +3370,43 @@ impl SqlServerSecurityAdapter {
         // holds a column-level GRANT on it, unless common criteria compliance is on.
         for (subject, deny) in object_denies {
             let overridden = !snapshot.config.sqlserver_common_criteria
-                && column.is_some()
                 && column_allows.iter().any(|(s, _)| s == &subject);
             if overridden {
+                overridden_for.push(subject);
                 res.overridden_denies.push(deny);
             } else {
                 res.denies.push(deny);
             }
         }
-        let mut col_paths: Vec<GrantPath> = column_allows.into_iter().map(|(_, gp)| gp).collect();
-        col_paths.append(&mut res.allows);
-        res.allows = col_paths;
+        if column.is_some() {
+            let mut col_paths: Vec<GrantPath> =
+                column_allows.into_iter().map(|(_, gp)| gp).collect();
+            col_paths.append(&mut res.allows);
+            res.allows = col_paths;
+        } else if !res.overridden_denies.is_empty() {
+            // The DENY still holds for every other column.
+            res.allows.clear();
+        }
+        // A column is readable when each holder of such a DENY also has the
+        // column granted.
+        let granted_to = |subject: &NativeId, name: &str| {
+            column_only.iter().any(|(holder, _, columns)| {
+                holder == subject && columns.iter().any(|c| c.eq_ignore_ascii_case(name))
+            })
+        };
+        for (_, path, columns) in &column_only {
+            let open: Vec<String> = columns
+                .iter()
+                .filter(|name| overridden_for.iter().all(|s| granted_to(s, name)))
+                .cloned()
+                .collect();
+            if !open.is_empty() {
+                res.column_only.push((path.clone(), open));
+            }
+        }
+        if column.is_none() && res.column_only.is_empty() {
+            res.denies.append(&mut res.overridden_denies);
+        }
         res.via_server =
             !res.allows.is_empty() && res.allows.iter().all(|g| g.chain.iter().any(is_server_id));
         res
@@ -3452,13 +3516,6 @@ impl SqlServerSecurityAdapter {
                 (nested.authorization, nested.limitations)
             };
             let (mut outcome, nested_limits) = check(&exec_principal, module_stack);
-            if outcome == Outcome::Unknown {
-                for l in nested_limits {
-                    if !out.limitations.contains(&l) {
-                        out.limitations.push(l);
-                    }
-                }
-            }
             if outcome != Outcome::Allowed
                 && let Some(sig) = &signer
                 && check(sig, module_stack).0 == Outcome::Allowed
@@ -3477,6 +3534,13 @@ impl SqlServerSecurityAdapter {
                     source: "sys.crypt_properties".to_string(),
                     is_runtime_observed: false,
                 });
+            }
+            if matches!(outcome, Outcome::Unknown | Outcome::Conditional) {
+                for l in nested_limits {
+                    if !out.limitations.contains(&l) {
+                        out.limitations.push(l);
+                    }
+                }
             }
             out.prerequisites.push(PrerequisiteStatus {
                 resource: dep_id.clone(),
@@ -4013,6 +4077,55 @@ mod tests {
         );
     }
 
+    /// Columns that are open are named, whoever opened them, and a DENY on the
+    /// table leaves those of the same principal open.
+    #[test]
+    fn a_grant_on_columns_is_no_denial_of_the_table() {
+        let mut snap = snapshot();
+        user(&mut snap, "u", None);
+        user(&mut snap, "none", None);
+        object(&mut snap, "dbo.t", ResourceKind::Table, "dbo");
+        member(&mut snap, "u", "readers");
+        grant(
+            &mut snap,
+            "readers",
+            "dbo.t",
+            "SELECT",
+            Effect::Allow,
+            &["id"],
+        );
+        grant(&mut snap, "u", "dbo.t", "SELECT", Effect::Allow, &["city"]);
+        let whole = |snap: &SecuritySnapshot| eval(snap, "u", "dbo.t", "SELECT", None);
+        let names = |d: &Decision, list: &str| {
+            let texts: Vec<_> = d.limitations.iter().map(ToString::to_string).collect();
+            assert!(texts.iter().any(|text| text.contains(list)), "{texts:?}");
+        };
+        let open = whole(&snap);
+        assert_eq!(open.authorization, Outcome::Conditional);
+        assert_eq!(open.row_access, DataOutcome::FullRows);
+        names(&open, "(city, id)");
+        let other = eval(&snap, "none", "dbo.t", "SELECT", None);
+        assert_eq!(other.authorization, Outcome::Denied);
+
+        // Whatever opens the whole table elsewhere, the DENY closes the rest.
+        grant(&mut snap, "u", "dbo.t", "SELECT", Effect::Deny, &[]);
+        member(&mut snap, "u", "db_datareader");
+        let closed = whole(&snap);
+        assert_eq!(closed.authorization, Outcome::Conditional);
+        names(&closed, "(city)");
+        assert_eq!(closed.column_access, DataOutcome::Unknown);
+        assert!(!closed.rejected_paths.is_empty());
+        let id = eval(&snap, "u", "dbo.t", "SELECT", Some("id"));
+        assert_eq!(id.authorization, Outcome::Denied);
+        snap.config.sqlserver_common_criteria = true;
+        assert_eq!(whole(&snap).authorization, Outcome::Denied);
+        snap.config.sqlserver_common_criteria = false;
+        grant(&mut snap, "readers", "dbo.t", "SELECT", Effect::Deny, &[]);
+        snap.grants
+            .retain(|g| g.subject.as_str() != "readers" || g.effect == Effect::Deny);
+        assert_eq!(whole(&snap).authorization, Outcome::Denied);
+    }
+
     #[test]
     fn schema_deny_beats_column_grant_and_control_deny_beats_select_grant() {
         let mut snap = snapshot();
@@ -4285,6 +4398,33 @@ mod tests {
             owner.effective_execution_principal,
             Some(NativeId::new("dbo"))
         );
+
+        // Rights on one column of the view do not mend the broken chain.
+        user(&mut snap, "reader", None);
+        let view = |snap: &SecuritySnapshot| eval(snap, "reader", "dbo.v_broken", "SELECT", None);
+        grant(
+            &mut snap,
+            "reader",
+            "dbo.v_broken",
+            "SELECT",
+            Effect::Allow,
+            &["city"],
+        );
+        assert_eq!(view(&snap).authorization, Outcome::Denied);
+        grant(&mut snap, "reader", "dbo.t", "SELECT", Effect::Allow, &[]);
+        let open = view(&snap);
+        assert_eq!(open.authorization, Outcome::Conditional);
+        assert_eq!(open.column_access, DataOutcome::Unknown);
+
+        // All of the view but one column of its table: the answer names it.
+        user(&mut snap, "partly", None);
+        let all: &[&str] = &[];
+        for (on, columns) in [("dbo.v_broken", all), ("dbo.t", &["city"])] {
+            grant(&mut snap, "partly", on, "SELECT", Effect::Allow, columns);
+        }
+        let some = eval(&snap, "partly", "dbo.v_broken", "SELECT", None);
+        assert_eq!(some.authorization, Outcome::Conditional);
+        assert!(some.limitations.iter().any(|l| l.contains("city")));
     }
 
     #[test]

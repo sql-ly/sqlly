@@ -1,5 +1,7 @@
 //! `sqlly-cli drift` through the binary, over a temporary SQLite file.
 
+mod own_audit_folder;
+
 use std::process::Command;
 
 use sqlly_core::{

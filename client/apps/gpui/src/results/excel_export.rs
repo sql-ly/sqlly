@@ -84,6 +84,11 @@ pub(crate) struct ExcelWorkbookSnapshot {
 }
 
 impl ExcelWorkbookSnapshot {
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn row_count(&self) -> usize {
+        self.rows.len()
+    }
+
     /// Applies export masks to the snapshotted rows when building the workbook
     /// on a background thread.
     pub(crate) fn with_export_masks(

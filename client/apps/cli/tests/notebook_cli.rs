@@ -2,6 +2,8 @@
 //! help text. Hermetic: a temp SQLite database, connections file and
 //! notebooks data directory.
 
+mod own_audit_folder;
+
 use sqlly_core::{
     ConnectionEnvironment, ConnectionProfile, DatabaseType, SecretProvider, SecretRef,
 };

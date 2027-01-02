@@ -216,6 +216,17 @@ pub(crate) fn saved_way(profile: &ConnectionProfile) -> LeadsTo {
     server_of(&without_picks(profile))
 }
 
+/// Whether two copies of a connection differ in nothing but their last test
+/// and their tokens.
+pub(crate) fn same_settings(one: &ConnectionProfile, other: &ConnectionProfile) -> bool {
+    let mut one = one.clone();
+    one.status = other.status.clone();
+    one.runtime_entra_access_token = other.runtime_entra_access_token.clone();
+    one.runtime_cloud_iam_token = other.runtime_cloud_iam_token.clone();
+    one.runtime_database_user = other.runtime_database_user.clone();
+    one == *other
+}
+
 /// `profile` with the saved settings if it is an old copy. The database that
 /// was picked stays, and so does a rule that only the copy has.
 pub(super) fn as_saved_now(profile: ConnectionProfile) -> ConnectionProfile {
@@ -638,6 +649,35 @@ impl AppView {
         true
     }
 
+    /// A script of a page, in a tab pinned to the connection it was made on.
+    pub(super) fn open_page_script(
+        &mut self,
+        profile: &ConnectionProfile,
+        title: &str,
+        text: &str,
+        cx: &mut Context<Self>,
+    ) {
+        if self.refuses_other_server(profile, cx) {
+            return;
+        }
+        self.new_tab(cx, Some(text.to_string()));
+        // Pinned to the surface's connection and idle until Run.
+        if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+            tab.name = title.to_string();
+            tab.auto_named = false;
+            tab.connection_target = Some(crate::tabs::TabConnectionTarget {
+                profile_id: profile.id.0,
+                database: profile.database.clone().filter(|d| !d.is_empty()),
+            });
+            tab.restored_connection_inert = true;
+            let engine = profile.database_type;
+            tab.editor
+                .clone()
+                .update(cx, |e, cx| e.set_database_type(engine, cx));
+        }
+        cx.notify();
+    }
+
     /// [`Self::refuses_other_server`] for what the explorer lists. It can be
     /// older than an edit made elsewhere.
     pub(super) fn refuses_old_listing(
@@ -667,6 +707,12 @@ impl AppView {
             &[("connection", name)],
         );
         self.refresh_explorer_after_run = false;
+        // Only for the Close that the dialog sent along with its script.
+        self.keeps_dialog = true;
+        let app = cx.weak_entity();
+        cx.defer(move |cx| {
+            app.update(cx, |app, _| app.keeps_dialog = false).ok();
+        });
         self.sidebar.update(cx, |s, cx| s.refresh_connections(cx));
         self.say_in_corner(text.clone(), cx);
         self.set_status(StatusLevel::Error, text);
@@ -1179,8 +1225,10 @@ impl AppView {
         let signs_in = self.returning_tabs.iter().any(|returning| {
             returning.slot.strong_count() > 0 && returning.target.profile_id == active.id.0
         });
-        if !signs_in {
-            self.adopt_saved_profile(as_saved_now(active), cx);
+        let now = as_saved_now(active.clone());
+        // Without its saved tunnel it stays outdated after it took them.
+        if !signs_in && !same_settings(&active, &now) {
+            self.adopt_saved_profile(now, cx);
         }
     }
 

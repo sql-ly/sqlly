@@ -5900,6 +5900,41 @@ impl ResultsView {
         (!earlier && current).then_some(profile)
     }
 
+    /// The entry for `rows` rows of these results that leave the app.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn export_entry(&self, rows: usize) -> sqlly_services::audit_trail::AuditEntry {
+        use sqlly_services::audit_trail::{AuditAction, AuditEntry};
+        let entry = AuditEntry::new(AuditAction::Export).subject("result");
+        self.name_source(entry.rows(rows as u64))
+    }
+
+    /// Put the connection of these rows on `entry`. It has room for one, so
+    /// several go into its subject.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn name_source(
+        &self,
+        mut entry: sqlly_services::audit_trail::AuditEntry,
+    ) -> sqlly_services::audit_trail::AuditEntry {
+        let known = self.result_connections();
+        if known.len() > 1 {
+            let store = crate::connection::ConnectionStore::global();
+            let names: Vec<String> = known
+                .iter()
+                .map(|id| store.get(*id).map_or_else(|| id.to_string(), |p| p.name))
+                .collect();
+            let what = entry.subject.take().unwrap_or_default();
+            return entry.subject(format!("{what} from {}", names.join(", ")));
+        }
+        if let Some(profile) = self.rows_came_from() {
+            return entry.on(profile);
+        }
+        let store = crate::connection::ConnectionStore::global();
+        match known.first().and_then(|id| store.get(*id)) {
+            Some(profile) => entry.on(&profile),
+            None => entry,
+        }
+    }
+
     /// The run went to another database, or its database has a new name.
     pub(crate) fn note_rows_database(&mut self, database: String) {
         if let Some(profile) = self.fk_label_profile.as_mut() {
@@ -7001,7 +7036,13 @@ impl ResultsView {
         self.mask_open_row(cx);
     }
 
+    /// Mask everything in `slot` again, for good.
     pub fn remask_all(&mut self, slot: usize, cx: &mut Context<Self>) {
+        self.unmask.forget(slot);
+        self.mask_slot(slot, cx);
+    }
+
+    fn mask_slot(&mut self, slot: usize, cx: &mut Context<Self>) {
         self.pad_reveal_slots();
         if let Some(set) = self.revealed.get_mut(slot) {
             set.clear();
@@ -11752,18 +11793,19 @@ impl ResultsView {
                                 this.note_truncated_export(window, cx);
                             }
                             this.note_preview_cells_in_export(this.active_tab, cx);
-                            Some(job)
+                            let entry = this.export_entry(job.row_count());
+                            Some((job, entry))
                         })
                         .ok()
                         .flatten();
-                    let Some(job) = snapshot else {
+                    let Some((job, entry)) = snapshot else {
                         return;
                     };
                     let write_outcome = cx
                         .background_executor()
                         .spawn(async move {
                             job.write_to_path_deferred(&path, false)?;
-                            crate::app::production_rules::record_saved(&path)
+                            crate::app::production_rules::record_saved(entry, &path)
                         })
                         .await;
                     if let Err(message) = write_outcome {
@@ -12082,6 +12124,7 @@ impl ResultsView {
                 self.note_truncated_export(window, cx);
             }
             self.note_preview_cells_in_export(self.active_tab, cx);
+            let entry = self.export_entry(rows.len());
             let task = if crate::open_in_spreadsheet::spreadsheet_format(&prefs)
                 == ExportFormat::Xlsx
             {
@@ -12090,10 +12133,10 @@ impl ResultsView {
                     crate::result_cell_format::apply_export_masks(&columns, rows, &formatting);
                 let built =
                     self.spreadsheet_payload(self.active_tab, &prefs, &columns, &masked, cx);
-                crate::open_in_spreadsheet::spawn_open(cx, move || built)
+                crate::open_in_spreadsheet::spawn_open(cx, entry, move || built)
             } else {
                 let db = self.source_db_type();
-                crate::open_in_spreadsheet::spawn_open(cx, move || {
+                crate::open_in_spreadsheet::spawn_open(cx, entry, move || {
                     let masked =
                         crate::result_cell_format::apply_export_masks(&columns, rows, &formatting);
                     crate::open_in_spreadsheet::spreadsheet_bytes(&prefs, db, &columns, &masked)

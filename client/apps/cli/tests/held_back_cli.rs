@@ -1,5 +1,7 @@
 //! What a release holds back does not start from the command line either.
 
+mod own_audit_folder;
+
 use std::process::{Command, Stdio};
 
 use sqlly_core::release::{Feature, is_released};

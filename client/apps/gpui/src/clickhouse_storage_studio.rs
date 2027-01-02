@@ -598,6 +598,8 @@ pub struct ClickHouseStorageStudioPane {
     benchmark_sql_b_value: String,
     benchmark_b_input: Option<Entity<TextareaState>>,
     benchmark_b_sync_pending: bool,
+    /// Both statements as proposed or last run.
+    benchmark_saved: (String, String),
 
     suppress_input_echo: bool,
     _input_subscriptions: Vec<Subscription>,
@@ -662,6 +664,7 @@ impl ClickHouseStorageStudioPane {
 
         let mut this = Self {
             context,
+            benchmark_saved: (benchmark_sql_a_value.clone(), benchmark_sql_b_value.clone()),
             database_value,
             database_input: None,
             database_sync_pending: false,
@@ -748,6 +751,7 @@ impl ClickHouseStorageStudioPane {
             non_empty_trimmed(&self.database_value).as_deref(),
             non_empty_trimmed(&self.table_value).as_deref(),
         );
+        self.benchmark_saved = (sql_a.clone(), sql_b.clone());
         self.benchmark_sql_a_value = sql_a;
         self.benchmark_a_sync_pending = true;
         self.benchmark_sql_b_value = sql_b;
@@ -1173,6 +1177,7 @@ impl ClickHouseStorageStudioPane {
         let profile = self.context.profile.clone();
         let sql_a = self.benchmark_sql_a_value.clone();
         let sql_b = self.benchmark_sql_b_value.clone();
+        let ran = (sql_a.clone(), sql_b.clone());
         let config = BenchmarkConfig {
             warmup_runs: 1,
             measured_runs: 3,
@@ -1184,6 +1189,9 @@ impl ClickHouseStorageStudioPane {
         cx.spawn(async move |this, cx| {
             if let Some(outcome) = task.await {
                 this.update(cx, |this, cx| {
+                    if outcome.is_ok() && this.benchmark_generation == generation {
+                        this.benchmark_saved = ran;
+                    }
                     this.apply_benchmark_outcome(generation, outcome, cx);
                 })
                 .ok();
@@ -1741,6 +1749,9 @@ impl Render for ClickHouseStorageStudioPane {
             .child(tab_bar)
             .child(tab_body);
 
+        let dirty = self.benchmark_sql_a_value != self.benchmark_saved.0
+            || self.benchmark_sql_b_value != self.benchmark_saved.1;
+        self.frame.set_dirty(dirty);
         let mut dialog = Dialog::new("clickhouse-storage-studio", |this: &mut Self| {
             &mut this.frame
         })

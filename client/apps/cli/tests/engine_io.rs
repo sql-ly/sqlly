@@ -12,6 +12,8 @@
 //!      terminal frame within the connection deadline (connect timeout + the
 //!      per-query no-response watchdog), never hang indefinitely.
 
+mod own_audit_folder;
+
 use std::io::{Read, Write};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};

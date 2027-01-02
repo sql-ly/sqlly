@@ -2268,7 +2268,8 @@ impl Desk<'_> {
 
     fn uses(&mut self, profile: &ConnectionProfile, session: &Session) -> bool {
         let services = self.tab.with(|app, _| app.services_for_profile(profile));
-        std::ptr::addr_eq(Arc::as_ptr(&services.queries), Arc::as_ptr(session))
+        let queries = sqlly_services::query::recorded_by_caller(&services.queries);
+        std::ptr::addr_eq(Arc::as_ptr(&queries), Arc::as_ptr(session))
     }
 
     fn is_unreachable(&mut self, profile: &ConnectionProfile) -> bool {

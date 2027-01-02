@@ -133,7 +133,7 @@ pub fn describe(feature: Feature) -> FeatureInfo {
                 "workbench.privacy.updates_sends",
                 "A request for the newest version when the app starts, and the download if you accept it",
             ),
-            Some("store.sqlly.app"),
+            Some("sqlly.app"),
         ),
         Feature::Account => (
             text("workbench.privacy.account_name", "Account and license"),
@@ -141,7 +141,15 @@ pub fn describe(feature: Feature) -> FeatureInfo {
                 "workbench.privacy.account_sends",
                 "Your sign-in, computer name, system, app version and a hashed machine ID",
             ),
-            Some("store.sqlly.app"),
+            Some("sqlly.app"),
+        ),
+        Feature::AppStore => (
+            text("workbench.privacy.app_store_name", "App Store purchase"),
+            text(
+                "workbench.privacy.app_store_sends",
+                "Requests for the price, to buy and to restore the license, made by macOS with your Apple account",
+            ),
+            Some("apple.com"),
         ),
         Feature::Feedback => (
             text("workbench.privacy.feedback_name", "Feedback you send"),
@@ -149,7 +157,7 @@ pub fn describe(feature: Feature) -> FeatureInfo {
                 "workbench.privacy.feedback_sends",
                 "The report you wrote and its attachments; an unsent report is tried again later",
             ),
-            Some("store.sqlly.app"),
+            Some("sqlly.app"),
         ),
         Feature::ComponentDownload => (
             text(
@@ -309,6 +317,12 @@ pub fn describe(feature: Feature) -> FeatureInfo {
 
 /// What offline mode does to a feature, in words.
 pub fn offline_text(feature: Feature) -> DisplayMessage {
+    if feature == Feature::AppStore {
+        return DisplayMessage::new(
+            "workbench.privacy.rule_app_store",
+            "Loading the price, buying and restoring are stopped. macOS can still contact the App Store about purchases",
+        );
+    }
     match feature.offline_rule() {
         OfflineRule::LocalOnly => DisplayMessage::new(
             "workbench.privacy.rule_local_only",
@@ -338,16 +352,17 @@ pub fn offline_limits() -> DisplayMessage {
 pub fn preview_limits() -> DisplayMessage {
     DisplayMessage::new(
         "workbench.privacy.preview_limits",
-        "The command line sends without asking under the first choice. AI questions about a connection through a relay or bridge are answered by the AI provider set up there, so their text is not shown here.",
+        "The command line sends without asking under the first choice. AI questions about a connection through a relay or bridge are answered by the AI provider set up there, so their text is not shown here. An MCP server named in a question is asked first, before the request is shown.",
     )
 }
 
 /// Whether what a feature sends shows up in the session log. The others talk
-/// through a database driver or a program of their own.
+/// through a database driver, a program of their own or macOS.
 pub fn is_logged(feature: Feature) -> bool {
     !matches!(
         feature,
-        Feature::DuckDbExtensions
+        Feature::AppStore
+            | Feature::DuckDbExtensions
             | Feature::CloudStorage
             | Feature::Fabric
             | Feature::CloudSignIn
@@ -423,6 +438,19 @@ pub fn readable(body: &str) -> String {
     out.trim_start_matches('\n').to_string()
 }
 
+/// The features this build offers, for the Privacy page and `sqlly-cli privacy`.
+pub fn offered_features() -> impl Iterator<Item = Feature> {
+    use sqlly_core::release::{Feature as Released, is_released};
+    Feature::ALL.into_iter().filter(|feature| match feature {
+        Feature::AuditCopies => is_released(Released::AuditTrail),
+        Feature::TeamLibrary => is_released(Released::TeamLibrary),
+        Feature::CloudStorage => is_released(Released::Lakehouse),
+        Feature::SecretManager => is_released(Released::Vault),
+        Feature::TeamServer => is_released(Released::TeamServers),
+        _ => true,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -437,6 +465,17 @@ mod tests {
     }
 
     #[test]
+    fn only_what_this_build_offers_is_listed() {
+        use sqlly_core::release::{Feature as Released, is_released};
+        let listed: Vec<_> = offered_features().collect();
+        assert!(listed.contains(&Feature::AiChat) && listed.contains(&Feature::DatabaseConnection));
+        assert_eq!(
+            listed.contains(&Feature::TeamLibrary),
+            is_released(Released::TeamLibrary)
+        );
+    }
+
+    #[test]
     fn every_feature_says_what_it_sends() {
         let mut names = std::collections::BTreeSet::new();
         for feature in Feature::ALL {
@@ -446,6 +485,16 @@ mod tests {
             assert!(info.sends.key().unwrap().starts_with(&prefix));
             assert!(names.insert(info.name.fallback().to_string()));
         }
+    }
+
+    /// macOS listens for purchases on its own, so the page must not say that
+    /// all of it stops.
+    #[test]
+    fn the_app_store_row_says_what_macos_still_does() {
+        let text = offline_text(Feature::AppStore);
+        assert_ne!(text, offline_text(Feature::ModelDownload));
+        assert!(text.fallback().contains("macOS can still contact"));
+        assert!(!is_logged(Feature::AppStore));
     }
 
     #[test]

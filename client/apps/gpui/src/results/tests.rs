@@ -8439,6 +8439,43 @@ fn reveal_cell_only_affects_that_cell(cx: &mut gpui::TestAppContext) {
     });
 }
 
+/// An export says where its rows came from, and how many there were.
+#[gpui::test]
+fn an_export_names_its_connections(cx: &mut gpui::TestAppContext) {
+    ensure_components_initialized(cx);
+    let (view, cx) = cx.add_window_view(|_window, cx| ResultsView::new(cx));
+    let profile = |name: &str, database: &str| {
+        let secret = sqlly_core::SecretRef {
+            provider: sqlly_core::SecretProvider::InMemory,
+            key: "k".into(),
+        };
+        let mut profile = sqlly_core::ConnectionProfile::sql_login(name, "localhost", "u", secret);
+        profile.database = Some(database.into());
+        profile
+    };
+    let (shop, books) = (profile("shop", "orders"), profile("books", "ledger"));
+    let path = std::path::Path::new("out.csv");
+    let saved =
+        |view: &ResultsView| crate::app::production_rules::saved_entry(view.export_entry(20), path);
+    view.update(cx, |view, _| {
+        view.fk_label_profile = Some(shop.clone());
+        view.set_masking_sources([&shop]);
+        let entry = saved(view);
+        assert_eq!(entry.connection_id, Some(shop.id.0));
+        assert_eq!(entry.connection_name.as_deref(), Some("shop"));
+        assert_eq!(entry.database.as_deref(), Some("orders"));
+        assert_eq!(entry.rows, Some(20));
+        assert_eq!(entry.subject.as_deref(), Some("result to out.csv"));
+
+        view.set_masking_sources([&shop, &books]);
+        let entry = saved(view);
+        assert_eq!(entry.connection_id, None);
+        let subject = entry.subject.unwrap();
+        assert!(subject.contains(&books.id.0.to_string()), "{subject}");
+        assert!(subject.contains(&shop.id.0.to_string()), "{subject}");
+    });
+}
+
 #[gpui::test]
 fn unmasking_waits_for_a_reason_and_ends_again(cx: &mut gpui::TestAppContext) {
     if !sqlly_services::audit_trail::is_on() {
@@ -8463,6 +8500,35 @@ fn unmasking_waits_for_a_reason_and_ends_again(cx: &mut gpui::TestAppContext) {
         assert_ne!(grid_cell_text(view, cx, 1, 1), "••••efgh");
         view.end_unmask(2, cx);
         assert_eq!(grid_cell_text(view, cx, 1, 1), "••••efgh");
+    });
+}
+
+#[gpui::test]
+fn what_was_masked_again_stays_masked_when_a_reveal_ends(cx: &mut gpui::TestAppContext) {
+    if !sqlly_services::audit_trail::is_on() {
+        return;
+    }
+    ensure_components_initialized(cx);
+    let (view, cx) = cx.add_window_view(|_window, cx| ResultsView::new(cx));
+    view.update(cx, |view, cx| {
+        pin_default_masking(view);
+        view.handle_event(password_result_set(), cx);
+        view.handle_event(password_rows(), cx);
+        view.handle_event(QueryEvent::Completed { elapsed_ms: 1 }, cx);
+        for row in 0..2 {
+            view.request_unmask(0, Unmask::Cell { row, col: 1 }, cx);
+            view.unmask_recorded(cx);
+        }
+        view.remask_all(0, cx);
+        // A reveal from after that, which ends.
+        view.request_unmask(0, Unmask::Cell { row: 0, col: 1 }, cx);
+        view.unmask_recorded(cx);
+        assert_eq!(grid_cell_text(view, cx, 0, 1), "xxxxabcd");
+        for id in 1..=3 {
+            view.end_unmask(id, cx);
+            assert_eq!(grid_cell_text(view, cx, 1, 1), "••••efgh");
+        }
+        assert_eq!(grid_cell_text(view, cx, 0, 1), "••••abcd");
     });
 }
 

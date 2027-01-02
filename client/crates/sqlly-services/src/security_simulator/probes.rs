@@ -723,7 +723,8 @@ async fn run_probe_statements(
             } else {
                 (
                     Outcome::Allowed,
-                    DataOutcome::FilteredRows,
+                    // One row came back. Nobody asked how many did not.
+                    DataOutcome::Unknown,
                     sim_text!(
                         "services.security_simulator.probes.result.bounded_read_succeeded_observed_row_s",
                         "Bounded read succeeded and observed {observed_rows} row(s) (row values omitted from logs).",

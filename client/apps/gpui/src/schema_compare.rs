@@ -766,8 +766,35 @@ impl SchemaComparePane {
         match source {
             CompareSource::Live { profile, database } => {
                 let profile = *profile;
-                if !self.profiles.iter().any(|known| known.id == profile.id) {
-                    self.profiles.push(profile.clone());
+                // The lists name the address it connects to, and the other side
+                // uses it too when it shows the same connection.
+                match self.profiles.iter_mut().find(|p| p.id == profile.id) {
+                    Some(listed) => *listed = profile.clone(),
+                    None => self.profiles.push(profile.clone()),
+                }
+                let (other, shown, chosen) = match side {
+                    CompareSide::Source => (
+                        CompareSide::Target,
+                        &mut self.target_profile,
+                        &self.target_db,
+                    ),
+                    CompareSide::Target => (
+                        CompareSide::Source,
+                        &mut self.source_profile,
+                        &self.source_db,
+                    ),
+                };
+                if let Some(shown) = shown
+                    && shown.id == profile.id
+                {
+                    // Its database stays chosen, if the server still has it.
+                    let mut now = profile.clone();
+                    now.database = shown.database.clone();
+                    if *shown != now {
+                        now.database = chosen.clone().or(now.database);
+                        *shown = now;
+                        self.load_databases(other, cx);
+                    }
                 }
                 match side {
                     CompareSide::Source => {
@@ -819,7 +846,8 @@ impl SchemaComparePane {
             return;
         };
         if let PickerEntry::Profile(index) = entry {
-            let profile = self.profiles[index].clone();
+            // As it is saved now, not as when the pane opened.
+            let profile = ConnectionStore::global().picked(&self.profiles[index]);
             let database = profile.database.clone().unwrap_or_default();
             self.set_side(
                 side,
@@ -2543,5 +2571,60 @@ mod tests {
             rows.iter()
                 .any(|(_, target, change)| change == "-" && target == "old line")
         );
+    }
+
+    /// What the list says is what both sides use.
+    #[gpui::test]
+    fn a_picked_connection_is_listed_with_the_address_it_uses(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            if cx.try_global::<gpui_component::Theme>().is_none() {
+                gpui_component::init(cx);
+            }
+        });
+        let store = ConnectionStore::global();
+        let mut context = crate::tool_dialog::unreachable_tool_context(DatabaseType::SqlServer);
+        context.profile.id = sqlly_core::ConnectionId::new();
+        let mut saved = context.profile.clone();
+        store.add(saved.clone());
+        let router = ServiceRouter::new(context.services.clone());
+        let (view, cx) =
+            cx.add_window_view(|window, cx| SchemaComparePane::new(context, router, window, cx));
+        view.update(cx, |pane, _| {
+            pane.source_profile = Some(saved.clone());
+            pane.target_profile = Some(saved.clone());
+        });
+        let before = profile_label(&saved);
+        saved.server = "localhost".into();
+        store.update(saved.id.0, saved.clone());
+
+        view.update(cx, |pane, cx| {
+            let row = pane.profiles.iter().position(|p| p.id == saved.id);
+            pane.choose_side(CompareSide::Target, row, cx);
+        });
+        cx.run_until_parked();
+        view.read_with(cx, |pane, _| {
+            let label = profile_label(&saved);
+            assert!(pane.profiles.iter().any(|p| profile_label(p) == label));
+            assert!(pane.profiles.iter().all(|p| profile_label(p) != before));
+            for side in [&pane.source_profile, &pane.target_profile] {
+                assert_eq!(side.as_ref().map(profile_label), Some(label.clone()));
+            }
+        });
+        // A change the list does not show reaches both sides as well, and the
+        // side nobody touched keeps its database.
+        saved.timeout_seconds += 1;
+        store.update(saved.id.0, saved.clone());
+        view.update(cx, |pane, cx| {
+            pane.source_db = Some("archive".into());
+            let row = pane.profiles.iter().position(|p| p.id == saved.id);
+            pane.choose_side(CompareSide::Target, row, cx);
+            let source = pane.source_profile.as_ref().expect("still chosen");
+            assert_eq!(source.timeout_seconds, saved.timeout_seconds);
+            let generation = pane.source_database_generation;
+            let databases = vec!["app".into(), "archive".into()];
+            pane.apply_databases(CompareSide::Source, generation, databases, None, cx);
+            assert_eq!(pane.source_db.as_deref(), Some("archive"));
+        });
+        store.remove(saved.id.0);
     }
 }

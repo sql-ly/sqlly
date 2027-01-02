@@ -103,6 +103,15 @@ async fn run_job(job: RunJob) -> ChangeResult<RunDone> {
         None => job.request,
     };
     let crew = Crew::load(&job.store)?;
+    // The service has a connection of its own.
+    let (sql, what) = match &request.body.change {
+        Change::Statement { sql } => (Some(sql.as_str()), "change request"),
+        Change::Restore { .. } => (None, "rows of a change request put back"),
+    };
+    let what = format!("{what} {}", request.body.id);
+    crate::app::production_rules::admit_change(&job.profile, sql, &what)
+        .await
+        .map_err(ChangeError)?;
     let report = service::run(
         &job.profile,
         &request,
@@ -118,7 +127,14 @@ async fn run_job(job: RunJob) -> ChangeResult<RunDone> {
             cancel: job.cancel,
         },
     )
-    .await?;
+    .await;
+    use crate::app::production_rules::{change_failed, change_unseen};
+    match report.as_ref().map(|report| &report.outcome) {
+        Ok(RunOutcome::Committed) => {}
+        Ok(RunOutcome::Unknown) => change_unseen(&job.profile, sql, &what).await,
+        Ok(RunOutcome::RolledBack(_)) | Err(_) => change_failed(&job.profile, sql, &what).await,
+    }
+    let report = report?;
     let mut receipt_error = None;
     if let Some(receipt) = report.receipt.clone() {
         request.receipts.push(receipt);

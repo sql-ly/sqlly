@@ -3,7 +3,9 @@
 //! table is. Structure and statistics only, never a value from a row.
 //!
 //! A fact that could not be read is said to be unknown, so a model does not
-//! take a missing index list for "no indexes".
+//! take a missing index list for "no indexes". A table that the lists in
+//! Settings > AI > MCP keep from the model is named as the question names it,
+//! and nothing about it is read.
 
 use std::sync::Arc;
 
@@ -13,6 +15,8 @@ use sqlly_lang::sqlparse::{UseKind, parse};
 use tokio_util::sync::CancellationToken;
 
 use crate::alter::snapshot::TableSnapshot;
+use crate::mcp::table_access::TableAccess;
+use crate::metadata::profile_with_db;
 use crate::tool_read::{ReadError, ToolTable, read_table};
 use crate::{QueryExecutor, load_table_snapshot};
 
@@ -28,14 +32,18 @@ struct Statistics {
     changed_since: Option<i64>,
 }
 
-/// The facts for the tables `sql` reads, or `None` when it names none.
+/// The facts for the tables `sql` reads in `database`, or `None` when it names
+/// none. `lists` say which tables a model may know about.
 pub async fn catalog_facts(
     executor: Arc<dyn QueryExecutor>,
+    lists: &TableAccess,
     profile: &ConnectionProfile,
     database: &str,
     sql: &str,
     cancel: &CancellationToken,
 ) -> Option<String> {
+    // Everything below reads the same database, whatever the connection opens.
+    let profile = &profile_with_db(profile, database);
     let dialect = profile.database_type.family();
     let tables = tables_in(sql, dialect);
     if tables.is_empty() {
@@ -57,20 +65,40 @@ pub async fn catalog_facts(
             out.push_str("  In another database, so not read.\n");
             continue;
         }
-        let schema = table
-            .schema
-            .as_deref()
-            .or_else(|| default_schema(profile.database_type, database));
-        if schema.is_none() {
-            out.push_str("  Not read: the query does not say which schema it is in.\n");
+        if !may_describe(lists, profile, table.schema.as_deref(), &name).await {
+            out.push_str(KEPT_BACK);
             continue;
         }
+        let schema = match &table.schema {
+            Some(schema) => schema.clone(),
+            None => {
+                let Some(schema) = schema_of(&executor, profile, database, &name, cancel).await
+                else {
+                    out.push_str("  Not read: the query does not say which schema it is in.\n");
+                    continue;
+                };
+                if !may_describe(lists, profile, Some(&schema), &name).await {
+                    out.push_str(KEPT_BACK);
+                    continue;
+                }
+                out.push_str(&format!("  Read as {schema}.{name}\n"));
+                schema
+            }
+        };
+        let schema = Some(schema.as_str());
         match load_table_snapshot(&*executor, profile, database, schema, &name).await {
             Ok(snapshot) if snapshot.columns.is_empty() => {
                 out.push_str("  Not found, or not visible to this login.\n");
                 continue;
             }
-            Ok(snapshot) => out.push_str(&structure(&snapshot)),
+            Ok(snapshot) => {
+                let mut kept_back = Vec::new();
+                for key in &snapshot.foreign_keys {
+                    let other = key.ref_schema.as_deref().or(schema);
+                    kept_back.push(!may_describe(lists, profile, other, &key.ref_table).await);
+                }
+                out.push_str(&structure(&snapshot, &kept_back));
+            }
             Err(_) => out.push_str("  Columns and indexes: could not be read.\n"),
         }
         let statistics = match statistics_sql(profile.database_type, schema, &name) {
@@ -141,19 +169,83 @@ fn tables_in(sql: &str, dialect: Dialect) -> Vec<TableName> {
     tables
 }
 
-/// Where an unqualified name is looked up, or `None` when that depends on the
-/// login and is not known here.
-fn default_schema(engine: DatabaseType, database: &str) -> Option<&str> {
+const KEPT_BACK: &str =
+    "  Not described: the settings of SQLly do not let an AI feature read this table.\n";
+
+/// Whether a model may know more than the name of a table: what agent mode is
+/// asked for the same table. No, when the lists cannot be read.
+async fn may_describe(
+    lists: &TableAccess,
+    profile: &ConnectionProfile,
+    schema: Option<&str>,
+    name: &str,
+) -> bool {
+    let engine = profile.database_type;
+    let quoted: Vec<String> = [schema, Some(name)]
+        .into_iter()
+        .flatten()
+        .map(|part| engine.quote_identifier(part))
+        .collect();
+    let sql = format!("SELECT * FROM {}", quoted.join("."));
+    lists.check_sql(profile, &sql).await.is_ok()
+}
+
+/// The schema this login finds an unqualified name in, or `None` when that is
+/// not known.
+async fn schema_of(
+    executor: &Arc<dyn QueryExecutor>,
+    profile: &ConnectionProfile,
+    database: &str,
+    name: &str,
+    cancel: &CancellationToken,
+) -> Option<String> {
+    let engine = profile.database_type;
     match (engine, engine.family()) {
-        (DatabaseType::DuckDb, _) | (_, Dialect::Sqlite) => Some("main"),
-        (_, Dialect::Postgres) => Some("public"),
-        (_, Dialect::SqlServer) => Some("dbo"),
-        (_, Dialect::MySql) => Some(database),
-        (_, Dialect::Oracle) => None,
+        (DatabaseType::DuckDb, _) | (_, Dialect::Sqlite) => return Some("main".to_string()),
+        (_, Dialect::MySql) => return Some(database.to_string()),
+        _ => {}
+    }
+    let sql = schema_sql(engine, name)?;
+    let found = read_table(executor.clone(), profile, &sql, 1, cancel).await;
+    found.ok()?.text(0, &["table_schema"])
+}
+
+/// Asks the server where it finds `table`: that depends on the login's default
+/// schema, or on its `search_path`.
+fn schema_sql(engine: DatabaseType, table: &str) -> Option<String> {
+    match engine {
+        DatabaseType::Postgres
+        | DatabaseType::CockroachDb
+        | DatabaseType::YugabyteDb
+        | DatabaseType::AmazonAuroraPostgres
+        | DatabaseType::AmazonRdsPostgres
+        | DatabaseType::AzurePostgresFlexible
+        | DatabaseType::CloudSqlPostgres
+        | DatabaseType::Neon
+        | DatabaseType::Supabase
+        | DatabaseType::WarehousePg => {
+            let name = format!("\"{}\"", table.replace('"', "\"\""));
+            Some(format!(
+                "SELECT n.nspname AS table_schema FROM pg_catalog.pg_class c \
+                 JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+                 WHERE c.oid = to_regclass('{}')",
+                name.replace('\'', "''")
+            ))
+        }
+        DatabaseType::SqlServer | DatabaseType::AzureSqlDatabase => {
+            let name = format!("[{}]", table.replace(']', "]]"));
+            Some(format!(
+                "SELECT OBJECT_SCHEMA_NAME(OBJECT_ID(N'{}')) AS table_schema",
+                name.replace('\'', "''")
+            ))
+        }
+        _ => None,
     }
 }
 
-fn structure(table: &TableSnapshot) -> String {
+/// `kept_back` tells for each foreign key whether the other table must not be
+/// described.
+fn structure(table: &TableSnapshot, kept_back: &[bool]) -> String {
     let mut out = String::from("  Columns: ");
     let columns: Vec<String> = table
         .columns
@@ -203,7 +295,14 @@ fn structure(table: &TableSnapshot) -> String {
             table.opaque_index_ddl.len()
         ));
     }
-    for key in &table.foreign_keys {
+    for (row, key) in table.foreign_keys.iter().enumerate() {
+        if kept_back.get(row).copied().unwrap_or(true) {
+            out.push_str(&format!(
+                "  Foreign key ({}) to a table that is not described\n",
+                key.columns.join(", ")
+            ));
+            continue;
+        }
         let schema = key.ref_schema.as_deref().map(|s| format!("{s}."));
         out.push_str(&format!(
             "  Foreign key ({}) to {}{}({})\n",
@@ -289,8 +388,150 @@ fn statistics_text(read: Result<Option<ToolTable>, ReadError>) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Mutex;
+
+    use async_trait::async_trait;
+    use sqlly_core::{CellValue, ResultColumn, StudioResult};
+
     use super::*;
-    use sqlly_core::{CellValue, ResultColumn};
+    use crate::alter::snapshot::ForeignKeyDef;
+    use crate::mcp::host::PolicySource;
+    use crate::mcp::policy::McpPolicy;
+    use crate::mcp::table_policy::TablePolicy;
+    use crate::metadata::DefaultMetadataService;
+    use crate::query::QueryHandle;
+    use crate::tool_read::test_support::postgres;
+    use crate::{QueryEvent, Services};
+
+    /// Knows that `orders` is in the schema `app`, and fails everything else.
+    /// Keeps the database and the text of each statement.
+    #[derive(Default)]
+    struct Server(Mutex<Vec<(Option<String>, String)>>);
+
+    #[async_trait]
+    impl QueryExecutor for Server {
+        async fn execute(
+            &self,
+            profile: &ConnectionProfile,
+            sql: &str,
+            _: usize,
+        ) -> StudioResult<QueryHandle> {
+            let asked = (profile.database.clone(), sql.to_string());
+            self.0.lock().unwrap().push(asked);
+            let (tx, events) = tokio::sync::mpsc::channel(4);
+            let answer = if sql.contains("AS table_schema") && sql.contains("\"orders\"") {
+                let table = row(vec![("table_schema", CellValue::String("app".into()))]);
+                let (columns, rows) = (table.columns, table.rows);
+                vec![
+                    QueryEvent::ResultSet { index: 0, columns },
+                    QueryEvent::Rows { index: 0, rows },
+                    QueryEvent::Completed { elapsed_ms: 1 },
+                ]
+            } else {
+                let message = "no answer".to_string();
+                vec![QueryEvent::Error { message }]
+            };
+            for event in answer {
+                tx.send(event).await.unwrap();
+            }
+            Ok(QueryHandle {
+                task_id: "facts".into(),
+                events,
+            })
+        }
+
+        async fn cancel(&self, _: &str) -> StudioResult<()> {
+            Ok(())
+        }
+    }
+
+    struct Fixed(McpPolicy);
+
+    impl PolicySource for Fixed {
+        fn load(&self) -> McpPolicy {
+            self.0.clone()
+        }
+    }
+
+    /// The facts for `sql` in the database `shop_prod`, on a connection that
+    /// opens `shop_dev`, and what the server was asked.
+    async fn facts(sql: &str, tables: TablePolicy) -> (String, Vec<(Option<String>, String)>) {
+        let server = Arc::new(Server::default());
+        let mut services = Services::new();
+        services.queries = server.clone();
+        services.metadata = Arc::new(DefaultMetadataService::new(server.clone()));
+        let policy = McpPolicy {
+            global_table_policy: tables,
+            ..McpPolicy::default()
+        };
+        let lists = TableAccess::alone(&services, Arc::new(Fixed(policy)));
+        let mut profile = postgres();
+        profile.database = Some("shop_dev".into());
+        let cancel = CancellationToken::new();
+        let facts = catalog_facts(server.clone(), &lists, &profile, "shop_prod", sql, &cancel);
+        let facts = facts.await.expect("the statement names a table");
+        let asked = server.0.lock().unwrap().clone();
+        (facts, asked)
+    }
+
+    #[tokio::test]
+    async fn structure_and_statistics_come_from_the_same_database() {
+        let (_, asked) = facts("SELECT * FROM sales.items", TablePolicy::default()).await;
+        assert!(asked.iter().any(|(_, sql)| sql.contains("reltuples")));
+        for (database, sql) in asked {
+            assert_eq!(database.as_deref(), Some("shop_prod"), "{sql}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_table_kept_from_the_model_is_not_described() {
+        let denied = TablePolicy {
+            deny: vec!["hr".into()],
+            ..TablePolicy::default()
+        };
+        let unreadable = TablePolicy::of_unreadable(std::path::Path::new("mcp-policy.json"));
+        for policy in [denied, unreadable] {
+            let (facts, asked) = facts("SELECT * FROM hr.salaries", policy).await;
+            assert!(facts.contains("Not described"), "{facts}");
+            assert!(!facts.contains("Columns") && !facts.contains("Rows:"));
+            assert!(asked.is_empty(), "{asked:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn an_unqualified_name_is_read_where_the_login_finds_it() {
+        let (found, asked) = facts("SELECT * FROM orders", TablePolicy::default()).await;
+        assert!(found.contains("Read as app.orders"), "{found}");
+        assert!(!found.contains("Not found") && !found.contains("public"));
+        let statistics = asked.iter().find(|(_, sql)| sql.contains("reltuples"));
+        let (_, sql) = statistics.expect("the statistics are read");
+        assert!(sql.contains("\"app\".\"orders\""), "{sql}");
+
+        let (unknown, asked) = facts("SELECT * FROM parts", TablePolicy::default()).await;
+        assert!(unknown.contains("does not say which schema"), "{unknown}");
+        assert_eq!(asked.len(), 1, "{asked:?}");
+    }
+
+    #[test]
+    fn a_foreign_key_says_nothing_about_a_table_that_is_kept_back() {
+        let key = |table: &str| ForeignKeyDef {
+            name: format!("fk_{table}"),
+            columns: vec![format!("{table}_id")],
+            ref_schema: Some("hr".into()),
+            ref_table: table.into(),
+            ref_columns: vec!["badge_no".into()],
+            on_delete: None,
+            on_update: None,
+        };
+        let table = TableSnapshot {
+            foreign_keys: vec![key("staff"), key("teams")],
+            ..TableSnapshot::default()
+        };
+        let text = structure(&table, &[true, false]);
+        assert!(text.contains("(staff_id) to a table that is not described"));
+        assert!(!text.contains("hr.staff"), "{text}");
+        assert!(text.contains("(teams_id) to hr.teams(badge_no)"), "{text}");
+    }
 
     fn labels(sql: &str, dialect: Dialect) -> Vec<String> {
         let tables = tables_in(sql, dialect);
@@ -322,6 +563,12 @@ mod tests {
             assert!(verdict.select_only, "{engine:?}: {:?}", verdict.reason);
         }
         assert_eq!(statistics_sql(DatabaseType::Sqlite, None, "t"), None);
+        for engine in [DatabaseType::Postgres, DatabaseType::SqlServer] {
+            let sql = schema_sql(engine, "o'; DROP TABLE x --").unwrap();
+            assert!(sql.contains("o''; DROP"), "{sql}");
+            let verdict = sqlly_intel::query::safety::classify_select_only_for(engine, &sql);
+            assert!(verdict.select_only, "{engine:?}: {:?}", verdict.reason);
+        }
     }
 
     fn row(cells: Vec<(&str, CellValue)>) -> ToolTable {

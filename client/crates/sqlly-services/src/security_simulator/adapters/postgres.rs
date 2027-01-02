@@ -537,11 +537,7 @@ impl SecurityAdapter for PostgresSecurityAdapter {
                         _ => ResourceKind::Table,
                     };
                     let sec_mode = if kind == ResourceKind::View {
-                        if relopts
-                            .to_ascii_lowercase()
-                            .contains("security_invoker=true")
-                            || relopts.to_ascii_lowercase().contains("security_invoker=on")
-                        {
+                        if is_security_invoker(&relopts) {
                             Some(ExecutionSecurityMode::Invoker)
                         } else {
                             owner.as_ref().map(|own| ExecutionSecurityMode::Definer {
@@ -828,7 +824,7 @@ impl SecurityAdapter for PostgresSecurityAdapter {
     }
 
     fn evaluate(&self, snapshot: &SecuritySnapshot, request: &AccessRequest) -> Decision {
-        evaluate_with_view_bases(snapshot, request, 0)
+        evaluate_with_view_bases(snapshot, request, request, 0, true)
     }
 
     fn plan_probe(
@@ -1206,7 +1202,15 @@ fn walk_memberships(
     (seen, paths)
 }
 
-fn evaluate_direct(snapshot: &SecuritySnapshot, request: &AccessRequest) -> Decision {
+/// `may_set_role` is false where no session of that role exists, as when a view
+/// checks its owner: what SET ROLE would add does not count there. A view keeps
+/// its relations by OID, so `through_view` needs no USAGE on their schema.
+fn evaluate_direct(
+    snapshot: &SecuritySnapshot,
+    request: &AccessRequest,
+    may_set_role: bool,
+    through_view: bool,
+) -> Decision {
     let mut evidence = Vec::new();
     let mut limitations: Vec<SimText> = Vec::new();
     let mut winning_paths = Vec::new();
@@ -1243,7 +1247,11 @@ fn evaluate_direct(snapshot: &SecuritySnapshot, request: &AccessRequest) -> Deci
 
     // The role whose privileges and attributes apply: the session user, or the
     // SET ROLE target. Attributes (SUPERUSER, BYPASSRLS) are never inherited.
-    let settable = settable_roles(snapshot, &principal.id);
+    let settable = if may_set_role {
+        settable_roles(snapshot, &principal.id)
+    } else {
+        BTreeMap::new()
+    };
     let set_role_target = request
         .session
         .activated_roles
@@ -1420,7 +1428,8 @@ fn evaluate_direct(snapshot: &SecuritySnapshot, request: &AccessRequest) -> Deci
     let writes_all = holds("pg_write_all_data");
 
     // Check schema USAGE prerequisite for schema-contained objects (AC13).
-    if let Some(parent_id) = &resource.parent
+    if !through_view
+        && let Some(parent_id) = &resource.parent
         && let Some(parent_res) = snapshot.resource(parent_id)
         && parent_res.kind == ResourceKind::Schema
     {
@@ -1585,6 +1594,9 @@ fn evaluate_direct(snapshot: &SecuritySnapshot, request: &AccessRequest) -> Deci
         });
     }
 
+    // Grants on some columns only, for a request that names none.
+    let mut column_only: Vec<GrantPath> = Vec::new();
+    let mut granted_columns: BTreeSet<&str> = BTreeSet::new();
     for g in &snapshot.grants {
         // Default ACL (`pg_default_acl`) applies only to future objects, never existing ones (AC19).
         if g.is_default_acl || g.is_future_grant {
@@ -1606,13 +1618,11 @@ fn evaluate_direct(snapshot: &SecuritySnapshot, request: &AccessRequest) -> Deci
         if granted_up != action_up && granted_up != "ALL" && granted_up != "ALL PRIVILEGES" {
             continue;
         }
-        if !g.columns.is_empty() {
-            let Some(req_col) = &request.column else {
-                continue;
-            };
-            if !g.columns.iter().any(|c| c == req_col) {
-                continue;
-            }
+        if !g.columns.is_empty()
+            && let Some(req_col) = &request.column
+            && !g.columns.iter().any(|c| c == req_col)
+        {
+            continue;
         }
         if !active_subjects
             .iter()
@@ -1620,7 +1630,7 @@ fn evaluate_direct(snapshot: &SecuritySnapshot, request: &AccessRequest) -> Deci
         {
             continue;
         }
-        matching_grants.push(GrantPath {
+        let path = GrantPath {
             chain: chain_for(&g.subject),
             grant_resource: g.resource.clone(),
             grant_action: g.action.clone(),
@@ -1642,11 +1652,27 @@ fn evaluate_direct(snapshot: &SecuritySnapshot, request: &AccessRequest) -> Deci
                     resource = g.resource
                 )
             },
-        });
+        };
+        if g.columns.is_empty() || request.column.is_some() {
+            matching_grants.push(path);
+        } else {
+            granted_columns.extend(g.columns.iter().map(String::as_str));
+            column_only.push(path);
+        }
     }
 
     let mut authorization = if !matching_grants.is_empty() {
         Outcome::Allowed
+    } else if !column_only.is_empty() {
+        let list = granted_columns.into_iter().collect::<Vec<_>>().join(", ");
+        limitations.push(sim_text!(
+                "services.security_simulator.mysql.limitation.granted_columns_statements_touching_other_columns",
+                "{action_up} is granted only on columns ({list}); statements touching other columns (or SELECT *) are refused.",
+                action_up = action_up,
+                list = list
+            ));
+        alternate_paths.append(&mut column_only);
+        Outcome::Conditional
     } else if !snapshot.category_complete(EvidenceCategory::ObjectPermissions) {
         limitations.push(sim_text!(
             "services.security_simulator.postgres.limitation.relation_acl_catalog_incomplete_reporting_unknown",
@@ -1671,7 +1697,8 @@ fn evaluate_direct(snapshot: &SecuritySnapshot, request: &AccessRequest) -> Deci
 
     // Row-level security evaluation (AC15, AC16, AC17, AC18; TRUNCATE excluded per §7.2).
     let mut applied_policies = Vec::new();
-    let (row_access, write_check_access) = if authorization != Outcome::Allowed {
+    let granted = matches!(authorization, Outcome::Allowed | Outcome::Conditional);
+    let (row_access, write_check_access) = if !granted {
         (DataOutcome::NoRows, DataOutcome::NoRows)
     } else if action_up == "TRUNCATE" || !resource.attributes.rls_enabled {
         (DataOutcome::FullRows, DataOutcome::FullRows)
@@ -1736,21 +1763,33 @@ fn evaluate_direct(snapshot: &SecuritySnapshot, request: &AccessRequest) -> Deci
                 p.using_predicate.is_some()
                     && (p.modality == PolicyModality::Permissive || action_up == "INSERT")
             });
-            let has_check = matching_pols
-                .iter()
-                .any(|p| p.check_predicate.is_some() || p.using_predicate.is_some());
+            // Without a condition a permissive policy lets nothing be written.
+            let has_check = matching_pols.iter().any(|p| {
+                p.modality == PolicyModality::Permissive
+                    && (p.check_predicate.is_some() || p.using_predicate.is_some())
+            });
+            let all_read = nothing_filters(&matching_pols, |p| p.using_predicate.as_deref());
+            let all_written = nothing_filters(&matching_pols, |p| {
+                p.check_predicate
+                    .as_deref()
+                    .or(p.using_predicate.as_deref())
+            });
             (
-                if has_using {
+                if all_read {
+                    DataOutcome::FullRows
+                } else if has_using {
                     DataOutcome::FilteredRows
                 } else if action_up == "INSERT" {
                     DataOutcome::FullRows
                 } else {
                     DataOutcome::NoRows
                 },
-                if has_check && matches!(action_up.as_str(), "INSERT" | "UPDATE") {
+                if all_written || !matches!(action_up.as_str(), "INSERT" | "UPDATE") {
+                    DataOutcome::FullRows
+                } else if has_check {
                     DataOutcome::FilteredRows
                 } else {
-                    DataOutcome::FullRows
+                    DataOutcome::NoRows
                 },
             )
         };
@@ -1768,10 +1807,10 @@ fn evaluate_direct(snapshot: &SecuritySnapshot, request: &AccessRequest) -> Deci
         outcome
     };
 
-    let column_access = if authorization == Outcome::Allowed {
-        DataOutcome::FullRows
-    } else {
-        DataOutcome::NotApplicable
+    let column_access = match authorization {
+        Outcome::Allowed => DataOutcome::FullRows,
+        Outcome::Conditional => DataOutcome::Unknown,
+        _ => DataOutcome::NotApplicable,
     };
 
     if authorization != Outcome::Allowed && settable_superuser.is_some() {
@@ -1808,25 +1847,43 @@ fn evaluate_direct(snapshot: &SecuritySnapshot, request: &AccessRequest) -> Deci
     }
 }
 
+/// Whether a view's options turn `security_invoker` on. They hold the value as
+/// it was written, and PostgreSQL takes every spelling of a boolean.
+fn is_security_invoker(reloptions: &str) -> bool {
+    reloptions
+        .split(|c: char| matches!(c, ',' | '{' | '}' | '"') || c.is_whitespace())
+        .filter_map(|option| option.split_once('='))
+        .any(|(name, value)| {
+            let value = value.to_ascii_lowercase();
+            name.eq_ignore_ascii_case("security_invoker")
+                && (matches!(value.as_str(), "1" | "on")
+                    || !value.is_empty()
+                        && ["true", "yes"].iter().any(|word| word.starts_with(&value)))
+        })
+}
+
 /// Views nested deeper than this are not followed; the decision notes the gap.
 const MAX_VIEW_DEPTH: usize = 16;
 
 /// [`evaluate_direct`] plus the base relations of a plain view. PostgreSQL checks a view's base
 /// relations against the view owner (or, for `security_invoker` views on PG 15+, against the
-/// caller), and row-level security on those relations applies to that same role.
+/// caller), and row-level security on those relations applies to that same role. The caller is
+/// the one who runs the query, also for an invoker view inside a view that checks its owner.
 fn evaluate_with_view_bases(
     snapshot: &SecuritySnapshot,
     request: &AccessRequest,
+    caller: &AccessRequest,
     depth: usize,
+    may_set_role: bool,
 ) -> Decision {
-    let mut d = evaluate_direct(snapshot, request);
+    let mut d = evaluate_direct(snapshot, request, may_set_role, depth > 0);
     let Some(view) = snapshot.resource(&request.resource) else {
         return d;
     };
     let action_up = request.action.as_str().trim().to_ascii_uppercase();
     if view.kind != ResourceKind::View
         || view.attributes.dependencies.is_empty()
-        || d.authorization != Outcome::Allowed
+        || !matches!(d.authorization, Outcome::Allowed | Outcome::Conditional)
         || !matches!(
             action_up.as_str(),
             "SELECT" | "INSERT" | "UPDATE" | "DELETE"
@@ -1846,7 +1903,7 @@ fn evaluate_with_view_bases(
     }
     let (checker, session, owner_rights) = match &view.attributes.security_mode {
         Some(ExecutionSecurityMode::Invoker) => {
-            (request.principal.clone(), request.session.clone(), false)
+            (caller.principal.clone(), caller.session.clone(), false)
         }
         Some(ExecutionSecurityMode::Definer { run_as, .. }) => {
             (run_as.clone(), SessionContext::default(), true)
@@ -1893,12 +1950,21 @@ fn evaluate_with_view_bases(
             column: None,
             session: session.clone(),
         };
-        let base = evaluate_with_view_bases(snapshot, &base_request, depth + 1);
+        let base =
+            evaluate_with_view_bases(snapshot, &base_request, caller, depth + 1, !owner_rights);
         match base.authorization {
-            Outcome::Allowed => {
+            Outcome::Allowed | Outcome::Conditional => {
                 d.row_access = narrower_rows(d.row_access, base.row_access);
                 d.write_check_access = narrower_rows(d.write_check_access, base.write_check_access);
                 d.applied_policies.extend(base.applied_policies);
+                if base.authorization == Outcome::Conditional {
+                    d.limitations.extend(base.limitations);
+                    d.prerequisites.extend(base.prerequisites);
+                    d.column_access = DataOutcome::Unknown;
+                    if d.authorization == Outcome::Allowed {
+                        d.authorization = Outcome::Conditional;
+                    }
+                }
             }
             Outcome::Denied => {
                 d.authorization = Outcome::Denied;
@@ -1935,6 +2001,26 @@ fn evaluate_with_view_bases(
         }
     }
     d
+}
+
+/// Whether the policies let every row through: one permissive condition that is
+/// `true` is enough, and a restrictive one must not take rows away.
+fn nothing_filters<'a>(
+    policies: &[&'a PolicyRule],
+    condition: impl Fn(&'a PolicyRule) -> Option<&'a str>,
+) -> bool {
+    let holds = |policy: &&'a PolicyRule| {
+        condition(policy).is_some_and(|text| {
+            text.trim_matches(|c: char| c.is_whitespace() || matches!(c, '(' | ')'))
+                .eq_ignore_ascii_case("true")
+        })
+    };
+    let permissive = |policy: &&&'a PolicyRule| policy.modality == PolicyModality::Permissive;
+    policies.iter().filter(permissive).any(holds)
+        && policies
+            .iter()
+            .filter(|policy| !permissive(policy))
+            .all(|policy| condition(policy).is_none() || holds(policy))
 }
 
 /// The more restrictive of two row outcomes (no rows < filtered < full).
@@ -2269,6 +2355,10 @@ mod tests {
         assert_eq!(denied.authorization, Outcome::Denied);
         assert!(denied.rejected_paths.iter().any(|p| p.chain.len() == 3));
         assert_eq!(r(&snap, "app.v_inv").authorization, Outcome::Denied);
+        // Nobody runs SET ROLE for the owner of a view.
+        let mut switchable = snap.clone();
+        member(&mut switchable, "vowner", "postgres", false, true);
+        assert_eq!(r(&switchable, "app.v_owner").authorization, Outcome::Denied);
 
         grant(&mut snap, "vowner", "schema:app", "USAGE", &[]);
         grant(&mut snap, "vowner", "app.t", "SELECT", &[]);
@@ -2281,6 +2371,93 @@ mod tests {
         );
         // security_invoker: the caller still lacks SELECT on app.t.
         assert_eq!(r(&snap, "app.v_inv").authorization, Outcome::Denied);
+
+        // With some columns of app.t it depends on what the view reads.
+        grant(&mut snap, "viewer", "app.t", "SELECT", &["id"]);
+        let some = r(&snap, "app.v_inv");
+        assert_eq!(some.authorization, Outcome::Conditional);
+        assert_eq!(some.column_access, DataOutcome::Unknown);
+        assert!(!some.limitations.is_empty());
+    }
+
+    #[test]
+    fn security_invoker_is_read_in_every_spelling() {
+        for on in ["true", "TRUE", "t", "on", "1", "yes", "y"] {
+            assert!(is_security_invoker(&format!("security_invoker={on}")));
+            assert!(is_security_invoker(&format!(
+                "{{security_barrier=false,security_invoker={on}}}"
+            )));
+        }
+        for off in [
+            "",
+            "security_invoker=false",
+            "security_invoker=0",
+            "security_invoker=off",
+        ] {
+            assert!(!is_security_invoker(off), "{off}");
+        }
+        assert!(!is_security_invoker(
+            "security_barrier=true,security_invoker=no"
+        ));
+    }
+
+    /// As PostgreSQL 17 answers: the inner view reads its table as the caller,
+    /// and neither view needs USAGE on the table's schema.
+    #[test]
+    fn an_invoker_view_inside_an_owner_view_checks_the_caller() {
+        let mut snap = snapshot("17.2");
+        role(&mut snap, "viewer", |_| {});
+        role(&mut snap, "vowner", |_| {});
+        snap.resources.push(Resource {
+            id: NativeId::new("schema:pub"),
+            display_name: "pub".into(),
+            kind: ResourceKind::Schema,
+            scope: snap.scope.clone(),
+            parent: None,
+            attributes: ResourceAttributes::default(),
+            provenance: None,
+        });
+        let owner_rights = ExecutionSecurityMode::Definer {
+            run_as: NativeId::new("vowner"),
+            roles_disabled: false,
+        };
+        for (id, mode, base) in [
+            ("pub.inner", ExecutionSecurityMode::Invoker, "app.t"),
+            ("pub.outer", owner_rights.clone(), "pub.inner"),
+            ("pub.plain", owner_rights, "app.t"),
+        ] {
+            snap.resources.push(Resource {
+                id: NativeId::new(id),
+                display_name: id.into(),
+                kind: ResourceKind::View,
+                scope: snap.scope.clone(),
+                parent: Some(NativeId::new("schema:pub")),
+                attributes: ResourceAttributes {
+                    owner: Some(NativeId::new("vowner")),
+                    security_mode: Some(mode),
+                    dependencies: vec![NativeId::new(base)],
+                    ..Default::default()
+                },
+                provenance: None,
+            });
+        }
+        grant(&mut snap, "viewer", "schema:pub", "USAGE", &[]);
+        grant(&mut snap, "viewer", "pub.outer", "SELECT", &[]);
+        grant(&mut snap, "viewer", "pub.plain", "SELECT", &[]);
+        grant(&mut snap, "vowner", "pub.inner", "SELECT", &[]);
+        let r = |snap: &SecuritySnapshot, view: &str| {
+            eval(snap, AccessRequest::new("viewer", view, "SELECT")).authorization
+        };
+        let mut only_owner = snap.clone();
+        grant(&mut only_owner, "vowner", "app.t", "SELECT", &[]);
+        assert_eq!(r(&only_owner, "pub.outer"), Outcome::Denied);
+        assert_eq!(r(&only_owner, "pub.plain"), Outcome::Allowed);
+        let mut only_caller = snap;
+        grant(&mut only_caller, "viewer", "app.t", "SELECT", &[]);
+        assert_eq!(r(&only_caller, "pub.outer"), Outcome::Allowed);
+        assert_eq!(r(&only_caller, "pub.plain"), Outcome::Denied);
+        // Naming the table itself still needs the schema.
+        assert_eq!(r(&only_caller, "app.t"), Outcome::Denied);
     }
 
     #[test]
@@ -2343,7 +2520,47 @@ mod tests {
         };
         assert_eq!(col(Some("id")), Outcome::Allowed);
         assert_eq!(col(Some("ID")), Outcome::Denied);
-        assert_eq!(col(None), Outcome::Denied);
+        assert_eq!(col(None), Outcome::Conditional);
+        grant(&mut snap, "plain", "app.t", "SELECT", &[]);
+        let whole = eval(&snap, AccessRequest::new("plain", "app.t", "SELECT"));
+        assert_eq!(whole.authorization, Outcome::Allowed, "the whole table too");
+        assert_eq!(whole.limitations.len(), 0);
+    }
+
+    /// A right on some columns lets the role read rows, and the policies still
+    /// decide which. That must not read as no access.
+    #[test]
+    fn a_grant_on_columns_names_them_and_keeps_the_row_rules() {
+        for holder in ["reader", "team", "PUBLIC"] {
+            let mut snap = snapshot("17");
+            snap.grants.retain(|g| g.resource.as_str() != "app.t");
+            role(&mut snap, "reader", |_| {});
+            grant(&mut snap, "reader", "schema:app", "USAGE", &[]);
+            if holder == "team" {
+                role(&mut snap, "team", |_| {});
+                member(&mut snap, "reader", "team", true, true);
+            }
+            grant(&mut snap, holder, "app.t", "SELECT", &["id"]);
+            grant(&mut snap, holder, "app.t", "SELECT", &["city", "id"]);
+            let request = || AccessRequest::new("reader", "app.t", "SELECT");
+            let filtered = eval(&snap, request());
+            assert_eq!(filtered.authorization, Outcome::Conditional, "{holder}");
+            assert_eq!(filtered.row_access, DataOutcome::FilteredRows, "{holder}");
+            let named = |d: &Decision| {
+                let texts = d.limitations.iter().map(ToString::to_string);
+                texts.filter(|text| text.contains("(city, id)")).count()
+            };
+            assert_eq!(named(&filtered), 1, "{:?}", filtered.limitations);
+
+            snap.policies.clear();
+            assert_eq!(eval(&snap, request()).row_access, DataOutcome::NoRows);
+            snap.resources[1].attributes.rls_enabled = false;
+            let all = eval(&snap, request());
+            assert_eq!(all.row_access, DataOutcome::FullRows, "{holder}");
+            assert_eq!(named(&all), 1);
+            let other = eval(&snap, request().with_column("salary"));
+            assert_eq!(other.authorization, Outcome::Denied, "{holder}");
+        }
     }
 
     #[test]
@@ -2433,5 +2650,69 @@ mod tests {
         assert_eq!(rows(&snap, "SELECT"), DataOutcome::NoRows);
         snap.policies[0].using_predicate = Some("tenant = 'a'".into());
         assert_eq!(rows(&snap, "SELECT"), DataOutcome::FilteredRows);
+    }
+
+    /// PostgreSQL 17 refuses every new row when no permissive policy has a
+    /// condition for it.
+    #[test]
+    fn a_policy_without_a_condition_lets_nothing_be_written() {
+        let mut snap = snapshot("17");
+        snap.policies[0].command = PolicyCommand::Insert;
+        snap.policies[0].using_predicate = None;
+        snap.policies[0].check_predicate = None;
+        role(&mut snap, "writer", |_| {});
+        grant(&mut snap, "writer", "schema:app", "USAGE", &[]);
+        grant(&mut snap, "writer", "app.t", "INSERT", &[]);
+        let written = |snap: &SecuritySnapshot| {
+            eval(snap, AccessRequest::new("writer", "app.t", "INSERT")).write_check_access
+        };
+        assert_eq!(written(&snap), DataOutcome::NoRows);
+        // A restrictive policy only takes rows away.
+        let mut restrictive = snap.policies[0].clone();
+        restrictive.id = NativeId::new("r");
+        restrictive.modality = PolicyModality::Restrictive;
+        restrictive.check_predicate = Some("id > 0".into());
+        snap.policies.push(restrictive);
+        assert_eq!(written(&snap), DataOutcome::NoRows);
+        snap.policies[0].check_predicate = Some("true".into());
+        assert_eq!(written(&snap), DataOutcome::FilteredRows);
+        snap.policies.pop();
+        assert_eq!(written(&snap), DataOutcome::FullRows);
+    }
+
+    #[test]
+    fn a_policy_that_is_true_shows_every_row() {
+        let mut snap = snapshot("17");
+        snap.policies[0].command = PolicyCommand::All;
+        snap.policies[0].using_predicate = Some("tenant = 'a'".into());
+        snap.policies[0].check_predicate = None;
+        role(&mut snap, "reader", |_| {});
+        grant(&mut snap, "reader", "schema:app", "USAGE", &[]);
+        for action in ["SELECT", "UPDATE"] {
+            grant(&mut snap, "reader", "app.t", action, &[]);
+        }
+        let rows = |snap: &SecuritySnapshot| {
+            let decision = eval(snap, AccessRequest::new("reader", "app.t", "UPDATE"));
+            (decision.row_access, decision.write_check_access)
+        };
+        const ALL: DataOutcome = DataOutcome::FullRows;
+        const SOME: DataOutcome = DataOutcome::FilteredRows;
+        assert_eq!(rows(&snap), (SOME, SOME));
+        let mut open = snap.policies[0].clone();
+        open.id = NativeId::new("open");
+        open.using_predicate = Some("(true)".into());
+        snap.policies.push(open);
+        assert_eq!(rows(&snap), (ALL, ALL), "one of them is enough");
+        snap.policies[1].check_predicate = Some("tenant = 'a'".into());
+        assert_eq!(rows(&snap), (ALL, SOME), "new rows go by the check");
+        let mut restrictive = snap.policies[0].clone();
+        restrictive.id = NativeId::new("r");
+        restrictive.modality = PolicyModality::Restrictive;
+        snap.policies.push(restrictive);
+        assert_eq!(
+            rows(&snap),
+            (SOME, SOME),
+            "a restrictive one takes rows away"
+        );
     }
 }

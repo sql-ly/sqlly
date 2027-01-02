@@ -223,6 +223,17 @@ pub fn says_changes_not_kept(message: &str) -> bool {
     not_kept
 }
 
+/// `queries` for a caller that puts what it sends on the audit trail itself,
+/// before it sends it, and sends nothing it could not record. Without this its
+/// changes would be there twice.
+pub fn recorded_by_caller(
+    queries: &std::sync::Arc<dyn QueryExecutor>,
+) -> std::sync::Arc<dyn QueryExecutor> {
+    queries
+        .recorded_by_caller()
+        .unwrap_or_else(|| std::sync::Arc::clone(queries))
+}
+
 /// Port: streaming query execution with cancellation.
 ///
 /// `execute` opens a bounded channel the caller drains while the engine pulls
@@ -231,6 +242,12 @@ pub fn says_changes_not_kept(message: &str) -> bool {
 /// mirroring the CLI engine path but emitting native [`QueryEvent`]s.
 #[async_trait]
 pub trait QueryExecutor: Send + Sync {
+    /// The executor below, when this one puts changes on the audit trail
+    /// before it sends them. See [`recorded_by_caller`].
+    fn recorded_by_caller(&self) -> Option<std::sync::Arc<dyn QueryExecutor>> {
+        None
+    }
+
     /// What is known about a run whose stream has ended with an error. `None`
     /// where only the text arrives, as from another machine.
     fn run_failure(&self, _task_id: &str) -> Option<RunFailure> {

@@ -1114,12 +1114,17 @@ impl DacpacDialog {
                     profile: &profile,
                     database: &database,
                 };
-                service
+                let what = format!("import of a BACPAC into {database}");
+                admit(&profile, &what).await?;
+                let done = service
                     .import_bacpac(&package, target, &options, &cancel, &mut |step| {
                         progress.push(step)
                     })
-                    .await
-                    .map(Some)
+                    .await;
+                if done.is_err() {
+                    crate::app::production_rules::change_failed(&profile, None, &what).await;
+                }
+                done.map(Some)
             },
             move |this, result: Option<BacpacImportResult>, cx| {
                 let Some(result) = result else {
@@ -1744,9 +1749,15 @@ impl DacpacDialog {
                     reviewed: Some(&reviewed.plan),
                     destructive_confirmed,
                 };
-                service
+                let what = format!("publish of a DACPAC to {database}");
+                admit(&profile, &what).await?;
+                let done = service
                     .publish(request, &cancel, &mut |step| progress.push(step))
-                    .await
+                    .await;
+                if done.is_err() {
+                    crate::app::production_rules::change_failed(&profile, None, &what).await;
+                }
+                done
             },
             move |this, result: PublishResult, cx| {
                 let message = crate::localization::format(
@@ -1928,6 +1939,18 @@ impl Progress {
             }
         }
     }
+}
+
+/// Before DacFx changes `profile`'s server, by a connection of its own.
+async fn admit(profile: &ConnectionProfile, what: &str) -> Result<(), DacpacError> {
+    crate::app::production_rules::admit_change(profile, None, what)
+        .await
+        .map_err(|message| DacpacError {
+            kind: DacpacErrorKind::Failed,
+            message,
+            details: Vec::new(),
+            changes_started: false,
+        })
 }
 
 /// SQL Server connections this computer can reach by itself.

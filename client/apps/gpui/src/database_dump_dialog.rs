@@ -1238,30 +1238,26 @@ impl DatabaseDumpDialog {
     }
 
     /// Put the dump on record, or refuse it where the Production rules do.
-    fn admit_on_production(&self, cx: &mut gpui::Context<Self>) -> bool {
-        use crate::app::production_rules::{note, table_export_refusal};
-        use sqlly_services::audit_trail::{AuditAction, AuditEntry};
-
-        let profile = &self.context.profile;
-        let refusal = table_export_refusal(profile);
-        let action = if refusal.is_some() {
-            AuditAction::Refusal
-        } else {
-            AuditAction::Export
+    fn admit_on_production(
+        &self,
+        cx: &mut gpui::Context<Self>,
+    ) -> Option<crate::app::production_rules::TableExport> {
+        let mut source = self.context.profile.clone();
+        source.database = Some(self.model.database.clone());
+        let what = format!("database dump to {}", self.model.path.trim());
+        let failed = |message, cx: &mut gpui::Context<Self>| {
+            cx.emit(ToolDialogEvent::Status {
+                level: StatusLevel::Error,
+                message,
+            });
         };
-        let mut entry = AuditEntry::new(action)
-            .on(profile)
-            .subject(format!("database dump to {}", self.model.path.trim()));
-        entry.database = Some(self.model.database.clone());
-        let failed = |level, message| ToolDialogEvent::Status { level, message };
-        note(entry, cx, move |_, text, cx| {
-            cx.emit(failed(StatusLevel::Error, text));
-        });
-        let Some(refusal) = refusal else {
-            return true;
-        };
-        cx.emit(failed(StatusLevel::Error, refusal));
-        false
+        let admitted =
+            crate::app::production_rules::admit_export(&source, &what, cx, move |_, text, cx| {
+                failed(text, cx);
+            });
+        admitted
+            .inspect_err(|refusal| failed(refusal.clone(), cx))
+            .ok()
     }
 
     fn start_export(&mut self, cx: &mut gpui::Context<Self>) {
@@ -1272,9 +1268,9 @@ impl DatabaseDumpDialog {
             });
             return;
         }
-        if !self.admit_on_production(cx) {
+        let Some(export) = self.admit_on_production(cx) else {
             return;
-        }
+        };
         let cancel = Arc::new(AtomicBool::new(false));
         self.cancel_flag = Some(cancel.clone());
         self.running = true;
@@ -1352,7 +1348,11 @@ impl DatabaseDumpDialog {
             let mut progress_fn = move |p: DumpProgress| {
                 let _ = tx.try_send(p);
             };
-            let result = if let (Some(req), Some(tool)) = (native_req, native_tool) {
+            let result = if let Err(refusal) = export.admit().await {
+                Err(sqlly_core::StudioError::Message(
+                    sqlly_core::DisplayMessage::raw(refusal),
+                ))
+            } else if let (Some(req), Some(tool)) = (native_req, native_tool) {
                 run_native_dump(&services, &profile, &tool, &req, cancel, &mut progress_fn).await
             } else {
                 run_database_dump(

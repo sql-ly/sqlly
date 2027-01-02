@@ -21,6 +21,15 @@ pub struct ReqwestHttpTransport {
     client: Arc<OnceLock<Client>>,
 }
 
+/// Why offline mode stops Azure management requests, if it does. Asked before
+/// a sign-in is renewed for one: that would send the account to Microsoft for
+/// nothing.
+pub(crate) fn stopped_offline() -> Option<String> {
+    use sqlly_ai::outbound::{NotSent, Verdict, admit, offline};
+    (offline() && admit(Feature::CloudDiscovery, "management.azure.com") == Verdict::Block)
+        .then(|| NotSent::Offline.to_string())
+}
+
 impl ReqwestHttpTransport {
     /// Convenience: return a transport whose `reqwest::Client` is built lazily
     /// on first HTTP request — rustls + JSON + a generous 30s timeout (token

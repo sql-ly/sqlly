@@ -284,6 +284,8 @@ pub struct RedisKeyActionDialog {
     second_input: Entity<InputState>,
     typed: String,
     typed_second: String,
+    /// Both texts as the dialog opened.
+    opened: (String, String),
     /// Rename: RENAMENX. Copy: add REPLACE (inverted meaning, own flag).
     only_if_free: bool,
     replace: bool,
@@ -418,6 +420,7 @@ impl RedisKeyActionDialog {
             mode,
             input,
             second_input,
+            opened: (initial.clone(), second_initial.clone()),
             typed: initial,
             typed_second: second_initial,
             only_if_free: true,
@@ -1051,10 +1054,15 @@ impl Render for RedisKeyActionDialog {
         let focus_handle = self.focus_handle.clone();
         let allowed = self.confirm_allowed();
         let running = self.running;
+        let dirty = self.typed != self.opened.0
+            || self.typed_second != self.opened.1
+            || !self.only_if_free
+            || self.replace
+            || self.target_index.is_some();
+        self.frame.set_dirty(dirty);
         Dialog::new("redis-key-action-dialog", |this: &mut Self| &mut this.frame)
             .title(title)
             .easy_close(!running)
-            .easy_close_when_dirty(!running)
             .key_context("RedisKeyActionDialog")
             .track_focus(&focus_handle)
             .on_close(|this, _window, cx| this.close(cx))

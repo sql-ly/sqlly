@@ -122,6 +122,9 @@ impl AppView {
     ) {
         let view = cx.new(|cx| GraphDesignerView::new(tool, seed, window, cx));
         self.subscribe_graph_dialog(&view, window, cx);
+        // It closes by its button only, so the dialog frame leaves the keyboard
+        // where it is: with the editor behind it.
+        window.focus(&view.read(cx).focus_handle(cx), cx);
         self.overlays.graph_dialog = Some(GraphOverlay::Designer(view));
     }
 
@@ -148,7 +151,12 @@ impl AppView {
         cx: &mut Context<Self>,
     ) {
         match event {
-            GraphDialogEvent::Close => self.overlays.graph_dialog = None,
+            GraphDialogEvent::Close => {
+                let closed = self.overlays.graph_dialog.take();
+                if matches!(closed, Some(GraphOverlay::Designer(_))) {
+                    self.restore_editor_focus(cx);
+                }
+            }
             GraphDialogEvent::Status { level, message } => {
                 self.set_status(*level, message.clone());
             }

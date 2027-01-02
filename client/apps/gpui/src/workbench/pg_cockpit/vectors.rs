@@ -112,6 +112,15 @@ impl VectorsPane {
         self._work = Some(read);
     }
 
+    /// Go by the connection and the masking rules as they are now. New masks
+    /// close the panes, with what they show.
+    fn refresh(&mut self) {
+        self.target.refresh();
+        if self.hidden.refresh(&self.target.profile) {
+            self.open = None;
+        }
+    }
+
     /// Panes of the picked column, made on the first paint after the pick.
     fn prepare(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(found) = self.found.ready() else {
@@ -220,6 +229,7 @@ impl Render for VectorsPane {
                 "workbench.pg_cockpit.vectors.not_available"
             })));
         }
+        self.refresh();
         self.prepare(window, cx);
         let found = match &self.found {
             Load::Ready(found) => found,

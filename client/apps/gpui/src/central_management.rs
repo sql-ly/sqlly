@@ -85,6 +85,8 @@ pub struct CentralManagementPane {
     generation: u64,
     sign_in: SignIn,
     username: Entity<InputState>,
+    /// Sign-in and login as opened or last saved.
+    saved_sign_in: (SignIn, String),
     filter: Entity<InputState>,
     focus_handle: FocusHandle,
     frame: DialogFrame,
@@ -99,13 +101,13 @@ impl CentralManagementPane {
     ) -> Self {
         let (sign_in, name) = SignIn::of(&context.profile);
         let username = cx.new(|cx| {
-            InputState::new(window, cx).default_value(name).placeholder(
-                crate::localization::input_placeholder(
+            InputState::new(window, cx)
+                .default_value(name.clone())
+                .placeholder(crate::localization::input_placeholder(
                     window,
                     cx,
                     "explorer.central_management.login_placeholder",
-                ),
-            )
+                ))
         });
         let filter = cx.new(|cx| {
             InputState::new(window, cx).placeholder(crate::localization::input_placeholder(
@@ -140,6 +142,7 @@ impl CentralManagementPane {
             generation: 0,
             sign_in,
             username,
+            saved_sign_in: (sign_in, name),
             filter,
             focus_handle: cx.focus_handle(),
             frame: DialogFrame::new(Theme::scaled(960.0), Theme::scaled(600.0)),
@@ -333,6 +336,7 @@ impl CentralManagementPane {
         if added > 0 {
             cx.emit(CentralManagementEvent::Save(Box::new(bundle)));
         }
+        self.saved_sign_in = (self.sign_in, username);
         cx.notify();
     }
 }
@@ -460,6 +464,11 @@ impl Render for CentralManagementPane {
             ));
         }
         status.extend(self.notice.clone());
+
+        let (saved_choice, saved_login) = &self.saved_sign_in;
+        let dirty = self.sign_in != *saved_choice
+            || self.username.read(cx).value().trim() != saved_login.trim();
+        self.frame.set_dirty(dirty);
 
         let focus_handle = self.focus_handle.clone();
         Dialog::new("central-management", |this: &mut Self| &mut this.frame)

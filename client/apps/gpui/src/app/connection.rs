@@ -516,15 +516,15 @@ impl AppView {
         self.in_other_windows(cx, move |app, cx| app.edited_in_another_window(&saved, cx));
     }
 
-    /// A saved tunnel may be another one now: the list and the connection of
-    /// this window go through it. What is running or not committed stays.
+    /// Saved connections or tunnels may be others now: the list and the
+    /// connection of this window take them. What is running or not committed stays.
     #[cfg(not(target_arch = "wasm32"))]
-    fn follow_saved_tunnels(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn follow_saved_connections(&mut self, cx: &mut Context<Self>) {
         self.sidebar.update(cx, |s, cx| s.refresh_connections(cx));
         self.takes_saved_settings(cx);
     }
 
-    fn in_other_windows(
+    pub(super) fn in_other_windows(
         &self,
         cx: &mut Context<Self>,
         tell: impl Fn(&mut Self, &mut Context<Self>) + 'static,
@@ -679,8 +679,8 @@ impl AppView {
     ) {
         if matches!(event, crate::tool_dialog::ToolDialogEvent::Close) {
             self.overlays.tunnel_profiles_dialog = None;
-            self.follow_saved_tunnels(cx);
-            self.in_other_windows(cx, |app, cx| app.follow_saved_tunnels(cx));
+            self.follow_saved_connections(cx);
+            self.in_other_windows(cx, |app, cx| app.follow_saved_connections(cx));
             if let Some(editor) = &self.overlays.connection_editor {
                 editor.update(cx, |editor, cx| {
                     editor.tunnel_profile_select_stale = true;

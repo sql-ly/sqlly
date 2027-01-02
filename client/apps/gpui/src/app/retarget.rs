@@ -8,7 +8,8 @@ pub(crate) enum RetargetDecision {
     AlreadyActive,
     /// Same server, different database — a synchronous database switch.
     SwitchDatabase(String),
-    /// Different (or no) active server — a full, possibly async, connect.
+    /// Different (or no) active server, or the same connection with another
+    /// server, login or tunnel by now — a full, possibly async, connect.
     Connect,
 }
 
@@ -19,7 +20,7 @@ pub(crate) fn retarget_decision(
     let Some(active) = active else {
         return RetargetDecision::Connect;
     };
-    if active.id.0 != target.id.0 {
+    if active.id.0 != target.id.0 || super::saved_way(active) != super::saved_way(target) {
         return RetargetDecision::Connect;
     }
     match target.database.clone() {
@@ -52,6 +53,17 @@ mod retarget_tests {
     fn different_server_requires_connect() {
         let active = profile("master");
         let target = profile("master"); // fresh profile ⇒ new id ⇒ other server
+        assert_eq!(
+            retarget_decision(Some(&active), &target),
+            RetargetDecision::Connect
+        );
+    }
+
+    #[test]
+    fn the_same_connection_on_another_server_requires_connect() {
+        let active = profile("master");
+        let mut target = active.clone();
+        target.server = "moved.database.windows.net".into();
         assert_eq!(
             retarget_decision(Some(&active), &target),
             RetargetDecision::Connect

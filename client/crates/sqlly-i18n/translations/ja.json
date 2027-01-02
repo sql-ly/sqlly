@@ -63854,6 +63854,10 @@
           "rate_limited": {
             "value": "{provider_name}がリクエストをレート制限しています。しばらく待ってから、もう一度お試しください。",
             "location": "Settings → AI → Cloud → Profile details: status error shown after Fetch models when the provider answers HTTP 429 (too many requests); {provider_name} is the profile name."
+          },
+          "redirected": {
+            "location": "Settings → AI → Cloud → Profile details: status error shown after Fetch models or Test latency when the provider answers with a redirect to another host, port or scheme. {from} and {to} are web addresses such as https://api.example.com. Nothing was sent to {to}.",
+            "value": "{from} がリクエストを {to} にリダイレクトしました。SQLLY はここで停止し、新しいアドレスには何も送信していません。正しいアドレスの場合は、ベース URL として入力してください。"
           }
         },
         "openai_compatible_reasoning": {
@@ -67625,11 +67629,11 @@
           "location": "Settings → AI → MCP → Which tables AI may read: small hint below the deny patterns input that says what a pattern without a dot covers and what happens with views. hr and *.hr are example patterns and stay as they are."
         },
         "table_rules_scope": {
-          "value": "パターンは、MCP で接続するエージェント、AI パネルのエージェントモード、ノートブックの AI セルに適用されます。チャットでの質問、SQL 生成、補完では、拒否されたテーブルの名前が引き続き使用されることがあります。エージェントモードとノートブックはこのページのルールに従いますが、.sqlly-mcp.json ファイルのルールには従いません。",
+          "value": "パターンは、MCP で接続するエージェント、AI パネルのエージェントモード、ノートブックの AI セルに適用されます。チャットでの質問、SQL 生成、補完では、拒否されたテーブルの名前と列が引き続き使用されることがあります。エージェントモードとノートブックはこのページのルールに従いますが、.sqlly-mcp.json ファイルのルールには従いません。",
           "location": "Settings → AI → MCP → Which tables AI may read: text below the heading that says which AI features follow the lists. .sqlly-mcp.json is a file name and stays as it is."
         },
         "table_rules_scope_app_store": {
-          "value": "パターンは、AI パネルのエージェントモードとノートブックの AI セルに適用されます。チャットでの質問、SQL 生成、補完では、拒否されたテーブルの名前が引き続き使用されることがあります。",
+          "value": "パターンは、AI パネルのエージェントモードとノートブックの AI セルに適用されます。チャットでの質問、SQL 生成、補完では、拒否されたテーブルの名前と列が引き続き使用されることがあります。",
           "location": "Mac App Store edition → Settings → AI → MCP → Which tables AI may read: text below the heading that says which AI features follow the lists. Other apps can't connect to this edition over MCP, so it doesn't mention them."
         },
         "http_access": {
@@ -118310,8 +118314,8 @@
         "location": "Workbench → Privacy tab → Offline mode section: note when an environment variable turned offline mode on."
       },
       "settings_unreadable": {
-        "value": "保存されたプライバシー設定を読み取れないため、オフラインモードがオンになっています。ここで設定を変更すると再保存されます。({error})",
-        "location": "Workbench → Privacy tab: warning when the saved privacy settings are damaged."
+        "location": "Workbench → Privacy tab: warning when the saved privacy settings are damaged.",
+        "value": "保存されたプライバシー設定を読み取れないため、オフラインモードがオンになっています。ここで設定を変更すると再保存されます。もう一方の設定は既定値になります: オフラインモードはオフ、または各セッションの最初の AI リクエストを表示。({error})"
       },
       "save_failed": {
         "value": "保存できませんでした: {error}",
@@ -118326,8 +118330,8 @@
         "location": "Workbench → Privacy tab → Show AI requests before sending section: explanation above the preview choices."
       },
       "preview_limits": {
-        "value": "最初の選択肢では、コマンドラインは確認せずに送信します。リレーまたはブリッジ経由の接続に関する AI への質問は、接続先で設定された AI プロバイダーが回答するため、本文はここに表示されません。",
-        "location": "Workbench → Privacy tab → Show AI requests before sending section: which requests are not shown."
+        "location": "Workbench → Privacy tab → Show AI requests before sending section: which requests are not shown.",
+        "value": "最初の選択肢では、コマンドラインは確認せずに送信します。リレーまたはブリッジ経由の接続に関する AI への質問は、接続先で設定された AI プロバイダーが回答するため、本文はここに表示されません。質問で指定した MCP サーバーには、リクエストを表示する前に問い合わせます。"
       },
       "preview_first_time": {
         "value": "セッションごとに、このコンピューターの外へ出る最初のリクエスト",
@@ -118362,7 +118366,7 @@
         "location": "Workbench → Privacy tab: heading of the table of features that can contact a host."
       },
       "features_note": {
-        "value": "AI 機能のホストは、現在の設定にあるものです。",
+        "value": "AI 機能のホストは、現在の設定にあるものです。MCP設定でAIに読ませないテーブルでも、その名前と列はチャットの質問、SQL生成、補完とともに送信されることがあります。",
         "location": "Workbench → Privacy tab: note above the feature table."
       },
       "column_feature": {
@@ -118478,8 +118482,8 @@
         "location": "Workbench → Privacy tab → AI requests this session section: heading of the list of AI requests."
       },
       "requests_note": {
-        "value": "SQLly 自身が送信した各リクエストの本文です。Claude Code、Codex、LanceDB のリランクが送信する内容は表示されません。",
-        "location": "Workbench → Privacy tab → AI requests this session section: note above the list of AI requests."
+        "location": "Workbench → Privacy tab → AI requests this session section: note above the list of AI requests.",
+        "value": "SQLly 自身が送信した各リクエストの本文です。Claude Code と Codex が送信する内容は表示されません。"
       },
       "requests_empty": {
         "value": "AI リクエストはまだありません。",
@@ -118812,6 +118816,18 @@
       "not_sent_paused": {
         "value": "未送信:「プライバシー」で AI リクエストを先に表示する設定になっていますが、この機能は自動で送信します。「プライバシー」でこのセッションの送信を許可してください。",
         "location": "Tools → Privacy → AI chat: error shown when a feature that sends on its own waits, because Privacy is set to show AI requests first (not_sent_paused)."
+      },
+      "app_store_name": {
+        "location": "Workbench → Privacy tab → What can contact a host table: feature name: App Store purchase.",
+        "value": "App Store での購入"
+      },
+      "app_store_sends": {
+        "location": "Workbench → Privacy tab → What can contact a host table: what the feature sends: row of the feature app_store.",
+        "value": "価格の取得、ライセンスの購入と復元のリクエスト（macOS が Apple アカウントで送信）"
+      },
+      "rule_app_store": {
+        "location": "Workbench → Privacy tab → What can contact a host table, \"In offline mode\" cell: what offline mode does to the feature App Store purchase.",
+        "value": "価格の取得、購入、復元は停止します。macOS は購入について引き続き App Store に接続することがあります"
       }
     },
     "boards": {
@@ -122329,6 +122345,10 @@
         "needs_version": {
           "value": "{extension} {version} 以降が必要です。",
           "location": "Tools → PostgreSQL Cockpit → PostgreSQL Cockpit tab: The installed extension is too old"
+        },
+        "empty_sample": {
+          "location": "Tools → PostgreSQL Cockpit → PostgreSQL Cockpit tab: Vectors, after Random row or Measure recall, when the sample of a large table was empty",
+          "value": "SQLLY はこの大きなテーブルの小さなサンプルを調べましたが、使える行が見つかりませんでした。もう一度お試しください。"
         }
       },
       "extensions": {
@@ -122903,6 +122923,10 @@
         "name_needed": {
           "value": "別のデータベースのジョブには名前が必要です。",
           "location": "Tools → PostgreSQL Cockpit → PostgreSQL Cockpit tab: A job for another database needs a name"
+        },
+        "no_execute_right": {
+          "location": "Tools → PostgreSQL Cockpit → PostgreSQL Cockpit tab: Scheduled jobs, above the buttons of a job and in the editor of a new one: the server said the role may not run the function the script calls; {function} is its name",
+          "value": "ロール {role} には {function} の EXECUTE 権限がないため、サーバーはスクリプトを拒否します。管理者が権限を付与できます。"
         }
       },
       "policies": {
@@ -123490,8 +123514,8 @@
         "location": "Audit Trail → Production rules: button that saves the rules"
       },
       "not_covered": {
-        "value": "次の操作は制限も記録もされません: 実行計画、ノートブックの分析、AI アシスタントと MCP による読み取り、エクスプローラーやその他のツールによる読み取り、query、notebook、transfer 以外の sqlly-cli コマンド。クリップボードへのコピーは記録されません。列のマスクを解除している間は、コピー、エクスポート、グラフにも値が表示されます。",
-        "location": "Audit Trail → Production rules: line under the summary, naming what the rules and the log leave out"
+        "location": "Audit Trail → Production rules: line under the summary, naming what the rules and the log leave out",
+        "value": "次の操作は制限も記録もされません: 読み取りの実行計画、ノートブックの分析、AI アシスタントと MCP による読み取り、エクスプローラーやその他のツールによる読み取り、query、notebook、boards、transfer 以外の sqlly-cli コマンド。クリップボードへのコピーは記録されません。列のマスクを解除している間は、コピー、エクスポート、グラフにも値が表示されます。ROLLBACK のように何かを終了または取り消すステートメントは、監査ログに書き込めない場合も実行されます。PL/SQL デバッガー、LanceDB のページ、Fabric Studio、レポート サーバーでの変更は記録されません。失敗した変更、キャンセルされた変更、SQLLY が終了を確認できなかった変更には、そのことを示す 2 つ目のエントリがあります。"
       },
       "rules_unsaved": {
         "value": "制限はオフです。本番でのステートメントは記録されますが、結果は打ち切られず、エクスポートも拒否されません。制限をオンにするには、下で設定し、理由を入力して「ルールを保存」を押してください。",
@@ -123504,6 +123528,18 @@
       "rules_unreadable": {
         "value": "保存されたルールを読み取れないため、厳格なルールが適用されます。本番の結果は 10,000 行で止まり、本番からのテーブルのエクスポートとダンプは拒否されます。下のルールを確認して、もう一度保存してください。",
         "location": "Audit Trail → Production rules: error when the saved rules file is damaged or cannot be opened"
+      },
+      "size": {
+        "location": "Workbench → Audit Trail tab: label of the card that shows how much disk space the log takes.",
+        "value": "サイズ"
+      },
+      "rules_changed_elsewhere": {
+        "location": "Audit Trail → Production rules: error after Save when another window or program changed the rules since this tab read them",
+        "value": "その間に、ルールが別の場所で変更されました。このタブを閉じて開き直してから、変更してください。"
+      },
+      "targets_unreadable": {
+        "location": "Main window → Status bar: when the list of addresses the audit log is sent to cannot be read; {error} is the technical reason.",
+        "value": "送信先アドレスの一覧を読み取れないため、監査ログは送信されていません: {error}"
       }
     },
     "publish": {

@@ -9,11 +9,12 @@ use gpui_component::{Disableable as _, Sizable as _};
 use sqlly_core::ConnectionProfile;
 use sqlly_intel::query::safety::Instant;
 use sqlly_services::audit_trail::AuditAction;
+use sqlly_services::query::recorded_by_caller;
 use sqlly_services::redis_queues::{self as rq, Action, Cmd, Library, Outcome, Port as _, Refusal};
 use sqlly_services::tool_read::ReadError;
 
 use super::super::kit::{self, CancelOnDrop};
-use super::{QueuesView, audit, labels, note, port, queue_name, row, warning};
+use super::{QueuesView, audit, labels, note, queue_name, row, warning};
 use crate::connection::ConnectionStore;
 use crate::localization::{count, format, text};
 use crate::mutation_review::{SafetyFeatures, apply_inherited_execution_policy};
@@ -180,7 +181,12 @@ impl QueuesView {
                 // Again: the sign-in may have taken minutes.
                 let refused = block_reason(&guarded, replica, store);
                 apply_inherited_execution_policy(&mut guarded, store, None, Instant::now());
-                let port = port(&ctx, &guarded, cancel);
+                // The change as a whole is on record already.
+                let port = rq::RedisPort::new(
+                    recorded_by_caller(&ctx.services(&guarded).queries),
+                    guarded.clone(),
+                    cancel,
+                );
                 async move {
                     let _running = running;
                     if let Some(refused) = refused {

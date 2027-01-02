@@ -16,7 +16,7 @@ mod imp {
     use sqlly_ai::catalog::AgentToolHost;
     use sqlly_ai::catalog::card::estimate_tokens;
     use sqlly_core::connection::{AuthenticationType, ConnectionProfile};
-    use sqlly_core::{CellValue, ServerStatistics, WarehouseSettings, redact_sql};
+    use sqlly_core::{CellValue, ServerStatistics, WarehouseSettings};
     use sqlly_intel::query::safety::{
         StatementKindHint, classify_select_only_for, statement_kind_hint,
     };
@@ -77,7 +77,11 @@ mod imp {
 
         /// Record what an agent did with its own key. The answer is withheld
         /// when this fails, so nothing leaves without a trace.
-        fn record_agent(&self, record: AuditRecord, sql: Option<&str>) -> Result<(), String> {
+        fn record_agent(
+            &self,
+            record: AuditRecord,
+            sql: Option<(&str, DatabaseType)>,
+        ) -> Result<(), String> {
             let _ = sql;
             self.record(record);
             Ok(())
@@ -93,7 +97,11 @@ mod imp {
             }
         }
 
-        fn record_agent(&self, record: AuditRecord, sql: Option<&str>) -> Result<(), String> {
+        fn record_agent(
+            &self,
+            record: AuditRecord,
+            sql: Option<(&str, DatabaseType)>,
+        ) -> Result<(), String> {
             crate::mcp::audit::append(&record)?;
             crate::agent_hub::trail::record(&record, sql)
         }
@@ -636,13 +644,19 @@ mod imp {
             format!("{:016x}", hasher.finish())
         }
 
-        fn sql_redacted(sql: &str) -> String {
-            let redacted = redact_sql(sql);
-            if redacted.chars().count() > 2_000 {
-                redacted.chars().take(2_000).collect()
-            } else {
-                redacted
-            }
+        /// The engine decides what in a text is a value.
+        fn audit_engine(&self, connection: Option<Uuid>) -> Option<DatabaseType> {
+            let store = self.store.load().ok()?;
+            let id = connection?;
+            let profile = store.profiles.iter().find(|p| p.id.0 == id)?;
+            Some(profile.database_type)
+        }
+
+        /// `sql` without its values; nothing of a text that cannot be read
+        /// with certainty.
+        fn sql_redacted(sql: &str, engine: DatabaseType) -> Option<String> {
+            let redacted = sqlly_core::strip_statement_values(sql, engine)?;
+            Some(redacted.chars().take(2_000).collect())
         }
 
         #[allow(clippy::too_many_arguments)]
@@ -660,6 +674,7 @@ mod imp {
             approval: Option<AuditApproval>,
         ) -> Result<(), String> {
             let note = self.break_glass_audit_note(tool, connection_id, &outcome);
+            let with_engine = sql.and_then(|sql| Some((sql, self.audit_engine(connection_id)?)));
             let record = AuditRecord {
                 ts: Utc::now(),
                 tool: tool.into(),
@@ -667,7 +682,7 @@ mod imp {
                 connection_name,
                 database: database.map(str::to_string),
                 sql_hash: sql.map(Self::sql_hash),
-                sql_redacted: sql.map(Self::sql_redacted),
+                sql_redacted: with_engine.and_then(|(sql, engine)| Self::sql_redacted(sql, engine)),
                 duration_ms: Some(duration_ms),
                 rows,
                 outcome,
@@ -685,7 +700,7 @@ mod imp {
             }
             drop(log);
             if self.agent.is_some() {
-                return self.audit.record_agent(record, sql).map_err(|error| {
+                return self.audit.record_agent(record, with_engine).map_err(|error| {
                     format!("refused: the activity log could not be written, so nothing was returned: {error}")
                 });
             }

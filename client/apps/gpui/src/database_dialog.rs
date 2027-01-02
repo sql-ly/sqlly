@@ -478,6 +478,28 @@ impl DatabaseDialog {
             )
     }
 
+    /// Whether closing would lose a database somebody started to describe.
+    /// The name typed to confirm a drop is no such thing.
+    fn has_changes(&self) -> bool {
+        match &self.mode {
+            DatabaseDialogMode::Create => self.create_spec != CreateDatabaseSpec::default(),
+            DatabaseDialogMode::Rename { name, .. } => {
+                self.rename_spec.new_name != *name || self.rename_spec.disconnect_others
+            }
+            DatabaseDialogMode::Drop { .. } => false,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn name_input(&self) -> &Entity<InputState> {
+        &self.name_input
+    }
+
+    #[cfg(test)]
+    pub(crate) fn encoding_select(&self) -> &Entity<SelectState<Vec<String>>> {
+        &self.encoding_select
+    }
+
     fn connection_and_server(&self) -> String {
         let profile = &self.context.profile;
         match profile.server.trim() {
@@ -992,13 +1014,13 @@ impl Render for DatabaseDialog {
         let script_allowed = self.script_allowed();
         let run_allowed = self.run_allowed() && self.preview_sql().is_ok();
 
+        let dirty = self.has_changes();
+        self.frame.set_dirty(dirty);
+
         let focus_handle = self.focus_handle.clone();
         Dialog::new("database-dialog", |this: &mut Self| &mut this.frame)
             .title(title)
-            // Script-first dialog: nothing here is fragile, so Escape and a
-            // click outside always close it, even mid-edit.
             .easy_close(true)
-            .easy_close_when_dirty(true)
             .key_context("DatabaseDialog")
             .track_focus(&focus_handle)
             .on_close(|this, _window, cx| this.close(cx))

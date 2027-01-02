@@ -1667,7 +1667,7 @@ impl AppView {
                                 StatusLevel::Error,
                                 crate::localization::format(
                                     "shell.ai.catalog_build_failed",
-                                    &[("error", &error)],
+                                    &[("error", &crate::ai_send_preview::in_app_language(error))],
                                 ),
                             ),
                         }
@@ -1951,7 +1951,9 @@ mod tests {
         let _guard = SessionFileGuard::with(&WorkspaceSession::new());
         let (app, cx) = open_app(cx);
         cx.run_until_parked();
-        let _runtime = crate::tokio_handle().enter();
+        // As in the app, where the main thread never leaves the runtime: what
+        // the connection starts may still run when the test is over.
+        std::mem::forget(crate::tokio_handle().enter());
         let (active, shown) = (connection("active", false), connection("shown", false));
         ConnectionStore::global().add(shown.clone());
         cx.update(|_, cx| {

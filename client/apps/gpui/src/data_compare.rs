@@ -462,18 +462,19 @@ impl DataComparePane {
             window,
             move |this, _, event: &SelectEvent<Vec<String>>, _window, cx| {
                 let SelectEvent::Confirm(value) = event;
-                let target = match side {
-                    DataSide::Left => &mut this.left,
-                    DataSide::Right => &mut this.right,
-                };
-                target.profile = value
+                let picked = value
                     .as_ref()
                     .and_then(|label| {
                         this.profiles
                             .iter()
                             .find(|profile| profile_label(profile) == label.as_str())
                     })
-                    .cloned();
+                    // As it is saved now, not as when the pane opened.
+                    .map(|p| ConnectionStore::global().picked(p));
+                if let Some(picked) = &picked {
+                    this.list_as_saved(side, picked, cx);
+                }
+                this.side_mut(side).profile = picked;
                 this.invalidate_comparison();
                 this.load_databases(side, cx);
                 cx.notify();
@@ -522,6 +523,36 @@ impl DataComparePane {
         match side {
             DataSide::Left => &mut self.left,
             DataSide::Right => &mut self.right,
+        }
+    }
+
+    /// The lists name the address that `picked` connects to, and the other
+    /// side uses it too when it shows the same connection.
+    fn list_as_saved(
+        &mut self,
+        side: DataSide,
+        picked: &ConnectionProfile,
+        cx: &mut gpui::Context<Self>,
+    ) {
+        for listed in self.profiles.iter_mut().filter(|p| p.id == picked.id) {
+            *listed = picked.clone();
+        }
+        self.selects_dirty = true;
+        let other = match side {
+            DataSide::Left => DataSide::Right,
+            DataSide::Right => DataSide::Left,
+        };
+        let state = self.side_mut(other);
+        let Some(shown) = state.profile.as_mut().filter(|p| p.id == picked.id) else {
+            return;
+        };
+        // Its database stays chosen, if the server still has it.
+        let mut now = picked.clone();
+        now.database = shown.database.clone();
+        if *shown != now {
+            now.database = state.db.clone().or(now.database);
+            *shown = now;
+            self.load_databases(other, cx);
         }
     }
 
@@ -1883,5 +1914,60 @@ mod tests {
     #[gpui::test]
     fn compare_with_explicit_keys_finishes(cx: &mut gpui::TestAppContext) {
         assert_expected_diff(run_compare(cx, "id"));
+    }
+
+    /// What the list says is what both sides use.
+    #[gpui::test]
+    fn a_picked_connection_is_listed_with_the_address_it_uses(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            if cx.try_global::<gpui_component::Theme>().is_none() {
+                gpui_component::init(cx);
+            }
+        });
+        let store = ConnectionStore::global();
+        let mut context = crate::tool_dialog::unreachable_tool_context(DatabaseType::SqlServer);
+        context.profile.id = sqlly_core::ConnectionId::new();
+        let mut saved = context.profile.clone();
+        store.add(saved.clone());
+        let router = ServiceRouter::new(context.services.clone());
+        let (view, cx) =
+            cx.add_window_view(|window, cx| DataComparePane::new(context, router, window, cx));
+        view.update(cx, |pane, _| {
+            pane.left.profile = Some(saved.clone());
+            pane.right.profile = Some(saved.clone());
+        });
+        let before = profile_label(&saved);
+        saved.server = "localhost".into();
+        store.update(saved.id.0, saved.clone());
+        let list = view.read_with(cx, |pane, _| pane.right.profile_select.clone());
+        list.update(cx, |_, cx| {
+            cx.emit(SelectEvent::Confirm(Some(before.clone())));
+        });
+        cx.run_until_parked();
+        view.read_with(cx, |pane, _| {
+            let label = profile_label(&saved);
+            assert!(pane.profiles.iter().any(|p| profile_label(p) == label));
+            assert!(pane.profiles.iter().all(|p| profile_label(p) != before));
+            for side in [&pane.left.profile, &pane.right.profile] {
+                assert_eq!(side.as_ref().map(profile_label), Some(label.clone()));
+            }
+        });
+        // A change the list does not show reaches both sides as well, and the
+        // side nobody touched keeps its database.
+        saved.timeout_seconds += 1;
+        store.update(saved.id.0, saved.clone());
+        view.update(cx, |pane, _| pane.left.db = Some("archive".into()));
+        let label = profile_label(&saved);
+        list.update(cx, |_, cx| cx.emit(SelectEvent::Confirm(Some(label))));
+        cx.run_until_parked();
+        view.update(cx, |pane, cx| {
+            let left = pane.left.profile.as_ref().expect("still chosen");
+            assert_eq!(left.timeout_seconds, saved.timeout_seconds);
+            let generation = pane.left.database_generation;
+            let databases = vec!["app".into(), "archive".into()];
+            pane.apply_databases(DataSide::Left, generation, databases, None, cx);
+            assert_eq!(pane.left.db.as_deref(), Some("archive"));
+        });
+        store.remove(saved.id.0);
     }
 }

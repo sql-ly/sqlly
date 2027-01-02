@@ -2004,3 +2004,49 @@ fn closing_a_notebook_file_discards_only_its_own_changes(cx: &mut TestAppContext
         );
     }
 }
+
+/// The app binds Escape for the whole window; the rest still gets it.
+#[gpui::test]
+fn escape_reaches_whatever_has_the_keyboard(cx: &mut TestAppContext) {
+    let (app, cx) = open_app(cx);
+    cx.update(|_, cx| cx.bind_keys(super::tab_switcher::escape_key_bindings()));
+    let tree = app.read_with(cx, |app, cx| app.sidebar.read(cx).tree_for_test());
+    let profile = sqlly_core::ConnectionProfile::sql_login(
+        "made up",
+        "localhost",
+        "u",
+        sqlly_core::SecretRef {
+            provider: sqlly_core::SecretProvider::InMemory,
+            key: "k".into(),
+        },
+    );
+    cx.update(|window, cx| {
+        tree.update(cx, |tree, cx| {
+            tree.set_connections(vec![profile], cx);
+            tree.focus(window, cx);
+        });
+    });
+    cx.run_until_parked();
+    let selected = |cx: &gpui::VisualTestContext| {
+        tree.read_with(cx, |tree, _| {
+            tree.explorer_action_context_for_selection().is_some()
+        })
+    };
+    cx.simulate_keystrokes("down");
+    assert!(selected(cx), "the tree has the keyboard");
+    cx.simulate_keystrokes("escape");
+    assert!(!selected(cx), "Escape takes the selection back");
+
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            app.handle_toggle_command_palette(&super::ToggleCommandPalette, window, cx)
+        });
+    });
+    cx.run_until_parked();
+    let open = |cx: &gpui::VisualTestContext| {
+        app.read_with(cx, |app, _| app.overlays.command_palette.is_some())
+    };
+    assert!(open(cx));
+    cx.simulate_keystrokes("escape");
+    assert!(!open(cx), "Escape closes the command palette");
+}

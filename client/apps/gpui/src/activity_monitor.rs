@@ -885,6 +885,9 @@ pub struct ActivityMonitorPane {
     slowlog_review: Option<SlowlogReview>,
     /// Outcome of the last reviewed CONFIG statement (or the input error).
     slowlog_message: Option<(bool, String)>,
+    /// CONFIG statements that ran: a threshold box holding one of them has
+    /// nothing left to lose.
+    applied_config: Vec<String>,
     /// Why the threshold read failed (permission vs a disabled or renamed
     /// CONFIG), shown instead of a bare "unknown".
     slowlog_threshold_error: Option<String>,
@@ -965,6 +968,8 @@ pub struct ActivityMonitorPane {
     /// Seconds before the Profiler stops itself (the hard time box).
     profiler_time_box_input: Entity<InputState>,
     channels_input: Entity<InputState>,
+    /// The channel list the last capture started with.
+    channels_started: String,
     pubsub_cap_input: Entity<InputState>,
     /// One-off live-tab messages (empty channel list, unpreviewable payload).
     live_notice: Option<String>,
@@ -1508,7 +1513,7 @@ impl ActivityMonitorPane {
         });
         // Filter edits invalidate the profiler grid's stamp so the next
         // 500 ms tick rebuilds it; they never touch the capture itself.
-        let input_subscriptions = [
+        let mut input_subscriptions: Vec<Subscription> = [
             &filter_command_input,
             &filter_client_input,
             &filter_text_input,
@@ -1527,6 +1532,21 @@ impl ActivityMonitorPane {
             )
         })
         .collect();
+        // Redraw while typing, so closing knows about the text.
+        input_subscriptions.extend(
+            [
+                &slowlog_threshold_input,
+                &latency_threshold_input,
+                &channels_input,
+            ]
+            .map(|input| {
+                cx.subscribe(input, |_, _, event: &InputEvent, cx| {
+                    if let InputEvent::Change = event {
+                        cx.notify();
+                    }
+                })
+            }),
+        );
         // Live tabs only make sense on the engines they capture from.
         let initial_tab = if initial_tab.offered_for(context.profile.database_type) {
             initial_tab
@@ -1557,6 +1577,7 @@ impl ActivityMonitorPane {
             slowlog_threshold_input,
             slowlog_review: None,
             slowlog_message: None,
+            applied_config: Vec::new(),
             slowlog_threshold_error: None,
             slowlog_write_block: None,
             slowlog_production_check: None,
@@ -1597,6 +1618,7 @@ impl ActivityMonitorPane {
             profiler_cap_input,
             profiler_time_box_input,
             channels_input,
+            channels_started: String::new(),
             pubsub_cap_input,
             live_notice: None,
             _live_ticker: None,
@@ -1896,6 +1918,23 @@ impl ActivityMonitorPane {
         state.read(cx).value().to_string()
     }
 
+    /// A threshold that was typed but not applied, or channels no capture
+    /// was started with. Filters and caps are not worth asking about.
+    fn has_unsaved_input(&self, cx: &gpui::App) -> bool {
+        let unapplied = |text: &str, statement: Option<String>| {
+            !text.trim().is_empty()
+                && statement.is_none_or(|statement| !self.applied_config.contains(&statement))
+        };
+        let slowlog = Self::input_value(&self.slowlog_threshold_input, cx);
+        let latency = Self::input_value(&self.latency_threshold_input, cx);
+        let channels = Self::input_value(&self.channels_input, cx);
+        unapplied(
+            &slowlog,
+            slowlog_set_statement(self.activity_dialect(), &slowlog),
+        ) || unapplied(&latency, latency_threshold_statement(&latency))
+            || (!channels.trim().is_empty() && channels != self.channels_started)
+    }
+
     #[cfg(not(target_arch = "wasm32"))]
     fn profiler_filter(&self, cx: &gpui::App) -> sqlly_services::redis_live::ProfilerFilter {
         sqlly_services::redis_live::ProfilerFilter {
@@ -1986,6 +2025,7 @@ impl ActivityMonitorPane {
         ) {
             Ok(capture) => {
                 self.pubsub = Some(capture);
+                self.channels_started = Self::input_value(&self.channels_input, cx);
                 self.pubsub_seqs = Vec::new();
                 self.pubsub_payloads = Vec::new();
                 self.pubsub_grid = None;
@@ -2906,6 +2946,9 @@ impl ActivityMonitorPane {
             statement.clone(),
             cx,
             move |this, outcome, cx| {
+                if outcome.error.is_none() {
+                    this.applied_config.push(statement.clone());
+                }
                 this.slowlog_message = Some(match outcome.error {
                     Some(error) => (
                         false,
@@ -3686,6 +3729,8 @@ impl Render for ActivityMonitorPane {
         let slowlog_strip = self.render_slowlog_strip(cx);
         let latency_strip = self.render_latency_strip(cx);
 
+        let dirty = self.has_unsaved_input(cx);
+        self.frame.set_dirty(dirty);
         let focus_handle = self.focus_handle.clone();
         let dialog = Dialog::new("activity-monitor-pane", |this: &mut Self| &mut this.frame)
             .windowed(self.windowed)

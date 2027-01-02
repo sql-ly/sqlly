@@ -649,6 +649,7 @@ impl CloudLlmProvider {
             .map_err(|error| {
                 sqlly_ai::catalog::LlmError::Other(match error {
                     SendError::NotSent(why) => why.to_string(),
+                    SendError::Redirected(redirected) => redirected.to_string(),
                     SendError::Http(error) => format!("cloud provider request failed: {error}"),
                 })
             })?;

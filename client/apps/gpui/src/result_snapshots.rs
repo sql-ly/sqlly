@@ -317,6 +317,8 @@ pub struct SnapshotBrowser {
     snapshots: Vec<SnapshotMeta>,
     selected: Option<usize>,
     rename_input: Entity<InputState>,
+    /// The name the box was filled with, or last renamed to.
+    saved_name: String,
     error: Option<String>,
     frame: DialogFrame,
     _subscription: gpui::Subscription,
@@ -336,11 +338,13 @@ impl SnapshotBrowser {
         });
         let subscription = cx.subscribe(
             &rename_input,
-            |this: &mut Self, state, event: &InputEvent, cx| {
-                if let InputEvent::PressEnter { .. } = event {
+            |this: &mut Self, state, event: &InputEvent, cx| match event {
+                InputEvent::PressEnter { .. } => {
                     let value = state.read(cx).value().to_string();
                     this.apply_rename(value, cx);
                 }
+                InputEvent::Change => cx.notify(),
+                _ => {}
             },
         );
         Self {
@@ -348,6 +352,7 @@ impl SnapshotBrowser {
             snapshots,
             selected: None,
             rename_input,
+            saved_name: String::new(),
             error: None,
             frame: DialogFrame::new(Theme::scaled(640.0), Theme::scaled(460.0)),
             _subscription: subscription,
@@ -374,6 +379,7 @@ impl SnapshotBrowser {
         match self.store.rename(&meta.id, &value) {
             Ok(()) => {
                 self.error = None;
+                self.saved_name = value;
                 self.refresh();
             }
             Err(error) => self.error = Some(error),
@@ -473,6 +479,7 @@ impl Render for SnapshotBrowser {
                             this.selected = Some(i);
                             if let Some(meta) = this.snapshots.get(i) {
                                 let name = meta.name.clone();
+                                this.saved_name.clone_from(&name);
                                 this.rename_input
                                     .update(cx, |state, cx| state.set_value(name, window, cx));
                             }
@@ -501,6 +508,8 @@ impl Render for SnapshotBrowser {
         // the rename input rides in the footer's leading slot with the action
         // buttons in the trailing cluster (default Close replaces the old
         // header Close button).
+        let dirty = self.rename_input.read(cx).value() != self.saved_name;
+        self.frame.set_dirty(dirty);
         Dialog::new("snapshot-browser", |this: &mut Self| &mut this.frame)
             .title(crate::localization::text(
                 "results.snapshots.browser_dialog_title",

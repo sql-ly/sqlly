@@ -878,6 +878,10 @@ impl MapView {
         if cfg!(target_arch = "wasm32") {
             return Some(Self::note_row(tr("map_view.note.browser")).into_any_element());
         }
+        if crate::offline() {
+            let text = tr("workbench.privacy.stopped_offline");
+            return Some(Self::note_row(text).into_any_element());
+        }
         if self.tiles.is_offline() {
             return Some(
                 Self::note_row(tr("map_view.note.offline"))
@@ -1491,6 +1495,7 @@ impl Render for MapView {
         let ask = self.tiles_wanted()
             && !cfg!(target_arch = "wasm32")
             && self.tiles.choice() == MapTileChoice::Ask
+            && !crate::offline()
             && empty.is_none();
         let mut body = div()
             .id("map-canvas")

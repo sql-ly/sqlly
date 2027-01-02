@@ -51,7 +51,7 @@ impl DesignerTab {
 }
 
 /// One column row's business state in the table designer.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ColumnRow {
     pub id: u64,
     pub name: String,
@@ -116,6 +116,19 @@ pub fn table_model(
     })
 }
 
+/// What the three designers hold, to tell whether anything was changed since
+/// the dialog opened.
+#[derive(Clone, Default, PartialEq)]
+struct DesignerForm {
+    table_schema: String,
+    table_name: String,
+    column_rows: Vec<ColumnRow>,
+    index_values: [String; 7],
+    index_unique: bool,
+    index_clustered: bool,
+    fk_values: [String; 7],
+}
+
 struct ColumnRowInputs {
     id: u64,
     name_input: Entity<InputState>,
@@ -144,6 +157,7 @@ pub struct DesignerDialog {
     // ── FK designer ──
     fk_inputs: [Entity<InputState>; 7],
     fk_values: [String; 7],
+    opened: DesignerForm,
     focus_handle: FocusHandle,
     frame: DialogFrame,
     _subscriptions: Vec<Subscription>,
@@ -262,6 +276,7 @@ impl DesignerDialog {
             index_clustered: false,
             fk_inputs,
             fk_values: fk_defaults.map(str::to_string),
+            opened: DesignerForm::default(),
             focus_handle: cx.focus_handle(),
             frame: DialogFrame::new(Theme::scaled(680.0), Theme::scaled(560.0)),
             _subscriptions: subscriptions,
@@ -269,7 +284,25 @@ impl DesignerDialog {
         // Start with an id column and one data column, the common shape.
         this.push_column_row(Some(("Id", "INT", false, true, true)));
         this.push_column_row(Some(("Name", "NVARCHAR(100)", true, false, false)));
+        this.opened = this.form();
         this
+    }
+
+    fn form(&self) -> DesignerForm {
+        DesignerForm {
+            table_schema: self.table_schema.clone(),
+            table_name: self.table_name.clone(),
+            column_rows: self.column_rows.clone(),
+            index_values: self.index_values.clone(),
+            index_unique: self.index_unique,
+            index_clustered: self.index_clustered,
+            fk_values: self.fk_values.clone(),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn table_name_input(&self) -> &Entity<InputState> {
+        &self.table_name_input
     }
 
     fn push_column_row(&mut self, seed: Option<(&str, &str, bool, bool, bool)>) {
@@ -754,6 +787,9 @@ impl Render for DesignerDialog {
                     .child(form),
             )
             .child(preview_el);
+
+        let dirty = self.form() != self.opened;
+        self.frame.set_dirty(dirty);
 
         let focus_handle = self.focus_handle.clone();
         Dialog::new("designer-dialog", |this: &mut Self| &mut this.frame)

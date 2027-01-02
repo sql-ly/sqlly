@@ -335,7 +335,13 @@ impl FabricStudioView {
         let executor = cx.background_executor().clone();
         let task = cx.spawn(async move |this, cx| {
             use crate::azure_sql_token::SqlTokenOutcome;
-            let outcome = live.provider.ensure_token_for_scope(&binding, scope).await;
+            let stopped = (scope == sqlly_fabric::plane::Plane::Arm.scope())
+                .then(crate::azure_http::stopped_offline)
+                .flatten();
+            let outcome = match stopped {
+                Some(why) => SqlTokenOutcome::Failed(why),
+                None => live.provider.ensure_token_for_scope(&binding, scope).await,
+            };
             let session = match outcome {
                 SqlTokenOutcome::Token {
                     access_token,

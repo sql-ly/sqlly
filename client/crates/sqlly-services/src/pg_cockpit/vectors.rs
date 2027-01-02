@@ -126,17 +126,29 @@ impl RowKey {
         }
     }
 
+    /// The columns of the key, as the table calls them.
+    pub fn names(&self) -> Vec<String> {
+        match self {
+            Self::Primary(columns) => columns.clone(),
+            Self::Location => vec!["tableoid".to_string(), "ctid".to_string()],
+        }
+    }
+
+    /// The SQL of each part of the key, and what [`Self::read`] calls it.
+    pub(super) fn parts(&self) -> Vec<(String, String)> {
+        let names = self.names().into_iter().enumerate();
+        names
+            .map(|(i, name)| (ident(&name), format!("k{i}")))
+            .collect()
+    }
+
     /// `"id"::text AS k0, …`
     pub(super) fn select_list(&self) -> String {
-        match self {
-            Self::Primary(columns) => columns
-                .iter()
-                .enumerate()
-                .map(|(i, column)| format!("{}::text AS k{i}", ident(column)))
-                .collect::<Vec<_>>()
-                .join(", "),
-            Self::Location => "tableoid::text AS k0, ctid::text AS k1".to_string(),
-        }
+        self.parts()
+            .iter()
+            .map(|(expr, alias)| format!("{expr}::text AS {alias}"))
+            .collect::<Vec<_>>()
+            .join(", ")
     }
 
     fn aliases(&self, prefix: &str) -> String {
@@ -306,6 +318,9 @@ pub struct TextQuery {
 
 /// Rows each half hands to the fusion.
 pub const FUSION_POOL: usize = 100;
+/// No distance at all (the row searched from is gone or has no vector) and NaN
+/// (a zero vector), which PostgreSQL sorts above infinity, are not near.
+const NEAR: &str = "distance < 'Infinity'::float8";
 /// The constant of reciprocal rank fusion.
 pub const FUSION_K: usize = 60;
 
@@ -353,7 +368,7 @@ pub fn hybrid_sql(
     Some(format!(
         "WITH by_vector AS (\n  SELECT {plain}{label_out}, row_number() OVER (ORDER BY distance) AS place\n  \
          FROM (SELECT {keys}{labels}, ({distance})::float8 AS distance FROM {from}{}\n    \
-         ORDER BY {distance} LIMIT {FUSION_POOL}) nearest\n  WHERE distance IS NOT NULL\n), by_words AS (\n  \
+         ORDER BY {distance} LIMIT {FUSION_POOL}) nearest\n  WHERE {NEAR}\n), by_words AS (\n  \
          SELECT {plain}{label_out}, row_number() OVER (ORDER BY relevance DESC) AS place\n  \
          FROM (SELECT {keys}{labels}, ts_rank_cd({document}, {words}) AS relevance FROM {from}{by_text}\n    \
          ORDER BY relevance DESC LIMIT {FUSION_POOL}) matching\n)\n\
@@ -362,6 +377,36 @@ pub fn hybrid_sql(
          FROM by_vector s FULL JOIN by_words w ON {joined}\nORDER BY score DESC, {plain}\nLIMIT {limit}",
         target.conditions(&[]),
     ))
+}
+
+/// `search`, from [`search_sql`] or [`hybrid_sql`], for the user to run: the
+/// key and the label have the names of their columns, since the masking rules
+/// go by the names of a result.
+pub fn script_sql(search: &str, key: &RowKey, label: Option<&str>, hybrid: bool) -> String {
+    let mut columns: Vec<String> = key
+        .names()
+        .iter()
+        .enumerate()
+        .map(|(i, name)| format!("found.k{i} AS {}", ident(name)))
+        .collect();
+    columns.extend(label.map(|name| format!("found.label AS {}", ident(name))));
+    let (figures, near, order) = if hybrid {
+        (
+            "found.vector_rank, found.text_rank, found.score",
+            String::new(),
+            format!("found.score DESC, {}", key.aliases("found.")),
+        )
+    } else {
+        (
+            "found.distance",
+            format!("\nWHERE found.{NEAR}"),
+            "found.distance".to_string(),
+        )
+    };
+    format!(
+        "SELECT {}, {figures}\nFROM (\n{search}\n) AS found{near}\nORDER BY {order};\n",
+        columns.join(", ")
+    )
 }
 
 /// Every column of a pgvector type, with what a search needs to know. The key
@@ -723,13 +768,15 @@ pub struct Hit {
     pub distance: Option<f64>,
 }
 
+/// Without the rows that have no distance, see [`NEAR`].
 pub fn read_hits(table: &ToolTable, key: &RowKey) -> Vec<Hit> {
     (0..table.rows.len())
         .filter_map(|row| {
+            let distance = table.number(row, &["distance"]);
             Some(Hit {
                 key: key.read(table, row)?,
                 label: cell(table, row, "label"),
-                distance: table.number(row, &["distance"]),
+                distance: Some(distance.filter(|distance| distance.is_finite())?),
             })
         })
         .collect()
@@ -801,6 +848,23 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn rows_without_a_distance_are_not_near() {
+        let key = RowKey::Primary(vec!["id".into()]);
+        let found = table(
+            &["k0", "distance"],
+            &[
+                &[Some("1"), Some("0.25")],
+                &[Some("2"), None],
+                &[Some("3"), Some("NaN")],
+            ],
+        );
+        let near: Vec<_> = read_hits(&found, &key).into_iter().map(|h| h.key).collect();
+        assert_eq!(near, [["1"]]);
+        let script = script_sql("SELECT 1", &key, None, false);
+        assert!(script.contains("WHERE found.distance < 'Infinity'::float8\nORDER"));
+    }
+
+    #[test]
     fn hybrid_search_joins_on_the_whole_key_and_follows_the_server_version() {
         let mut target = column().target;
         target.key = RowKey::Location;
@@ -826,8 +890,51 @@ pub(super) mod tests {
         let new = sql(160_000);
         assert_read(&new);
         assert!(new.contains("s.k0 = w.k0 AND s.k1 = w.k1"));
+        assert!(new.contains("WHERE distance < 'Infinity'::float8"));
         assert!(new.contains("websearch_to_tsquery('english'::regconfig, 'it''s \"new\"')"));
         assert!(sql(100_000).contains("plainto_tsquery("));
+    }
+
+    #[test]
+    fn a_search_opened_as_a_script_keeps_the_names_the_masking_rules_know() {
+        use crate::masking::{MaskingRules, identifiers, should_mask_result};
+        use crate::tool_read::test_support::postgres;
+        use sqlly_core::{MaskRule, RuleScope};
+
+        let mut target = column().target;
+        target.key = RowKey::Primary(vec!["shelf".into(), "no".into()]);
+        let query = QueryVector::Literal("[1,2,3]".into());
+        let text = TextQuery {
+            column: "body".into(),
+            is_tsvector: false,
+            config: "english".into(),
+            words: "new".into(),
+        };
+        let label = Some("body");
+        let plain = search_sql(&target, Metric::L2, &query, label, 10, Accuracy::AsPlanned);
+        let hybrid = hybrid_sql(&target, Metric::L2, &query, &text, label, 10, 160_000);
+        let mut overrides = postgres().masking;
+        overrides.include = vec![MaskRule {
+            pattern: "docs.shelf".into(),
+            scope: RuleScope::TableDotColumn,
+        }];
+        for (search, is_hybrid) in [(plain, false), (hybrid, true)] {
+            let script = script_sql(&search.unwrap(), &target.key, label, is_hybrid);
+            assert_read(&script);
+            assert!(
+                script.starts_with(
+                    "SELECT found.k0 AS \"shelf\", found.k1 AS \"no\", found.label AS \"body\", "
+                ),
+                "{script}"
+            );
+            assert!(should_mask_result(
+                &MaskingRules::default(),
+                &overrides,
+                "shelf",
+                None,
+                Some(&identifiers(&script)),
+            ));
+        }
     }
 
     #[test]

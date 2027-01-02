@@ -1,5 +1,7 @@
 //! `sqlly-cli masked-copy` on SQLite files: no server and no keychain.
 
+mod own_audit_folder;
+
 use std::path::{Path, PathBuf};
 use std::process::Command;
 

@@ -1137,7 +1137,7 @@ mod tests {
         let writer = crate::agent::format::StreamWriter::new(OutputFormat::Csv, &mut out).unwrap();
         stream_events(rx, writer, 2).await.unwrap();
         let text = String::from_utf8(out).unwrap();
-        assert_eq!(text, "n\n0\n1\n(truncated at --limit)\n\nm\n0\n");
+        assert_eq!(text, "n\n0\n1\n\nm\n0\n");
     }
 
     // https://github.com/clidey/whodb/issues/1408 — WhoDB turned "page size 0"

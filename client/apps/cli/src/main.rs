@@ -2188,6 +2188,10 @@ async fn mint_cloud_iam_token_if_needed(profile: &mut ConnectionProfile) -> anyh
 }
 
 #[cfg(test)]
+#[path = "../tests/own_audit_folder/mod.rs"]
+mod own_audit_folder;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use sqlly_core::AuthenticationType;

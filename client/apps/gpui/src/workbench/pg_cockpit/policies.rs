@@ -57,6 +57,9 @@ struct Catalog {
     truncated: bool,
 }
 
+/// The settings, and the draft where the check goes by it.
+type Asked = (String, Option<Policy>);
+
 pub(super) struct PoliciesPane {
     target: Target,
     /// Filled read by read; shown when `state` is ready.
@@ -71,6 +74,8 @@ pub(super) struct PoliciesPane {
     settings: Entity<TextareaState>,
     use_draft: bool,
     snapshot: Load<SecuritySnapshot>,
+    /// The form as it was at the last check.
+    asked: Option<Asked>,
     checked: Option<Checked>,
     problem: Option<String>,
     asking_live: bool,
@@ -101,13 +106,6 @@ fn text_area(value: String, window: &mut Window, cx: &mut gpui::App) -> Entity<T
 
 impl PoliciesPane {
     pub fn new(target: Target, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let profile = &target.profile;
-        let safety = crate::mutation_review::SafetyFeatures::effective_for_profile(
-            profile,
-            crate::connection::ConnectionStore::global(),
-        );
-        let locked =
-            safety.selects_only() || profile.enforces_read_only() || profile.auto_wrap_rollback;
         let mut this = Self {
             target,
             catalog: Catalog::default(),
@@ -120,12 +118,13 @@ impl PoliciesPane {
             settings: text_area(String::new(), window, cx),
             use_draft: false,
             snapshot: Load::Idle,
+            asked: None,
             checked: None,
             problem: None,
             asking_live: false,
             live: Load::Idle,
-            locked,
-            production: safety.is_production,
+            locked: true,
+            production: true,
             _reads: None,
             _check: None,
         };
@@ -133,7 +132,16 @@ impl PoliciesPane {
         this
     }
 
+    /// Go by the connection and its safety settings as they are now.
+    fn refresh(&mut self) {
+        self.target.refresh();
+        let limits = self.target.limits();
+        self.locked = limits.reads_only || self.target.profile.auto_wrap_rollback;
+        self.production = limits.production;
+    }
+
     fn load(&mut self, cx: &mut Context<Self>) {
+        self.refresh();
         self.catalog = Catalog::default();
         self.state = Load::Loading;
         self.tables_grid = None;
@@ -189,11 +197,16 @@ impl PoliciesPane {
     }
 
     fn clear_check(&mut self) {
+        self.asked = None;
         self.checked = None;
         self.problem = None;
         self.asking_live = false;
         self.live = Load::Idle;
         self._check = None;
+        // Nobody hears the end of a read that was stopped.
+        if self.snapshot.is_loading() {
+            self.snapshot = Load::Idle;
+        }
     }
 
     fn table(&self) -> Option<&RlsTable> {
@@ -296,6 +309,23 @@ impl PoliciesPane {
         }
     }
 
+    fn asking(&self, cx: &Context<Self>) -> Asked {
+        let draft = if self.use_draft { self.draft(cx) } else { None };
+        (self.settings.read(cx).value().to_string(), draft)
+    }
+
+    /// An answer under a form that asks something else would be read as the
+    /// answer to that.
+    fn follow_form(&mut self, cx: &Context<Self>) {
+        if self
+            .asked
+            .as_ref()
+            .is_some_and(|asked| *asked != self.asking(cx))
+        {
+            self.clear_check();
+        }
+    }
+
     /// The role and the settings of the check, or what is wrong with them.
     fn subject(&self, cx: &Context<Self>) -> Result<(String, BTreeMap<String, String>), String> {
         let role = self
@@ -316,6 +346,8 @@ impl PoliciesPane {
     /// may have changed them since the last check.
     fn check(&mut self, cx: &mut Context<Self>) {
         self.clear_check();
+        self.asked = Some(self.asking(cx));
+        self.refresh();
         if let Err(problem) = self.subject(cx) {
             self.problem = Some(problem);
             return;
@@ -379,6 +411,11 @@ impl PoliciesPane {
 
     fn check_live(&mut self, cx: &mut Context<Self>) {
         self.asking_live = false;
+        self.refresh();
+        if self.locked {
+            // The page says why under the buttons.
+            return;
+        }
         let subject = match self.subject(cx) {
             Ok(subject) => subject,
             Err(problem) => {
@@ -787,7 +824,9 @@ impl PoliciesPane {
 
 impl Render for PoliciesPane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.refresh();
         self.follow_selection(window, cx);
+        self.follow_form(cx);
         let body = ui::column();
         match &self.state {
             Load::Ready(()) => {}
@@ -831,4 +870,83 @@ impl Render for PoliciesPane {
 
 fn new_policy() -> String {
     localization::text("workbench.pg_cockpit.policies.new_policy")
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::TestAppContext;
+
+    use super::super::test_support;
+    use super::*;
+
+    #[gpui::test]
+    fn another_role_ends_a_check_that_still_reads(cx: &mut TestAppContext) {
+        let target = test_support::silent_target();
+        let (window, pane) =
+            test_support::mount(cx, move |window, cx| PoliciesPane::new(target, window, cx));
+        window
+            .update(cx, |_, window, cx| {
+                pane.update(cx, |pane, cx| {
+                    let roles = vec!["reader".to_string()];
+                    pane.role = Some(Choice::new(roles, Some(0), window, cx));
+                    pane.check(cx);
+                    assert!(pane.snapshot.is_loading());
+                    // What a pick of another role or table calls.
+                    pane.clear_check();
+                    assert!(!pane.snapshot.is_loading(), "Check can be clicked again");
+                })
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
+    fn other_settings_take_the_answer_away(cx: &mut TestAppContext) {
+        let target = test_support::silent_target();
+        let (window, pane) =
+            test_support::mount(cx, move |window, cx| PoliciesPane::new(target, window, cx));
+        fn write(
+            pane: &PoliciesPane,
+            text: &str,
+            window: &mut Window,
+            cx: &mut Context<PoliciesPane>,
+        ) {
+            let text = text.to_string();
+            pane.settings
+                .clone()
+                .update(cx, |area, cx| area.set_value(text, window, cx));
+        }
+        window
+            .update(cx, |_, window, cx| {
+                pane.update(cx, |pane, cx: &mut Context<PoliciesPane>| {
+                    pane.state = Load::Ready(());
+                    pane.catalog.tables = vec![RlsTable {
+                        schema: "app".into(),
+                        table: "invoices".into(),
+                        owner: "app".into(),
+                        enabled: true,
+                        forced: false,
+                        policies: 1,
+                    }];
+                    pane.listed = Some(0);
+                    cx.notify();
+                    let roles = vec!["reader".to_string()];
+                    pane.role = Some(Choice::new(roles, Some(0), window, cx));
+                    write(pane, "app.tenant_id=999", window, cx);
+                    pane.check(cx);
+                    pane.live = Load::Ready(Err(ProbeError::Cancelled));
+                })
+            })
+            .unwrap();
+        cx.run_until_parked();
+        pane.read_with(cx, |pane, _| assert!(pane.live.ready().is_some()));
+        window
+            .update(cx, |_, window, cx| {
+                pane.update(cx, |pane, cx: &mut Context<PoliciesPane>| {
+                    write(pane, "app.tenant_id=42", window, cx);
+                })
+            })
+            .unwrap();
+        cx.run_until_parked();
+        pane.read_with(cx, |pane, _| assert!(pane.live.ready().is_none()));
+    }
 }

@@ -53,6 +53,27 @@ fn unavailable() -> StoreKitError {
     crate::localization::deferred_text("unlock.errors.app_store_edition_only")
 }
 
+/// Whether StoreKit may be asked for something now. Outside the App Store
+/// edition there is none, and offline mode stops what SQLLY asks for. The
+/// listener that [`start`] sets up belongs to macOS and is not stopped.
+fn permitted(has_store_kit: bool) -> Result<(), StoreKitError> {
+    if !has_store_kit {
+        return Err(unavailable());
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        use sqlly_ai::outbound::{Feature, Verdict, admit};
+        if admit(Feature::AppStore, "apple.com") == Verdict::Block {
+            return Err(crate::localization::deferred_text(
+                "workbench.privacy.stopped_offline",
+            ));
+        }
+    }
+    Ok(())
+}
+
+const HAS_STORE_KIT: bool = cfg!(all(feature = "app-store", target_os = "macos"));
+
 #[derive(Deserialize)]
 struct ProductReply {
     ok: bool,
@@ -142,6 +163,7 @@ pub fn load_product() -> Result<ProductInfo, StoreKitError> {
             description: "Unlimited saved connections, forever. One purchase.".to_string(),
         });
     }
+    permitted(HAS_STORE_KIT)?;
     match ffi::product(LIFETIME_PRODUCT_ID) {
         Some(json) => parse_product(&json),
         None => Err(unavailable()),
@@ -157,8 +179,8 @@ pub fn load_product() -> Result<ProductInfo, StoreKitError> {
 pub fn purchase() -> PurchaseOutcome {
     // Without StoreKit, answer before reading the session: that read touches
     // the keychain, which can block on a locked keychain (it hung CI's tests).
-    if !cfg!(all(feature = "app-store", target_os = "macos")) {
-        return PurchaseOutcome::Failed(unavailable());
+    if let Err(why) = permitted(HAS_STORE_KIT) {
+        return PurchaseOutcome::Failed(why);
     }
     let token = signed_in_session().and_then(|s| app_account_token(&s.account_id));
     let Some(json) = ffi::purchase(LIFETIME_PRODUCT_ID, token.as_deref()) else {
@@ -311,6 +333,9 @@ pub fn sync_with_account_soon() {
 /// Restore Purchases: resync with the App Store and record the answer.
 /// Blocking; may prompt the user to sign in to their Apple account.
 pub fn restore() -> RestoreOutcome {
+    if let Err(why) = permitted(HAS_STORE_KIT) {
+        return RestoreOutcome::Failed(why);
+    }
     let Some(json) = ffi::restore(LIFETIME_PRODUCT_ID) else {
         return RestoreOutcome::Failed(unavailable());
     };
@@ -585,6 +610,15 @@ mod tests {
             parse_restore(r#"{"ok":false,"error":"signed out"}"#),
             RestoreOutcome::Failed("signed out".into())
         );
+    }
+
+    #[test]
+    fn offline_mode_stops_what_is_asked_of_the_app_store() {
+        let held = sqlly_ai::outbound::OfflineHere::start();
+        let why = permitted(true).unwrap_err();
+        drop(held);
+        assert_eq!(why.key(), Some("workbench.privacy.stopped_offline"));
+        assert_eq!(permitted(false), Err(unavailable()));
     }
 
     #[cfg(not(feature = "app-store"))]

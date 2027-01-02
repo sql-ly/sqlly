@@ -1,5 +1,7 @@
 //! Integration tests for `sqlly-cli mcp` stdio protocol.
 
+mod own_audit_folder;
+
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Command, Stdio};
 use std::sync::mpsc;

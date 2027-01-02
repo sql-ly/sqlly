@@ -31,6 +31,9 @@ use sqlly_services::masked_copy::{
 use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 
 use crate::app::StatusLevel;
+use crate::app::production_rules::{
+    admit_change, change_cancelled, change_failed, change_undone, change_unseen,
+};
 use crate::connection::ConnectionStore;
 use crate::dialog::{Dialog, DialogFrame};
 use crate::localization::{format as tr_with, text as tr};
@@ -1194,7 +1197,48 @@ impl MaskedCopyPane {
             cx,
             move |cancel, events| async move {
                 let _running = running;
-                masked_copy::run_copy(&services, &request, &cancel, &events).await
+                let (from, tables) = (&request.source, request.plan.tables.len());
+                let (to, place) = match &request.target {
+                    CopyTarget::Database { profile, .. } => {
+                        (Some(profile.as_ref()), profile.name.clone())
+                    }
+                    CopyTarget::Script { .. } => (None, "a script".to_string()),
+                };
+                let changes = [
+                    (
+                        Some(from),
+                        format!("masked copy of {tables} tables to {place}"),
+                    ),
+                    (
+                        to,
+                        format!("masked copy of {tables} tables from {}", from.name),
+                    ),
+                ];
+                for (at, (profile, what)) in changes.iter().enumerate() {
+                    if let Some(profile) = profile
+                        && let Err(refusal) = admit_change(profile, None, what).await
+                    {
+                        for (profile, what) in &changes[..at] {
+                            if let Some(profile) = profile {
+                                change_failed(profile, None, what).await;
+                            }
+                        }
+                        return Err(sqlly_core::StudioError::Message(refusal));
+                    }
+                }
+                let done = masked_copy::run_copy(&services, &request, &cancel, &events).await;
+                let end = CopyEnd::of(done.as_ref().map(|outcome| outcome.kept));
+                for (profile, what) in &changes {
+                    let Some(profile) = profile else { continue };
+                    match end {
+                        CopyEnd::Kept => {}
+                        CopyEnd::Undone => change_undone(profile, None, what).await,
+                        CopyEnd::Cancelled => change_cancelled(profile, None, what).await,
+                        CopyEnd::NotKnown => change_unseen(profile, None, what).await,
+                        CopyEnd::Failed => change_failed(profile, None, what).await,
+                    }
+                }
+                done
             },
             |this, result, cx| match result {
                 Ok(outcome) => {
@@ -2726,6 +2770,34 @@ impl Render for MaskedCopyPane {
     }
 }
 
+/// How a copy ended, for the audit log.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CopyEnd {
+    Kept,
+    /// The leak check took it back.
+    Undone,
+    Cancelled,
+    NotKnown,
+    Failed,
+}
+
+impl CopyEnd {
+    /// `done`: whether the copy was kept, or why there is none.
+    fn of(done: Result<bool, &sqlly_core::StudioError>) -> Self {
+        match done {
+            Ok(true) => Self::Kept,
+            Ok(false) => Self::Undone,
+            Err(sqlly_core::StudioError::QueryCancelled) => Self::Cancelled,
+            Err(error)
+                if error.message().key() == Some("services.masked_copy.errors.commit_unknown") =>
+            {
+                Self::NotKnown
+            }
+            Err(_) => Self::Failed,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2745,6 +2817,31 @@ mod tests {
             cx.add_window_view(|window, cx| MaskedCopyPane::new(context, router, window, cx));
         cx.run_until_parked();
         (view, cx)
+    }
+
+    #[test]
+    fn the_log_tells_how_a_copy_ended() {
+        use sqlly_core::{DisplayMessage, StudioError};
+        let unsure = StudioError::QueryExecutionMessage(DisplayMessage::new(
+            "services.masked_copy.errors.commit_unknown",
+            "not known",
+        ));
+        for (done, end) in [
+            (Ok(true), CopyEnd::Kept),
+            (Ok(false), CopyEnd::Undone),
+            (Err(StudioError::QueryCancelled), CopyEnd::Cancelled),
+            (Err(unsure), CopyEnd::NotKnown),
+            (
+                Err(StudioError::QueryExecution("x".into())),
+                CopyEnd::Failed,
+            ),
+        ] {
+            assert_eq!(
+                CopyEnd::of(done.as_ref().map(|kept| *kept)),
+                end,
+                "{done:?}"
+            );
+        }
     }
 
     #[test]

@@ -63854,6 +63854,10 @@
           "rate_limited": {
             "location": "Settings → AI → Cloud → Profile details: status error shown after Fetch models when the provider answers HTTP 429 (too many requests); {provider_name} is the profile name.",
             "value": "{provider_name} está limitando la frecuencia de las solicitudes. Espera un momento y vuelve a intentarlo."
+          },
+          "redirected": {
+            "location": "Settings → AI → Cloud → Profile details: status error shown after Fetch models or Test latency when the provider answers with a redirect to another host, port or scheme. {from} and {to} are web addresses such as https://api.example.com. Nothing was sent to {to}.",
+            "value": "{from} redirigió la solicitud a {to}. SQLLY se detuvo ahí y no envió nada a la nueva dirección. Si es la correcta, introdúcela como URL base."
           }
         },
         "openai_compatible_reasoning": {
@@ -67625,11 +67629,11 @@
           "location": "Settings → AI → MCP → Which tables AI may read: small hint below the deny patterns input that says what a pattern without a dot covers and what happens with views. hr and *.hr are example patterns and stay as they are."
         },
         "table_rules_scope": {
-          "value": "Los patrones se aplican a los agentes conectados mediante MCP, al modo agente del panel de IA y a las celdas de IA de los cuadernos. Las preguntas del chat, la generación de SQL y el autocompletado pueden seguir usando los nombres de las tablas denegadas. El modo agente y los cuadernos siguen las reglas de esta página, pero no las de un archivo .sqlly-mcp.json.",
+          "value": "Los patrones se aplican a los agentes conectados mediante MCP, al modo agente del panel de IA y a las celdas de IA de los cuadernos. Las preguntas del chat, la generación de SQL y el autocompletado pueden seguir usando los nombres y las columnas de las tablas denegadas. El modo agente y los cuadernos siguen las reglas de esta página, pero no las de un archivo .sqlly-mcp.json.",
           "location": "Settings → AI → MCP → Which tables AI may read: text below the heading that says which AI features follow the lists. .sqlly-mcp.json is a file name and stays as it is."
         },
         "table_rules_scope_app_store": {
-          "value": "Los patrones se aplican al modo agente del panel de IA y a las celdas de IA de los cuadernos. Las preguntas del chat, la generación de SQL y el autocompletado pueden seguir usando los nombres de las tablas denegadas.",
+          "value": "Los patrones se aplican al modo agente del panel de IA y a las celdas de IA de los cuadernos. Las preguntas del chat, la generación de SQL y el autocompletado pueden seguir usando los nombres y las columnas de las tablas denegadas.",
           "location": "Mac App Store edition → Settings → AI → MCP → Which tables AI may read: text below the heading that says which AI features follow the lists. Other apps can't connect to this edition over MCP, so it doesn't mention them."
         },
         "http_access": {
@@ -118310,8 +118314,8 @@
         "location": "Workbench → Privacy tab → Offline mode section: note when an environment variable turned offline mode on."
       },
       "settings_unreadable": {
-        "value": "No se pudo leer la configuración de privacidad guardada, así que el modo sin conexión está activado. Cambia un ajuste aquí para guardarla de nuevo. ({error})",
-        "location": "Workbench → Privacy tab: warning when the saved privacy settings are damaged."
+        "location": "Workbench → Privacy tab: warning when the saved privacy settings are damaged.",
+        "value": "No se pudo leer la configuración de privacidad guardada, así que el modo sin conexión está activado. Cambia un ajuste aquí para guardarla de nuevo. El otro toma entonces su valor predeterminado: modo sin conexión desactivado, o mostrar la primera solicitud de IA de cada sesión. ({error})"
       },
       "save_failed": {
         "value": "No se guardó: {error}",
@@ -118326,8 +118330,8 @@
         "location": "Workbench → Privacy tab → Show AI requests before sending section: explanation above the preview choices."
       },
       "preview_limits": {
-        "value": "La línea de comandos envía sin preguntar con la primera opción. Las preguntas de IA sobre una conexión a través de un relé o puente las responde el proveedor de IA configurado allí, así que su texto no se muestra aquí.",
-        "location": "Workbench → Privacy tab → Show AI requests before sending section: which requests are not shown."
+        "location": "Workbench → Privacy tab → Show AI requests before sending section: which requests are not shown.",
+        "value": "La línea de comandos envía sin preguntar con la primera opción. Las preguntas de IA sobre una conexión a través de un relé o puente las responde el proveedor de IA configurado allí, así que su texto no se muestra aquí. A un servidor MCP nombrado en una pregunta se le consulta primero, antes de mostrar la solicitud."
       },
       "preview_first_time": {
         "value": "La primera solicitud de cada sesión que sale de este equipo",
@@ -118362,7 +118366,7 @@
         "location": "Workbench → Privacy tab: heading of the table of features that can contact a host."
       },
       "features_note": {
-        "value": "El servidor de una función de IA es el que tienes ahora en tu configuración.",
+        "value": "El servidor de una función de IA es el que tienes ahora en tu configuración. Los nombres y columnas de las tablas que has vedado a la IA en la configuración de MCP pueden enviarse igualmente con preguntas de chat, generación de SQL y autocompletado.",
         "location": "Workbench → Privacy tab: note above the feature table."
       },
       "column_feature": {
@@ -118478,8 +118482,8 @@
         "location": "Workbench → Privacy tab → AI requests this session section: heading of the list of AI requests."
       },
       "requests_note": {
-        "value": "El texto de cada solicitud que envió SQLly. Aquí no se muestra lo que envían Claude Code, Codex y la reordenación de LanceDB.",
-        "location": "Workbench → Privacy tab → AI requests this session section: note above the list of AI requests."
+        "location": "Workbench → Privacy tab → AI requests this session section: note above the list of AI requests.",
+        "value": "El texto de cada solicitud que envió SQLly. Aquí no se muestra lo que envían Claude Code y Codex."
       },
       "requests_empty": {
         "value": "Aún no hay solicitudes de IA.",
@@ -118812,6 +118816,18 @@
       "not_sent_paused": {
         "value": "No enviado: Privacidad está configurada para mostrar antes las solicitudes de IA, y esta función envía por su cuenta. Permítela para esta sesión en Privacidad.",
         "location": "Tools → Privacy → AI chat: error shown when a feature that sends on its own waits, because Privacy is set to show AI requests first (not_sent_paused)."
+      },
+      "app_store_name": {
+        "location": "Workbench → Privacy tab → What can contact a host table: feature name: App Store purchase.",
+        "value": "Compra en la App Store"
+      },
+      "app_store_sends": {
+        "location": "Workbench → Privacy tab → What can contact a host table: what the feature sends: row of the feature app_store.",
+        "value": "Solicitudes del precio, de compra y de restauración de la licencia, que macOS hace con tu cuenta de Apple"
+      },
+      "rule_app_store": {
+        "location": "Workbench → Privacy tab → What can contact a host table, \"In offline mode\" cell: what offline mode does to the feature App Store purchase.",
+        "value": "Se detienen la carga del precio, la compra y la restauración. macOS aún puede contactar con la App Store por las compras"
       }
     },
     "boards": {
@@ -122329,6 +122345,10 @@
         "needs_version": {
           "value": "Esto requiere {extension} {version} o posterior.",
           "location": "Tools → PostgreSQL Cockpit → PostgreSQL Cockpit tab: The installed extension is too old"
+        },
+        "empty_sample": {
+          "location": "Tools → PostgreSQL Cockpit → PostgreSQL Cockpit tab: Vectors, after Random row or Measure recall, when the sample of a large table was empty",
+          "value": "SQLLY leyó una muestra pequeña de esta tabla grande y no encontró ninguna fila adecuada. Inténtelo de nuevo."
         }
       },
       "extensions": {
@@ -122903,6 +122923,10 @@
         "name_needed": {
           "value": "Una tarea para otra base de datos necesita un nombre.",
           "location": "Tools → PostgreSQL Cockpit → PostgreSQL Cockpit tab: A job for another database needs a name"
+        },
+        "no_execute_right": {
+          "location": "Tools → PostgreSQL Cockpit → PostgreSQL Cockpit tab: Scheduled jobs, above the buttons of a job and in the editor of a new one: the server said the role may not run the function the script calls; {function} is its name",
+          "value": "Su rol {role} no tiene el privilegio EXECUTE sobre {function}, así que el servidor rechazará el script. Un administrador puede concederlo."
         }
       },
       "policies": {
@@ -123490,8 +123514,8 @@
         "location": "Audit Trail → Production rules: button that saves the rules"
       },
       "not_covered": {
-        "value": "Sin límite ni registro: planes de ejecución, análisis en cuadernos, lecturas del asistente de IA y de MCP, lecturas del explorador y de otras herramientas, y los comandos de sqlly-cli distintos de query, notebook y transfer. Copiar al portapapeles no se registra. Mientras una columna está sin enmascarar, también se ve en copias, exportaciones y gráficos.",
-        "location": "Audit Trail → Production rules: line under the summary, naming what the rules and the log leave out"
+        "location": "Audit Trail → Production rules: line under the summary, naming what the rules and the log leave out",
+        "value": "Sin límite ni registro: planes de ejecución de lecturas, análisis en cuadernos, lecturas del asistente de IA y de MCP, lecturas del explorador y de otras herramientas, y los comandos de sqlly-cli distintos de query, notebook, boards y transfer. Copiar al portapapeles no se registra. Mientras una columna está sin enmascarar, también se ve en copias, exportaciones y gráficos. Las instrucciones que terminan o deshacen algo, como ROLLBACK, se ejecutan aunque no se pueda escribir en el registro de auditoría. Los cambios hechos en el depurador PL/SQL, en las páginas de LanceDB, en Fabric Studio y en servidores de informes no se registran. Un cambio que falló, se canceló o cuyo final SQLLY no vio tiene una segunda entrada que lo indica."
       },
       "rules_unsaved": {
         "value": "Los límites están desactivados. Las sentencias en producción se registran, pero los resultados no se cortan y las exportaciones no se rechazan. Para activar un límite, configúralo abajo, indica un motivo y pulsa Guardar reglas.",
@@ -123504,6 +123528,18 @@
       "rules_unreadable": {
         "value": "Las reglas guardadas no se pueden leer, así que se aplican las reglas estrictas: los resultados de producción se detienen en 10.000 filas y se rechazan las exportaciones de tablas y los volcados desde producción. Revisa las reglas de abajo y vuelve a guardarlas.",
         "location": "Audit Trail → Production rules: error when the saved rules file is damaged or cannot be opened"
+      },
+      "size": {
+        "location": "Workbench → Audit Trail tab: label of the card that shows how much disk space the log takes.",
+        "value": "Tamaño"
+      },
+      "rules_changed_elsewhere": {
+        "location": "Audit Trail → Production rules: error after Save when another window or program changed the rules since this tab read them",
+        "value": "Las reglas se cambiaron en otro lugar mientras tanto. Cierre esta pestaña, ábrala de nuevo y haga entonces su cambio."
+      },
+      "targets_unreadable": {
+        "location": "Main window → Status bar: when the list of addresses the audit log is sent to cannot be read; {error} is the technical reason.",
+        "value": "El registro de auditoría no se está enviando, porque no se puede leer la lista de direcciones de destino: {error}"
       }
     },
     "publish": {

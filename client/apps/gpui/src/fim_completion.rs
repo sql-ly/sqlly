@@ -1349,7 +1349,7 @@ impl FimCompletionService {
             }
             ProviderKind::Gemini => {
                 let key = api_key.unwrap_or("");
-                let url = format!("{base}/v1beta/models/{model_name}:generateContent?key={key}");
+                let url = format!("{base}/v1beta/models/{model_name}:generateContent");
                 let user_prompt = self.build_cloud_chat_user_prompt(prefix, suffix, schema_context);
                 let payload = serde_json::json!({
                     "systemInstruction": {
@@ -1368,6 +1368,7 @@ impl FimCompletionService {
                 let request = client
                     .post(&url)
                     .timeout(timeout)
+                    .header("x-goog-api-key", key)
                     .header("Content-Type", "application/json")
                     .json(&payload);
                 let resp = send_to_model(Feature::AiAutocomplete, model_name, request)

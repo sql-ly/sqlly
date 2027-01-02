@@ -4067,15 +4067,16 @@ impl ContextMenuProvider for ResultGridMenuProvider {
                     self.defer_host(cx, move |view, cx| {
                         #[cfg(not(target_arch = "wasm32"))]
                         {
+                            let entry = view.export_entry(rows.len());
                             let task = if crate::open_in_spreadsheet::spreadsheet_format(&prefs)
                                 == ExportFormat::Xlsx
                             {
                                 view.prepare_excel_export(slot, cx);
                                 let workbook = view.build_excel_workbook(slot, &columns, &rows, cx);
-                                crate::open_in_spreadsheet::spawn_open_workbook(cx, workbook)
+                                crate::open_in_spreadsheet::spawn_open_workbook(cx, workbook, entry)
                             } else {
                                 let db = view.source_db_type();
-                                crate::open_in_spreadsheet::spawn_open(cx, move || {
+                                crate::open_in_spreadsheet::spawn_open(cx, entry, move || {
                                     crate::open_in_spreadsheet::spreadsheet_bytes(
                                         &prefs, db, &columns, &rows,
                                     )

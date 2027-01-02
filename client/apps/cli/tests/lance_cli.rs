@@ -1,5 +1,7 @@
 //! End-to-end integration tests for `sqlly-cli lance` (`hybrid`, `diagnose-miss`, and `sql` including `--parquet`).
 
+mod own_audit_folder;
+
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 

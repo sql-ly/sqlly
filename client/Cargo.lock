@@ -13787,7 +13787,7 @@ dependencies = [
 
 [[package]]
 name = "sqlly-ai"
-version = "1.23.0"
+version = "1.24.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -13813,7 +13813,7 @@ dependencies = [
 
 [[package]]
 name = "sqlly-browser"
-version = "1.77.1"
+version = "1.78.0"
 dependencies = [
  "chrono",
  "console_error_panic_hook",
@@ -13840,7 +13840,7 @@ dependencies = [
 
 [[package]]
 name = "sqlly-cli"
-version = "1.58.0"
+version = "1.59.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -13850,6 +13850,7 @@ dependencies = [
  "clap",
  "comfy-table 8.0.1",
  "csv",
+ "ctor",
  "dirs 7.0.0",
  "futures",
  "parking_lot 0.13.0",
@@ -13891,7 +13892,7 @@ dependencies = [
 
 [[package]]
 name = "sqlly-core"
-version = "1.49.0"
+version = "1.50.0"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
@@ -14259,7 +14260,7 @@ dependencies = [
 
 [[package]]
 name = "sqlly-gpui"
-version = "1.77.1"
+version = "1.78.0"
 dependencies = [
  "ab_glyph",
  "async-trait",
@@ -14362,7 +14363,7 @@ dependencies = [
 
 [[package]]
 name = "sqlly-i18n"
-version = "1.69.0"
+version = "1.70.0"
 dependencies = [
  "criterion",
  "serde",
@@ -14461,7 +14462,7 @@ dependencies = [
 
 [[package]]
 name = "sqlly-lang"
-version = "1.44.0"
+version = "1.45.0"
 dependencies = [
  "criterion",
  "proptest",
@@ -14538,7 +14539,7 @@ dependencies = [
 
 [[package]]
 name = "sqlly-services"
-version = "1.87.0"
+version = "1.88.0"
 dependencies = [
  "arrow-array 59.3.3",
  "arrow-schema 59.3.3",

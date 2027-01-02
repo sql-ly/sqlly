@@ -167,7 +167,7 @@ impl DefinerChoice {
 }
 
 /// Form state for validation and execution options.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct RunSqlFileModel {
     pub path: String,
     pub on_error: OnErrorChoice,
@@ -231,6 +231,8 @@ pub struct RunSqlFileDialog {
     production: crate::tool_dialog::ProductionLock,
     page: Page,
     model: RunSqlFileModel,
+    /// The form as opened, or as last run without errors.
+    saved_model: RunSqlFileModel,
     path_input: Entity<InputState>,
     on_error_select: Entity<SelectState<Vec<String>>>,
     transaction_select: Entity<SelectState<Vec<String>>>,
@@ -370,6 +372,7 @@ impl RunSqlFileDialog {
             context,
             production,
             page: Page::Setup,
+            saved_model: model.clone(),
             model,
             path_input,
             on_error_select,
@@ -399,6 +402,11 @@ impl RunSqlFileDialog {
             });
         }
         this
+    }
+
+    #[cfg(test)]
+    pub(crate) fn path_input(&self) -> &Entity<InputState> {
+        &self.path_input
     }
 
     pub fn take_last_summary(&mut self) -> Option<String> {
@@ -705,6 +713,7 @@ impl RunSqlFileDialog {
         let level = if outcome.cancelled || outcome.stopped_on_error || outcome.units_failed > 0 {
             StatusLevel::Error
         } else {
+            self.saved_model = self.model.clone();
             StatusLevel::Success
         };
         let message = if outcome.cancelled {
@@ -1044,6 +1053,8 @@ impl Render for RunSqlFileDialog {
         }
 
         let focus_handle = self.focus_handle.clone();
+        let dirty = self.model != self.saved_model;
+        self.frame.set_dirty(dirty);
         let mut dialog = Dialog::new("run-sql-file-dialog", |this: &mut Self| &mut this.frame)
             .title(crate::localization::text("tools.run_sql_file.dialog_title"))
             .easy_close(true)

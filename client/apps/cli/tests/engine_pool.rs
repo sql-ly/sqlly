@@ -18,6 +18,8 @@
 //! `.sqlly-local-sql.json` or `SQLLY_SQL_*` env vars), so the default
 //! `cargo test` run stays hermetic.
 
+mod own_audit_folder;
+
 use std::io::{Read, Write};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};

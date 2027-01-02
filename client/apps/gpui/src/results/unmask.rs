@@ -23,6 +23,11 @@ pub(crate) enum Unmask {
 pub(super) struct UnmaskState;
 
 #[cfg(target_arch = "wasm32")]
+impl UnmaskState {
+    pub(super) fn forget(&mut self, _slot: usize) {}
+}
+
+#[cfg(target_arch = "wasm32")]
 impl ResultsView {
     pub(crate) fn request_unmask(&mut self, slot: usize, what: Unmask, cx: &mut Context<Self>) {
         self.show_unmasked(slot, &what, cx);
@@ -66,6 +71,13 @@ mod native {
         prompt: Option<Prompt>,
         shown: Vec<Shown>,
         last_id: u64,
+    }
+
+    impl UnmaskState {
+        /// Nothing shown in `slot` comes back when another reveal ends.
+        pub(in crate::results) fn forget(&mut self, slot: usize) {
+            self.shown.retain(|shown| shown.slot != slot);
+        }
     }
 
     struct Prompt {
@@ -170,14 +182,12 @@ mod native {
                 .result_connections()
                 .first()
                 .and_then(|id| store.get(*id))
+                && let Some(sql) = &self.query_sql
             {
-                if let Some(sql) = &self.query_sql {
-                    entry = entry.sql(sql, profile.database_type);
-                }
-                entry = entry.on(&profile);
+                entry = entry.sql(sql, profile.database_type);
             }
             entry.reason = reason;
-            entry
+            self.name_source(entry)
         }
 
         fn record_unmask(&mut self, reason: Option<String>, cx: &mut Context<Self>) {
@@ -250,7 +260,7 @@ mod native {
             let ended = self.unmask.shown.remove(at);
             // The timer that called this must run to its end.
             ended._timer.detach();
-            self.remask_all(ended.slot, cx);
+            self.mask_slot(ended.slot, cx);
             let still: Vec<Unmask> = self
                 .unmask
                 .shown

@@ -90,6 +90,17 @@ pub async fn discover_azure_sql_resources(
     let now = Utc::now();
     let ttl = Duration::seconds(3600);
 
+    // Before the sign-ins: renewing one for a list that offline mode stops
+    // would send the account to Microsoft for nothing.
+    if crate::azure_http::stopped_offline().is_some() {
+        return AzureDiscoveryOutcome {
+            discoveries: all_discoveries,
+            attempted_accounts,
+            failed_accounts: attempted_accounts,
+            arc_denied_accounts,
+        };
+    }
+
     for account in accounts {
         let cache_ref = account.token_cache_ref.clone();
         let token_cache = build_token_cache(keyring.clone(), transport.clone(), &account.tenant_id);

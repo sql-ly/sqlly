@@ -402,6 +402,8 @@ impl DeployCartDialog {
                     if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
                         let name = state.read(cx).value().to_string();
                         this.rename_active(name, window, cx);
+                    } else if matches!(event, InputEvent::Change) {
+                        cx.notify();
                     }
                 },
             ),
@@ -469,7 +471,8 @@ impl DeployCartDialog {
         index
             .checked_sub(1)
             .and_then(|i| self.target_profiles.get(i))
-            .cloned()
+            // As it is saved now, not as when the cart opened.
+            .map(|p| ConnectionStore::global().picked(p))
     }
 
     fn persist(&mut self, cx: &mut gpui::Context<Self>) {
@@ -1507,6 +1510,10 @@ impl Render for DeployCartDialog {
             }));
 
         let busy = self.running.is_some();
+        // Everything else in the cart is saved at once; only a name still
+        // being typed could be lost.
+        let dirty = self.name_input.read(cx).value().trim() != self.active_cart().name.trim();
+        self.frame.set_dirty(dirty);
         let mut dialog = Dialog::new("deploy-cart-dialog", |this: &mut Self| &mut this.frame)
             .title(crate::localization::text("explorer.deploy_cart.title"))
             .windowed(true)

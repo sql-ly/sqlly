@@ -186,6 +186,14 @@ pub async fn health_check(kind: CliAgentKind, exe: &Path, mcp: &McpServerSpec) -
             ),
         };
     }
+    if !permit_program(Feature::AgentCli, &exe.display().to_string()) {
+        return HealthReport {
+            found: true,
+            version: None,
+            mcp_ok: None,
+            detail: crate::localization::deferred_text("workbench.privacy.not_started_offline"),
+        };
+    }
     let mut version_cmd = Command::new(exe);
     version_cmd.arg("--version");
     #[cfg(windows)]

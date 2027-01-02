@@ -2,9 +2,9 @@
 //! The app, the CLI and `sqlly-cli mcp` read the same setting.
 
 use serde_json::json;
-use sqlly_ai::outbound::{self, AiPreview, Feature, OFFLINE_ENV, Policy, Status};
+use sqlly_ai::outbound::{self, AiPreview, OFFLINE_ENV, Policy, Status};
 use sqlly_services::ai_privacy::{
-    describe, offline_limits, offline_text, preview_limits, preview_text,
+    describe, offered_features, offline_limits, offline_text, preview_limits, preview_text,
 };
 
 use crate::agent::ExitCode;
@@ -30,12 +30,13 @@ impl Args {
 
 pub async fn run(args: Args, json: bool) -> ExitCode {
     let status = outbound::status();
-    let wanted = wanted(&args, status.policy);
     if args.offline.is_none() && args.ai_preview.is_none() {
         print_status(&status, json);
         return ExitCode::Ok;
     }
     if !args.yes {
+        let mut wanted = status.saved;
+        apply(&args, &mut wanted);
         if json {
             println!("{}", json!({ "saved": false, "change": wanted }));
         } else {
@@ -44,8 +45,9 @@ pub async fn run(args: Args, json: bool) -> ExitCode {
         }
         return ExitCode::Ok;
     }
-    match outbound::set_policy(wanted) {
+    match outbound::change_policy(|policy| apply(&args, policy)) {
         Ok(status) => {
+            let wanted = status.saved;
             if json {
                 println!("{}", json!({ "saved": true, "change": wanted }));
             } else {
@@ -63,14 +65,13 @@ pub async fn run(args: Args, json: bool) -> ExitCode {
     }
 }
 
-fn wanted(args: &Args, now: Policy) -> Policy {
-    Policy {
-        offline: args.offline.as_deref().map_or(now.offline, |on| on == "on"),
-        ai_preview: args
-            .ai_preview
-            .as_deref()
-            .and_then(AiPreview::from_id)
-            .unwrap_or(now.ai_preview),
+/// Change only the settings that were named.
+fn apply(args: &Args, policy: &mut Policy) {
+    if let Some(offline) = args.offline.as_deref() {
+        policy.offline = offline == "on";
+    }
+    if let Some(mode) = args.ai_preview.as_deref().and_then(AiPreview::from_id) {
+        policy.ai_preview = mode;
     }
 }
 
@@ -84,8 +85,7 @@ fn policy_text(policy: Policy) -> String {
 
 fn print_status(status: &Status, json: bool) {
     if json {
-        let features: Vec<_> = Feature::ALL
-            .into_iter()
+        let features: Vec<_> = offered_features()
             .map(|feature| {
                 let info = describe(feature);
                 json!({
@@ -117,11 +117,11 @@ fn print_status(status: &Status, json: bool) {
     }
     if let Some(problem) = &status.problem {
         println!(
-            "The privacy settings could not be read, so offline mode is on until they are saved again: {problem}"
+            "The privacy settings could not be read, so offline mode is on until they are saved again: {problem}\nSaving one of them sets the other to its default: offline mode off, or showing the first AI request of each session."
         );
     }
     println!("\nFeatures that can contact a host:");
-    for feature in Feature::ALL {
+    for feature in offered_features() {
         let info = describe(feature);
         println!("\n{}", info.name.fallback());
         println!(
@@ -151,12 +151,17 @@ mod tests {
             ai_preview: preview.map(str::to_string),
             yes: false,
         };
-        let offline = wanted(&args(Some("on"), None), now);
+        let changed = |args: Args| {
+            let mut policy = now;
+            apply(&args, &mut policy);
+            policy
+        };
+        let offline = changed(args(Some("on"), None));
         assert_eq!(
             (offline.offline, offline.ai_preview),
             (true, AiPreview::All)
         );
-        let preview = wanted(&args(None, Some("never")), now);
+        let preview = changed(args(None, Some("never")));
         assert_eq!(
             (preview.offline, preview.ai_preview),
             (false, AiPreview::Never)

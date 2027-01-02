@@ -65,10 +65,12 @@ impl SaveSchemaSnapshotDialog {
         });
         let subscription = cx.subscribe(
             &label_input,
-            |this: &mut Self, _state, event: &InputEvent, cx| {
-                if let InputEvent::PressEnter { .. } = event {
+            |this: &mut Self, _state, event: &InputEvent, cx| match event {
+                InputEvent::PressEnter { .. } => {
                     this.save(cx);
                 }
+                InputEvent::Change => cx.notify(),
+                _ => {}
             },
         );
         Self {
@@ -158,6 +160,13 @@ impl SaveSchemaSnapshotDialog {
     }
 }
 
+#[cfg(test)]
+impl SaveSchemaSnapshotDialog {
+    pub(crate) fn label_input(&self) -> &Entity<InputState> {
+        &self.label_input
+    }
+}
+
 impl Render for SaveSchemaSnapshotDialog {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let s = Theme::scaled;
@@ -199,6 +208,9 @@ impl Render for SaveSchemaSnapshotDialog {
                     .child(error.clone()),
             );
         }
+        // While reading, closing only cancels the read and keeps the label.
+        let dirty = !self.collecting && !self.label_input.read(cx).value().trim().is_empty();
+        self.frame.set_dirty(dirty);
         Dialog::new("save-schema-snapshot", |this: &mut Self| &mut this.frame)
             .title(crate::localization::text(
                 "explorer.schema_history.save_title",
@@ -255,6 +267,8 @@ pub struct SchemaHistoryDialog {
     picks: Vec<TimelinePoint>,
     grid: Option<Entity<SqllyDataTable>>,
     rename_input: Entity<InputState>,
+    /// The last name that was applied; the box keeps it.
+    saved_name: String,
     error: Option<String>,
     frame: DialogFrame,
     _subscription: Subscription,
@@ -315,11 +329,13 @@ impl SchemaHistoryDialog {
         });
         let subscription = cx.subscribe(
             &rename_input,
-            |this: &mut Self, state, event: &InputEvent, cx| {
-                if let InputEvent::PressEnter { .. } = event {
+            |this: &mut Self, state, event: &InputEvent, cx| match event {
+                InputEvent::PressEnter { .. } => {
                     let value = state.read(cx).value().to_string();
                     this.apply_rename(value, cx);
                 }
+                InputEvent::Change => cx.notify(),
+                _ => {}
             },
         );
         let mut this = Self {
@@ -330,6 +346,7 @@ impl SchemaHistoryDialog {
             picks: Vec::new(),
             grid: None,
             rename_input,
+            saved_name: String::new(),
             error: None,
             frame: DialogFrame::new(Theme::scaled(760.0), Theme::scaled(520.0)),
             _subscription: subscription,
@@ -377,6 +394,7 @@ impl SchemaHistoryDialog {
         match self.store.rename(&id, Some(&value)) {
             Ok(()) => {
                 self.error = None;
+                self.saved_name = value;
                 self.reload(cx);
             }
             Err(error) => self.error = Some(crate::localization::message(error)),
@@ -648,6 +666,8 @@ impl Render for SchemaHistoryDialog {
             );
         }
 
+        let dirty = self.rename_input.read(cx).value() != self.saved_name;
+        self.frame.set_dirty(dirty);
         Dialog::new("schema-history", |this: &mut Self| &mut this.frame)
             .title(crate::localization::text("explorer.schema_history.title"))
             .easy_close(true)

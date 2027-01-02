@@ -1,6 +1,8 @@
 //! `sqlly-cli ingest` honors the global `--json` flag: the run summary (or
 //! the failure) comes back in the CLI's envelope, like every other command.
 
+mod own_audit_folder;
+
 use std::path::Path;
 use std::process::{Command, Output};
 

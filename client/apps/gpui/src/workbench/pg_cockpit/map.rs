@@ -124,6 +124,17 @@ impl MapPane {
     fn run(&mut self, cx: &mut Context<Self>) {
         self.asking = false;
         self.picked = None;
+        self.target.refresh();
+        self.hidden.refresh(&self.target.profile);
+        let label = self.label.name(cx);
+        let (target, hidden) = (&self.column.target, &self.hidden);
+        if hidden.hides(target, &self.column.column)
+            || label.iter().any(|name| hidden.hides(target, name))
+        {
+            // Masked since this pane was made. The page replaces it.
+            self.drawn = Load::Idle;
+            return;
+        }
         self.drawn = Load::Loading;
         let executor = self
             .target
@@ -132,7 +143,6 @@ impl MapPane {
             .queries
             .clone();
         let (profile, column) = (self.target.profile.clone(), self.column.clone());
-        let label = self.label.name(cx);
         let mask = kit::error_mask(&profile);
         let work = kit::run_signed(
             &self.target.ctx,

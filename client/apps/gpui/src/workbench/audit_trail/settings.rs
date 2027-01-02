@@ -15,7 +15,7 @@ use sqlly_services::audit_trail::{AuditAction, Trail};
 use sqlly_services::tool_read::ReadError;
 use uuid::Uuid;
 
-use super::{AuditTrail, Load};
+use super::{AuditTrail, Load, off_thread};
 use crate::localization::{deferred, deferred_text, format, input_placeholder, text};
 use crate::theme::Theme;
 use crate::workbench::kit;
@@ -30,6 +30,8 @@ pub(super) struct Settings {
     /// The target whose removal waits for a second click.
     removing: Option<Uuid>,
     rules: Rules,
+    /// The saved rules that `rules` was made from.
+    loaded: Rules,
     /// Where the rules in force come from; read again with the log.
     pub(super) origin: Origin,
     row_limit: Entity<InputState>,
@@ -80,6 +82,7 @@ impl Settings {
             ),
             splunk: false,
             removing: None,
+            loaded: rules.clone(),
             rules,
             origin,
             row_limit: input(
@@ -149,6 +152,22 @@ fn typed_rules(rules: &Rules, rows: &str, seconds: &str) -> Result<Rules, String
     })
 }
 
+/// Save `rules`, unless the saved ones are no longer those the page was filled
+/// from: this writes all of them, and would undo the other change unseen.
+/// `elsewhere` says so.
+fn save_over(
+    trail: &Trail,
+    loaded: &Rules,
+    rules: Rules,
+    reason: &str,
+    elsewhere: String,
+) -> Result<Rules, String> {
+    if Rules::load_from(trail) != *loaded {
+        return Err(elsewhere);
+    }
+    rules.save_to(trail, reason).map_err(|e| e.to_string())
+}
+
 impl AuditTrail {
     fn add_target(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let value = |input: &Entity<InputState>| input.read(cx).value().trim().to_string();
@@ -169,7 +188,11 @@ impl AuditTrail {
                 return;
             }
         };
-        for input in [&self.settings.address, &self.settings.token] {
+        for input in [
+            &self.settings.address,
+            &self.settings.token,
+            &self.settings.ca_file,
+        ] {
             input.update(cx, |state, cx| state.set_value("", window, cx));
         }
         let trail = self.trail.clone();
@@ -207,10 +230,16 @@ impl AuditTrail {
             let failed = |e: forward::ForwardError| ReadError::Failed(e.to_string());
             let secrets: Arc<dyn forward::SecretStore> = Arc::new(KeyringSecrets);
             let mut sent = 0;
+            let mut first_error = None;
             for target in forward::load_targets(&trail).map_err(|e| failed(e.into()))? {
-                sent += forward::push(&trail, &target, Arc::clone(&secrets))
-                    .await
-                    .map_err(failed)?;
+                // One that is down does not keep the log from the others.
+                match forward::push(&trail, &target, Arc::clone(&secrets)).await {
+                    Ok(count) => sent += count,
+                    Err(error) => first_error = first_error.or(Some(error)),
+                }
+            }
+            if let Some(error) = first_error {
+                return Err(failed(error));
             }
             Ok::<_, ReadError>(vec![deferred(
                 "workbench.audit_trail.sent_now",
@@ -249,17 +278,23 @@ impl AuditTrail {
                 return;
             }
         };
-        self.settings.rules = rules.clone();
         self.settings
             .reason
             .update(cx, |state, cx| state.set_value("", window, cx));
-        let trail = self.trail.clone();
-        self.work(cx, move || {
-            rules
-                .save_to(&trail, &reason)
-                .map(|_| vec![deferred_text("workbench.audit_trail.rules_saved")])
-                .map_err(|e| e.to_string())
-        });
+        let (trail, loaded) = (self.trail.clone(), self.settings.loaded.clone());
+        let elsewhere = text("workbench.audit_trail.rules_changed_elsewhere");
+        self.notice = None;
+        let work = move || save_over(&trail, &loaded, rules, &reason, elsewhere);
+        self.working = Some(off_thread(cx, work, |this, saved, cx| {
+            this.working = None;
+            if let Ok(saved) = &saved {
+                this.settings.rules = saved.clone();
+                this.settings.loaded = saved.clone();
+            }
+            let said = vec![deferred_text("workbench.audit_trail.rules_saved")];
+            this.finish(saved.map(|_| said), cx);
+        }));
+        cx.notify();
     }
 
     fn render_target(
@@ -310,9 +345,8 @@ impl AuditTrail {
         let busy = self.working.is_some();
         let mut targets = Vec::new();
         if let Load::Ready(log) = &self.log {
-            let newest = log.head.as_ref().map_or(0, |head| head.seq);
-            for (target, status) in &log.targets {
-                targets.push(self.render_target(newest, target, status, cx));
+            for (target, status) in &log.delivery.targets {
+                targets.push(self.render_target(log.delivery.newest, target, status, cx));
             }
         }
         let any = !targets.is_empty();
@@ -483,5 +517,24 @@ mod tests {
         ] {
             assert!(typed_rules(&rules, rows, seconds).is_err());
         }
+    }
+
+    #[test]
+    fn rules_changed_in_another_window_are_not_undone() {
+        let dir = tempfile::tempdir().unwrap();
+        let trail = Trail::new(dir.path());
+        let opened = Rules::load_from(&trail);
+        let save = |rules| save_over(&trail, &opened, rules, "test", "elsewhere".into());
+        let first = Rules {
+            block_table_export: true,
+            ..opened.clone()
+        };
+        assert_eq!(save(first.clone()).unwrap(), first);
+        let second = Rules {
+            unmask_seconds: 30,
+            ..opened.clone()
+        };
+        assert_eq!(save(second), Err("elsewhere".into()));
+        assert_eq!(Rules::load_from(&trail), first);
     }
 }

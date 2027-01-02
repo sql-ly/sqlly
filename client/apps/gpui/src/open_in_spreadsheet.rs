@@ -18,6 +18,8 @@
 //! day from sessions that ended without a clean quit.
 
 #[cfg(not(target_arch = "wasm32"))]
+use sqlly_services::audit_trail::AuditEntry;
+#[cfg(not(target_arch = "wasm32"))]
 use std::path::PathBuf;
 
 use crate::preferences::ExportPreferences;
@@ -200,7 +202,10 @@ fn write_private_temp(
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn open_temp_path(path: PathBuf) -> Result<PathBuf, sqlly_core::DisplayMessage> {
+fn open_temp_path(
+    path: PathBuf,
+    export: AuditEntry,
+) -> Result<PathBuf, sqlly_core::DisplayMessage> {
     let Some(mut cmd) = crate::reveal_path::platform_command(&path) else {
         let _ = std::fs::remove_file(&path);
         return Err(crate::localization::deferred_text(
@@ -208,7 +213,7 @@ fn open_temp_path(path: PathBuf) -> Result<PathBuf, sqlly_core::DisplayMessage> 
         ));
     };
     // It leaves SQLly here, so not without its entry.
-    if let Err(message) = crate::app::production_rules::record_saved(&path) {
+    if let Err(message) = crate::app::production_rules::record_saved(export, &path) {
         let _ = std::fs::remove_file(&path);
         return Err(message);
     }
@@ -234,9 +239,10 @@ fn open_temp_path(path: PathBuf) -> Result<PathBuf, sqlly_core::DisplayMessage> 
 pub fn write_temp_and_open(
     bytes: &[u8],
     format: ExportFormat,
+    export: AuditEntry,
 ) -> Result<PathBuf, sqlly_core::DisplayMessage> {
     let path = write_private_temp(bytes, format)?;
-    open_temp_path(path)
+    open_temp_path(path, export)
 }
 
 /// Stream a [`crate::xlsx_workbook::Workbook`] directly into a fresh private
@@ -246,6 +252,7 @@ pub fn write_temp_and_open(
 pub fn spawn_open_workbook(
     cx: &mut gpui::App,
     workbook: crate::xlsx_workbook::Workbook,
+    export: AuditEntry,
 ) -> gpui::Task<Result<PathBuf, String>> {
     use gpui::AppContext as _;
     use std::io::Write as _;
@@ -281,7 +288,7 @@ pub fn spawn_open_workbook(
             ));
         }
         drop(file);
-        open_temp_path(path)
+        open_temp_path(path, export)
     });
     cx.spawn(async move |_cx| work.await.map_err(crate::localization::message))
 }
@@ -293,6 +300,7 @@ pub fn spawn_open_workbook(
 #[cfg(not(target_arch = "wasm32"))]
 pub fn spawn_open(
     cx: &mut gpui::App,
+    export: AuditEntry,
     build: impl FnOnce() -> Option<(Vec<u8>, ExportFormat)> + Send + 'static,
 ) -> gpui::Task<Result<PathBuf, String>> {
     use gpui::AppContext as _;
@@ -304,7 +312,7 @@ pub fn spawn_open(
         let (bytes, format) = build().ok_or_else(|| {
             crate::localization::deferred_text("results.open_in_spreadsheet.empty_error")
         })?;
-        write_temp_and_open(&bytes, format)
+        write_temp_and_open(&bytes, format, export)
     });
     cx.spawn(async move |_cx| work.await.map_err(crate::localization::message))
 }

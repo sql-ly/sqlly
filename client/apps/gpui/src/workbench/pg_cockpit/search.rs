@@ -14,7 +14,7 @@ use sqlly_services::masking::MASKED;
 use sqlly_services::pg_cockpit::tuning::sample_sql;
 use sqlly_services::pg_cockpit::vectors::{
     Accuracy, Metric, QueryVector, TextQuery, VectorColumn, VectorError, VectorIndex, has_index,
-    hybrid_sql, parse_vector, read_hits, search_sql,
+    hybrid_sql, parse_vector, read_hits, script_sql, search_sql,
 };
 use sqlly_services::tool_read::ToolTable;
 
@@ -252,6 +252,19 @@ impl SearchPane {
         })
     }
 
+    /// Go by the connection and the masking rules as they are now. Says
+    /// whether they hide a column the search reads since this pane was made;
+    /// the page then replaces it.
+    fn masked_since(&mut self, cx: &Context<Self>) -> bool {
+        self.target.refresh();
+        self.hidden.refresh(&self.target.profile);
+        let (label, text) = (self.label.name(cx), self.text.name(cx));
+        [Some(&self.column.column), label.as_ref(), text.as_ref()]
+            .into_iter()
+            .flatten()
+            .any(|name| self.hidden.hides(&self.column.target, name))
+    }
+
     pub fn start(&mut self, cx: &mut Context<Self>) {
         self.asking = None;
         self.asking_sample = false;
@@ -265,10 +278,20 @@ impl SearchPane {
         }
     }
 
-    fn run(&mut self, plan: Planned, cx: &mut Context<Self>) {
-        self.result = Load::Loading;
+    fn forget_result(&mut self) {
+        self.asking = None;
+        self._work = None;
         self.grid = None;
         self.keys.clear();
+        self.result = Load::Idle;
+    }
+
+    fn run(&mut self, plan: Planned, cx: &mut Context<Self>) {
+        self.forget_result();
+        if self.masked_since(cx) {
+            return;
+        }
+        self.result = Load::Loading;
         let read = kit::run_read(
             &self.target.ctx,
             &self.target.profile,
@@ -336,7 +359,16 @@ impl SearchPane {
     fn random_row(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.asking = None;
         self.asking_sample = false;
-        let sql = sample_sql(&self.column.target, self.column.size, 1, "");
+        self.problem = None;
+        // This read takes the place of a search that still runs.
+        if self.result.is_loading() {
+            self._work = None;
+            self.result = Load::Idle;
+        }
+        if self.masked_since(cx) || self.hidden.hides_key(&self.column.target) {
+            return;
+        }
+        let sql = sample_sql(&self.column.target, self.column.size, 1, &[]);
         let window = window.window_handle();
         let read = kit::run_read(
             &self.target.ctx,
@@ -358,8 +390,11 @@ impl SearchPane {
                         });
                     }
                     None => {
-                        this.problem =
-                            Some(localization::text("workbench.pg_cockpit.search.no_row"));
+                        this.problem = Some(if this.column.size.sampled_by_page() {
+                            ui::empty_sample()
+                        } else {
+                            localization::text("workbench.pg_cockpit.search.no_row")
+                        });
                     }
                 },
                 Err(error) => this.result = Load::Error(error),
@@ -370,9 +405,11 @@ impl SearchPane {
 
     fn open_as_query(&mut self, cx: &mut Context<Self>) {
         match self.plan(cx) {
-            Ok(plan) => self
-                .target
-                .open(self.column.title(), format!("{};\n", plan.sql), cx),
+            Ok(plan) => {
+                let key = &self.column.target.key;
+                let script = script_sql(&plan.sql, key, plan.label.as_deref(), plan.hybrid);
+                self.target.open(self.column.title(), script, cx);
+            }
             Err(problem) => self.problem = Some(problem),
         }
     }
@@ -401,6 +438,7 @@ impl Render for SearchPane {
             move |source, _, cx| {
                 let _ = this.update(cx, |this: &mut Self, cx| {
                     this.source = source;
+                    this.problem = None;
                     cx.notify();
                 });
             },
@@ -414,7 +452,11 @@ impl Render for SearchPane {
             self.metric,
             move |metric, _, cx| {
                 let _ = this.update(cx, |this: &mut Self, cx| {
-                    this.metric = metric;
+                    // The distances on screen are by the other metric.
+                    if this.metric != metric {
+                        this.metric = metric;
+                        this.forget_result();
+                    }
                     cx.notify();
                 });
             },
@@ -486,11 +528,13 @@ impl Render for SearchPane {
                         })),
                 ))
             })
-            .child(ui::note(localization::text(if indexed {
-                "workbench.pg_cockpit.search.uses_index"
-            } else {
-                "workbench.pg_cockpit.search.no_index"
-            })))
+            .when(hybrid || !self.exact, |form| {
+                form.child(ui::note(localization::text(if indexed {
+                    "workbench.pg_cockpit.search.uses_index"
+                } else {
+                    "workbench.pg_cockpit.search.no_index"
+                })))
+            })
             .child(
                 ui::row()
                     .child(
@@ -569,5 +613,68 @@ impl Render for SearchPane {
                 })
                 .children(ui::grid_view(&self.grid, 300.0)),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::TestAppContext;
+
+    use super::super::test_support;
+    use super::*;
+    use crate::connection::ConnectionStore;
+
+    fn planned() -> Planned {
+        Planned {
+            sql: "SELECT 1".to_string(),
+            hybrid: false,
+            label: None,
+            passes: 0,
+        }
+    }
+
+    fn pane(
+        cx: &mut TestAppContext,
+        target: Target,
+    ) -> (gpui::WindowHandle<gpui_component::Root>, Entity<SearchPane>) {
+        test_support::mount(cx, move |window, cx| {
+            let hidden = Hidden::load(&target.profile);
+            let indexes = Arc::default();
+            SearchPane::new(target, test_support::column(), indexes, hidden, window, cx)
+        })
+    }
+
+    #[gpui::test]
+    fn a_random_row_ends_the_search_that_still_runs(cx: &mut TestAppContext) {
+        let (window, pane) = pane(cx, test_support::silent_target());
+        window
+            .update(cx, |_, window, cx| {
+                pane.update(cx, |pane, cx| {
+                    pane.run(planned(), cx);
+                    assert!(pane.result.is_loading());
+                    pane.random_row(window, cx);
+                    assert!(!pane.result.is_loading(), "Search can be clicked again");
+                })
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
+    fn a_column_masked_while_the_page_is_open_is_not_searched(cx: &mut TestAppContext) {
+        let target = test_support::silent_target();
+        let mut profile = target.profile.clone();
+        let (window, pane) = pane(cx, target);
+        profile.masking.include = vec![test_support::mask("embedding")];
+        let id = profile.id.0;
+        ConnectionStore::global().change_in_memory(id, Some(profile));
+        window
+            .update(cx, |_, _, cx| {
+                pane.update(cx, |pane, cx| {
+                    pane.run(planned(), cx);
+                    assert!(!pane.result.is_loading() && pane._work.is_none());
+                })
+            })
+            .unwrap();
+        ConnectionStore::global().change_in_memory(id, None);
     }
 }

@@ -778,7 +778,14 @@ impl LoadView {
         self.sending = Sending::Busy(0);
         self.work = CancellationToken::new();
         let (progress, mut steps) = mpsc::unbounded_channel();
-        let task = crate::tokio_handle().spawn(run::send(plan, progress, self.work.clone()));
+        let cancel = self.work.clone();
+        let (route, records) = (plan.route, plan.records);
+        let task = crate::tokio_handle().spawn(async move {
+            // The data goes out without the query services.
+            let what = format!("data sent for loading into {}", plan.table);
+            crate::app::production_rules::admit_change(&plan.profile, None, &what).await?;
+            Ok::<_, sqlly_core::DisplayMessage>(run::send(plan, progress, cancel).await)
+        });
         cx.spawn(async move |this, cx| {
             while let Some(records) = steps.recv().await {
                 let _ = this.update(cx, |this, cx| {
@@ -789,7 +796,16 @@ impl LoadView {
             let result = task.await;
             let _ = this.update(cx, |this, cx| {
                 match result {
-                    Ok(sent) => this.finished(sent, cx),
+                    Ok(Ok(sent)) => this.finished(sent, cx),
+                    Ok(Err(refusal)) => {
+                        let mut report = LoadReport::new(route, records);
+                        report.pieces.push(PieceResult::Refused {
+                            records: records.unwrap_or(0),
+                            reason: crate::localization::message(&refusal),
+                        });
+                        let trouble = None;
+                        this.finished(Sent { report, trouble }, cx);
+                    }
                     Err(error) => {
                         let mut report = LoadReport::new(Route::Queued, None);
                         report.pieces.push(PieceResult::NoAnswer {

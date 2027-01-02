@@ -565,6 +565,17 @@ struct MentionPopupState {
     selected: usize,
 }
 
+/// A question on its way to a model, to put back if it was not sent.
+#[cfg(not(target_arch = "wasm32"))]
+struct AskedQuestion {
+    prompt: String,
+    attachments: Vec<Attachment>,
+}
+
+/// A question without its MCP directives, the text the named servers gave, and
+/// the names that could not be resolved.
+type ResolvedQuestion = (String, Option<String>, Vec<String>);
+
 pub struct AiPanel {
     services: Services,
     profile: Option<ConnectionProfile>,
@@ -623,6 +634,8 @@ pub struct AiPanel {
     overflow_menu_dismiss: Option<Subscription>,
     overflow_position: Option<gpui::Point<gpui::Pixels>>,
     attachments: Vec<Attachment>,
+    #[cfg(not(target_arch = "wasm32"))]
+    asked: Option<AskedQuestion>,
     mention_popup: Option<MentionPopupState>,
     mention_candidates_cache: Vec<MentionCandidate>,
     templates_menu: Option<Entity<PopupMenu>>,
@@ -698,6 +711,8 @@ impl AiPanel {
             overflow_menu_dismiss: None,
             overflow_position: None,
             attachments: Vec::new(),
+            #[cfg(not(target_arch = "wasm32"))]
+            asked: None,
             mention_popup: None,
             mention_candidates_cache: Vec::new(),
             templates_menu: None,
@@ -1423,6 +1438,7 @@ impl AiPanel {
             Ok(pair) => pair,
             Err(message) => {
                 self.is_loading = false;
+                self.bring_back_question(cx);
                 self.messages
                     .push(ChatMessage::error(crate::localization::format(
                         "ai.panel.agent_start_failed",
@@ -1668,6 +1684,7 @@ impl AiPanel {
             }
             AgentEvent::Stopped(StopReason::ProviderError(message)) => {
                 self.finish_agent_run(cx);
+                self.bring_back_unsent(&message, cx);
                 self.messages.push(ChatMessage::error(message));
             }
             AgentEvent::Final(_) => {}
@@ -1779,16 +1796,90 @@ impl AiPanel {
             cx.notify();
             return;
         }
+        if self.is_loading {
+            return;
+        }
         #[cfg(not(target_arch = "wasm32"))]
-        let (mcp_cleaned_prompt, mcp_directive_context, mcp_unresolved) =
-            resolve_external_mcp_directives(&raw_prompt);
-        #[cfg(target_arch = "wasm32")]
-        let (mcp_cleaned_prompt, mcp_directive_context, mcp_unresolved): (
-            String,
-            Option<String>,
-            Vec<String>,
-        ) = (raw_prompt.clone(), None, Vec::new());
+        if names_mcp_directive(&raw_prompt) {
+            self.ask_mcp_servers_first(raw_prompt, window, cx);
+            return;
+        }
+        let resolved = (raw_prompt.clone(), None, Vec::new());
+        self.submit_resolved_prompt(profile, raw_prompt, resolved, window, cx);
+    }
 
+    /// Ask the MCP servers that `raw_prompt` names, away from the window's
+    /// thread, and then send the question. It stays in the box until then.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn ask_mcp_servers_first(
+        &mut self,
+        raw_prompt: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.is_loading = true;
+        cx.notify();
+        let turn = self.chat_generation;
+        let question = raw_prompt.clone();
+        let asking = crate::tokio_handle()
+            .spawn_blocking(move || resolve_external_mcp_directives(&question));
+        cx.spawn_in(window, async move |this, cx| {
+            let resolved = asking.await;
+            this.update_in(cx, |this, window, cx| {
+                // Another chat or connection since.
+                if this.chat_generation != turn {
+                    return;
+                }
+                this.is_loading = false;
+                cx.notify();
+                // The user is still writing: this is not the question any more.
+                if this.prompt.trim() != raw_prompt {
+                    return;
+                }
+                if let (Some(profile), Ok(resolved)) = (this.profile.clone(), resolved) {
+                    this.submit_resolved_prompt(profile, raw_prompt, resolved, window, cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Bring back a question that failed with `error`, if that says it was
+    /// held back.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn bring_back_unsent(&mut self, error: &str, cx: &mut Context<Self>) {
+        if sqlly_ai::outbound::NotSent::named_in(error).is_some() {
+            self.bring_back_question(cx);
+        } else {
+            self.asked = None;
+        }
+    }
+
+    /// Put the last question, and what was attached to it, back in the box,
+    /// unless the user has started another.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn bring_back_question(&mut self, cx: &mut Context<Self>) {
+        let Some(asked) = self.asked.take() else {
+            return;
+        };
+        if !self.prompt.trim().is_empty() || !self.attachments.is_empty() {
+            return;
+        }
+        self.prompt = asked.prompt;
+        self.attachments = asked.attachments;
+        self.pending_input_sync = true;
+        cx.notify();
+    }
+
+    fn submit_resolved_prompt(
+        &mut self,
+        profile: ConnectionProfile,
+        raw_prompt: String,
+        (mcp_cleaned_prompt, mcp_directive_context, mcp_unresolved): ResolvedQuestion,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let tokens = tokenize_mentions(&mcp_cleaned_prompt);
         let resolved = self.resolve_mentions(&tokens);
         let mut unresolved: Vec<String> = resolved
@@ -1811,7 +1902,7 @@ impl AiPanel {
         }
         let prompt_text = strip_mentions(&mcp_cleaned_prompt, &tokens);
         let trimmed = compose_prompt(&self.pinned_context, prompt_text.trim());
-        if trimmed.is_empty() || self.is_loading {
+        if trimmed.is_empty() {
             return;
         }
         #[cfg(not(target_arch = "wasm32"))]
@@ -1840,6 +1931,17 @@ impl AiPanel {
                 .with_arg("names", names),
             )
         };
+        let attachments = std::mem::take(&mut self.attachments);
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.asked = Some(AskedQuestion {
+                prompt: raw_prompt,
+                attachments,
+            });
+        }
+        // The browser never holds a question back.
+        #[cfg(target_arch = "wasm32")]
+        drop((raw_prompt, attachments));
         #[cfg(not(target_arch = "wasm32"))]
         if self.agent_mode
             && matches!(
@@ -1848,7 +1950,6 @@ impl AiPanel {
             )
         {
             self.chat_notice = unresolved_notice.clone();
-            self.attachments.clear();
             let cli_config = crate::local_cli_agent_config::load_local_cli_agent_config();
             if cli_config.enabled && cli_config.kind.is_some() {
                 self.submit_cli_agent_prompt(window, cx, profile, trimmed, conversation_system);
@@ -1867,7 +1968,6 @@ impl AiPanel {
         trim_transcript(&mut self.messages);
         self.is_loading = true;
         self.chat_notice = unresolved_notice;
-        self.attachments.clear();
         self.prompt.clear();
         if let Some(prompt_input) = self.inputs.as_ref().map(|i| i.prompt.clone()) {
             self.set_input_value(&prompt_input, "", window, cx);
@@ -1949,6 +2049,8 @@ impl AiPanel {
                         #[cfg(not(target_arch = "wasm32"))]
                         {
                             this.chat_abort = None;
+                            let error = result.as_ref().err().cloned().unwrap_or_default();
+                            this.bring_back_unsent(&error, cx);
                         }
                         let last_idx = this.messages.len().saturating_sub(1);
                         if let Some(msg) = this.messages.get_mut(last_idx) {
@@ -3657,10 +3759,18 @@ fn extract_mcp_resource_uris(input: &str) -> (Vec<String>, String) {
     }
 }
 
+/// Whether a question names an MCP prompt or resource.
+#[cfg(not(target_arch = "wasm32"))]
+fn names_mcp_directive(raw_prompt: &str) -> bool {
+    parse_mcp_prompt_command(raw_prompt).is_some()
+        || !extract_mcp_resource_uris(raw_prompt).0.is_empty()
+}
+
 /// Resolve `/mcp-prompt <server>:<prompt>` and `@mcp:<uri>` directives against
 /// enabled external MCP servers before sending the prompt to the AI model.
+/// Waits for the servers, so never call it on the window's thread.
 #[cfg(not(target_arch = "wasm32"))]
-fn resolve_external_mcp_directives(raw_prompt: &str) -> (String, Option<String>, Vec<String>) {
+fn resolve_external_mcp_directives(raw_prompt: &str) -> ResolvedQuestion {
     let mut working = raw_prompt.to_string();
     let mut context_blocks = Vec::new();
     let mut unresolved = Vec::new();
@@ -6743,6 +6853,65 @@ mod tests {
             assert!(panel.prompt.is_empty());
             assert_eq!(panel.chat_generation, chat_before + 1);
         });
+    }
+
+    /// The servers can take seconds to answer. No server has this name, so
+    /// none is contacted here.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[gpui::test]
+    fn the_window_does_not_wait_for_an_mcp_server(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = make_panel(cx);
+        let question = "/mcp-prompt no-server-of-this-test:p top 5 customers";
+        view.update_in(cx, |panel, window, cx| {
+            panel.set_profile(Some(test_profile()), cx);
+            panel.prompt = question.to_string();
+            panel.submit_prompt(window, cx);
+            assert!(panel.is_loading);
+            assert!(panel.messages.is_empty(), "the servers are asked first");
+            assert_eq!(panel.prompt, question);
+        });
+        for _ in 0..500 {
+            cx.run_until_parked();
+            if view.update(cx, |panel, _| !panel.messages.is_empty()) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        view.update(cx, |panel, _| {
+            assert_eq!(panel.messages[0].text, "top 5 customers");
+            assert!(panel.prompt.is_empty());
+            assert!(panel.chat_notice.is_some(), "the server was not found");
+        });
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[gpui::test]
+    fn a_question_that_was_not_sent_comes_back(cx: &mut gpui::TestAppContext) {
+        use sqlly_ai::catalog::agent::run::{AgentEvent, StopReason};
+        use sqlly_ai::outbound::NotSent;
+        let (view, cx) = make_panel(cx);
+        for (error, comes_back) in [
+            (NotSent::Declined.to_string(), true),
+            (NotSent::Offline.to_string(), true),
+            ("HTTP 500".to_string(), false),
+        ] {
+            view.update_in(cx, |panel, window, cx| {
+                panel.set_profile(Some(test_profile()), cx);
+                panel.prompt = "top 5 customers".to_string();
+                panel.attachments.push(Attachment {
+                    label: "facts".into(),
+                    text: "Table a".into(),
+                });
+                panel.submit_prompt(window, cx);
+                assert!(panel.prompt.is_empty() && panel.attachments.is_empty());
+                let stopped = AgentEvent::Stopped(StopReason::ProviderError(error.clone()));
+                let prefs = crate::preferences::AgentPreferences::load();
+                panel.apply_agent_event(stopped, &prefs, cx);
+                let expected = if comes_back { "top 5 customers" } else { "" };
+                assert_eq!(panel.prompt, expected, "{error}");
+                assert_eq!(panel.attachments.len(), usize::from(comes_back));
+            });
+        }
     }
 
     #[gpui::test]

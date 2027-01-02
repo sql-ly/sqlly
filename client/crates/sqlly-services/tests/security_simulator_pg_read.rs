@@ -208,7 +208,7 @@ async fn a_live_read_ends_cleanly_on_every_way_out() {
         .await
         .expect("read");
     assert_eq!(seen.authorization_outcome, Outcome::Allowed);
-    assert_eq!(seen.row_outcome, DataOutcome::FilteredRows);
+    assert_eq!(seen.row_outcome, DataOutcome::Unknown);
     assert_eq!(seen.observed_row_count, 1);
     unchanged("a read").await;
 

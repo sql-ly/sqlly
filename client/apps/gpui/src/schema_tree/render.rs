@@ -3093,5 +3093,10 @@ pub(crate) mod render_tests {
             );
             assert!(f32::from(t.scroll.max_offset().y) > 100.0);
         });
+
+        cx.simulate_keystrokes("escape");
+        tree.read_with(cx, |t, _| {
+            assert!(t.context_menu.is_none(), "Escape closes the menu");
+        });
     }
 }

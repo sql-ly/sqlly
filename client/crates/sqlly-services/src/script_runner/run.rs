@@ -913,7 +913,6 @@ pub async fn run_script<R: Read + Send>(
                     &mut database_changed_to,
                 )
                 .await
-                .map_err(UnitFailure::into_message)
             };
             let keep = !(cancelled || stopped_on_error);
             unseen_rollback = true;
@@ -932,9 +931,21 @@ pub async fn run_script<R: Read + Send>(
             } else {
                 match run(commit_sql()).await {
                     Ok(()) => ScriptTransaction::Committed,
-                    Err(message) => {
+                    Err(UnitFailure::NotSent(message)) => {
                         stopped_on_error = true;
                         notices.push(DisplayMessage::raw(message));
+                        if run(rollback_sql()).await.is_ok() {
+                            ScriptTransaction::RolledBack
+                        } else {
+                            notices.push(outcome_unknown());
+                            ScriptTransaction::Unknown
+                        }
+                    }
+                    Err(failure) => {
+                        // A COMMIT that was refused left it open.
+                        let _ = run(rollback_sql()).await;
+                        stopped_on_error = true;
+                        notices.push(DisplayMessage::raw(failure.into_message()));
                         notices.push(outcome_unknown());
                         ScriptTransaction::Unknown
                     }
@@ -1129,6 +1140,8 @@ fn follow_database(
 enum UnitFailure {
     /// The user stopped the run.
     Cancelled,
+    /// It could not be put on the audit log, so it was not sent.
+    NotSent(String),
     Error(String),
 }
 
@@ -1136,9 +1149,18 @@ impl UnitFailure {
     fn into_message(self) -> String {
         match self {
             Self::Cancelled => "cancelled".into(),
-            Self::Error(message) => message,
+            Self::NotSent(message) | Self::Error(message) => message,
         }
     }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+use crate::audit_trail::changes::is_not_recorded;
+
+/// The browser version keeps no audit log.
+#[cfg(target_arch = "wasm32")]
+fn is_not_recorded(_: &sqlly_core::StudioError) -> bool {
+    false
 }
 
 /// How often a running statement looks whether the user pressed Cancel.
@@ -1161,7 +1183,13 @@ async fn execute_unit(
     let handle = queries
         .execute_in_session(profile, Some(session_key), sql, 16)
         .await
-        .map_err(|e| UnitFailure::Error(e.to_string()))?;
+        .map_err(|e| {
+            if is_not_recorded(&e) {
+                UnitFailure::NotSent(e.to_string())
+            } else {
+                UnitFailure::Error(e.to_string())
+            }
+        })?;
     let task_id = handle.task_id.clone();
     let mut events = handle.events;
     loop {

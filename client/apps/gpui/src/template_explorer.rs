@@ -381,8 +381,28 @@ struct EditorPane {
     action_kinds: [bool; 4],
     /// Run immediately instead of scripting to a reviewed tab (the default).
     action_run: bool,
-    /// Keeps the Save button's enabled state live as the name is typed.
-    _name_sub: Subscription,
+    opened: EditorFields,
+    /// Keep Save and the unsaved-changes guard live while typing.
+    _subs: Vec<Subscription>,
+}
+
+/// The editor's texts, action flag, action kinds and run flag.
+type EditorFields = ([String; 4], bool, [bool; 4], bool);
+
+impl EditorPane {
+    fn fields(&self, cx: &App) -> EditorFields {
+        (
+            [
+                self.name_input.read(cx).value().to_string(),
+                self.category_input.read(cx).value().to_string(),
+                self.description_input.read(cx).value().to_string(),
+                self.body_input.read(cx).value().to_string(),
+            ],
+            self.action_enabled,
+            self.action_kinds,
+            self.action_run,
+        )
+    }
 }
 
 /// One same-height row of the template list: the template's name plus a dim
@@ -689,40 +709,49 @@ impl TemplateExplorerDialog {
             &crate::localization::text("editor.template_explorer.name_placeholder"),
             name,
         );
-        let name_sub = cx.subscribe_in(
-            &name_input,
+        let category_input = field(
             window,
-            |_this: &mut Self, _state, event: &InputEvent, _window, cx| {
-                if let InputEvent::Change = event {
-                    cx.notify();
-                }
-            },
+            cx,
+            &crate::localization::text("editor.template_explorer.category_placeholder"),
+            category,
         );
-        self.editor = Some(EditorPane {
+        let description_input = field(
+            window,
+            cx,
+            &crate::localization::text("editor.template_explorer.description_placeholder"),
+            description,
+        );
+        let body_input = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .soft_wrap(true)
+                .auto_grow(6, 12)
+                .placeholder(crate::localization::input_placeholder(
+                    window,
+                    cx,
+                    "editor.template_explorer.body_placeholder",
+                ))
+                .default_value(body)
+        });
+        let mut subs: Vec<Subscription> = [&name_input, &category_input, &description_input]
+            .into_iter()
+            .map(|input| {
+                cx.subscribe(input, |_, _, event: &InputEvent, cx| {
+                    if let InputEvent::Change = event {
+                        cx.notify();
+                    }
+                })
+            })
+            .collect();
+        subs.push(cx.subscribe(&body_input, |_, _, event: &InputEvent, cx| {
+            if let InputEvent::Change = event {
+                cx.notify();
+            }
+        }));
+        let mut editor = EditorPane {
             name_input,
-            category_input: field(
-                window,
-                cx,
-                &crate::localization::text("editor.template_explorer.category_placeholder"),
-                category,
-            ),
-            description_input: field(
-                window,
-                cx,
-                &crate::localization::text("editor.template_explorer.description_placeholder"),
-                description,
-            ),
-            body_input: cx.new(|cx| {
-                TextareaState::new(window, cx)
-                    .soft_wrap(true)
-                    .auto_grow(6, 12)
-                    .placeholder(crate::localization::input_placeholder(
-                        window,
-                        cx,
-                        "editor.template_explorer.body_placeholder",
-                    ))
-                    .default_value(body)
-            }),
+            category_input,
+            description_input,
+            body_input,
             action_enabled: template.and_then(|t| t.explorer_action.as_ref()).is_some(),
             action_kinds: template
                 .and_then(|t| t.explorer_action.as_ref())
@@ -734,8 +763,11 @@ impl TemplateExplorerDialog {
             action_run: template
                 .and_then(|t| t.explorer_action.as_ref())
                 .is_some_and(|spec| spec.mode == sqlly_services::ExplorerActionMode::Run),
-            _name_sub: name_sub,
-        });
+            opened: EditorFields::default(),
+            _subs: subs,
+        };
+        editor.opened = editor.fields(cx);
+        self.editor = Some(editor);
         cx.notify();
     }
 
@@ -849,6 +881,34 @@ impl TemplateExplorerDialog {
         cx.emit(ToolDialogEvent::Close);
     }
 
+    fn editor_changed(&self, cx: &App) -> bool {
+        self.editor
+            .as_ref()
+            .is_some_and(|editor| editor.fields(cx) != editor.opened)
+    }
+
+    /// Whether a parameter of the selected template was filled in.
+    fn values_changed(&self) -> bool {
+        self.selected_template().is_some_and(|template| {
+            template.parameters.iter().any(|parameter| {
+                self.values
+                    .get(&parameter.name)
+                    .is_some_and(|value| *value != parameter.default_value)
+            })
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn open_new_editor_for_test(
+        &mut self,
+        window: &mut Window,
+        cx: &mut gpui::Context<Self>,
+    ) -> Entity<InputState> {
+        self.open_editor(None, None, window, cx);
+        let editor = self.editor.as_ref().expect("the editor just opened");
+        editor.name_input.clone()
+    }
+
     fn on_key_down(
         &mut self,
         event: &gpui::KeyDownEvent,
@@ -858,12 +918,15 @@ impl TemplateExplorerDialog {
         if event.keystroke.key == "escape" {
             // Escape backs out of the inline editor before closing the dialog.
             // Stop propagation either way so the chrome's own escape-to-close
-            // (which would skip the editor stage) never doubles up.
+            // (which would skip the editor stage) never doubles up. What was
+            // typed stays, as in every other dialog.
             cx.stop_propagation();
             if self.editor.is_some() {
-                self.editor = None;
-                cx.notify();
-            } else {
+                if !self.editor_changed(cx) {
+                    self.editor = None;
+                    cx.notify();
+                }
+            } else if !self.values_changed() {
                 self.close(cx);
             }
         }
@@ -1208,7 +1271,8 @@ impl Render for TemplateExplorerDialog {
 
         // The escape handler rides on the body so the two-stage behavior
         // (exit the inline editor first) runs before the chrome's own
-        // escape-to-close; ✕/scrim/Close still fully close via on_close.
+        // escape-to-close; ✕/Close (and the scrim, when nothing was
+        // typed) still fully close via on_close.
         let content = div()
             .id("template-explorer-content")
             .key_context("TemplateExplorerDialog")
@@ -1256,6 +1320,8 @@ impl Render for TemplateExplorerDialog {
                     .child(error)
             }));
 
+        let dirty = self.editor_changed(cx) || self.values_changed();
+        self.frame.set_dirty(dirty);
         let mut dialog = Dialog::new("template-explorer-dialog", |this: &mut Self| {
             &mut this.frame
         })
@@ -1265,7 +1331,6 @@ impl Render for TemplateExplorerDialog {
         .easy_close(true)
         .bare_body()
         .use_default_close(self.editor.is_none())
-        .dismiss_on_scrim_click(true)
         .on_close(|this, _window, cx| this.close(cx))
         .child(content);
         for button in leading_buttons {

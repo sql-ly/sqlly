@@ -481,7 +481,7 @@ pub async fn open_via_relay(
     let token = crate::store::get_relay_token(store_access_token, app_device_id)
         .await
         .map_err(store_error_message)?;
-    let pairs = crate::store::list_relay_pairs(store_access_token)
+    let pairs = crate::store::relay_pairs_to_connect(store_access_token)
         .await
         .map_err(store_error_message)?;
 

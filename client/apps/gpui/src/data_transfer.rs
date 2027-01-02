@@ -659,6 +659,9 @@ impl DataTransferPane {
                         })
                         // As it is saved now, not as when the pane opened.
                         .map(|p| ConnectionStore::global().picked(p));
+                    if let Some(picked) = this.target_profile.clone() {
+                        this.list_as_saved(&picked, cx);
+                    }
                     if before != this.target_profile.as_ref().map(|profile| profile.id) {
                         this.target_db = None;
                         this.target_databases.clear();
@@ -796,6 +799,25 @@ impl DataTransferPane {
 
     pub fn take_last_summary(&mut self) -> Option<String> {
         self.last_summary.take()
+    }
+
+    /// The lists name the address that the picked target connects to, and the
+    /// source uses it too when it is the same connection.
+    fn list_as_saved(&mut self, picked: &ConnectionProfile, cx: &mut Context<Self>) {
+        for listed in self.profiles.iter_mut().filter(|p| p.id == picked.id) {
+            *listed = picked.clone();
+        }
+        self.selects_dirty = true;
+        let Some(shown) = self.source_profile.as_mut().filter(|p| p.id == picked.id) else {
+            return;
+        };
+        let mut now = picked.clone();
+        now.database = shown.database.clone();
+        if *shown != now {
+            *shown = now;
+            self.invalidate_tables();
+            self.load_databases(TransferSide::Source, cx);
+        }
     }
 
     fn invalidate_tables(&mut self) {
@@ -1268,11 +1290,14 @@ impl DataTransferPane {
                     });
                 },
             );
-            if let Err(refusal) = admitted {
-                self.error = Some(refusal);
-                cx.notify();
-                return;
-            }
+            let export = match admitted {
+                Ok(export) => export,
+                Err(refusal) => {
+                    self.error = Some(refusal);
+                    cx.notify();
+                    return;
+                }
+            };
 
             let chosen = self.chosen();
             self.started = Some((self.chosen_plan(), target_db.clone()));
@@ -1296,6 +1321,7 @@ impl DataTransferPane {
                     crate::tokio_handle()
                         .spawn(async move {
                             let outcome = async {
+                                export.admit().await?;
                                 let columns = source_services
                                     .metadata
                                     .list_full_columns(&source_profile, &source_db)
@@ -1328,6 +1354,7 @@ impl DataTransferPane {
             })
             .detach();
 
+            let from = format!("{}: {}", source_profile.name, tables.join(", "));
             let async_cx = cx.to_async();
             let weak_self = cx.weak_entity();
             cx.spawn(async move |_this, _cx| {
@@ -1374,13 +1401,25 @@ impl DataTransferPane {
                     crate::tokio_handle()
                         .spawn(async move {
                             let _running = running;
-                            let mut sink = match open_sink(&target_profile).await {
+                            use crate::app::production_rules::{
+                                admit_change, change_cancelled, change_failed, change_unseen,
+                            };
+                            let what = format!("transfer from {from}");
+                            let opened = match admit_change(&target_profile, None, &what).await {
+                                Ok(()) => match open_sink(&target_profile).await {
+                                    Ok(sink) => Ok(sink),
+                                    Err(error) => {
+                                        change_failed(&target_profile, None, &what).await;
+                                        Err(sqlly_core::DisplayMessage::raw(error.to_string()))
+                                    }
+                                },
+                                Err(refusal) => Err(refusal),
+                            };
+                            let mut sink = match opened {
                                 Ok(sink) => sink,
                                 Err(error) => {
                                     let outcome = TransferOutcome {
-                                        error: Some(sqlly_core::DisplayMessage::raw(
-                                            error.to_string(),
-                                        )),
+                                        error: Some(error),
                                         ..Default::default()
                                     };
                                     let _ =
@@ -1397,6 +1436,19 @@ impl DataTransferPane {
                                 cancel,
                             )
                             .await;
+                            match &outcome.error {
+                                Some(error)
+                                    if error.key()
+                                        == Some("services.transfer.errors.commit_unknown") =>
+                                {
+                                    change_unseen(&target_profile, None, &what).await;
+                                }
+                                Some(_) => change_failed(&target_profile, None, &what).await,
+                                None if outcome.cancelled => {
+                                    change_cancelled(&target_profile, None, &what).await;
+                                }
+                                None => {}
+                            }
                             // Without a word the task counts as failed.
                             if outcome.error.is_none() {
                                 reporter.end(if outcome.cancelled {
@@ -2714,5 +2766,44 @@ mod tests {
         plan.target = DatabaseType::Postgres;
         plan.target_schema = None;
         assert_eq!(route_lines(&plan, "copy"), ["shop.orders → shop.orders"]);
+    }
+
+    /// What the list says is what both sides use.
+    #[gpui::test]
+    fn a_picked_connection_is_listed_with_the_address_it_uses(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            if cx.try_global::<gpui_component::Theme>().is_none() {
+                gpui_component::init(cx);
+            }
+        });
+        let store = ConnectionStore::global();
+        let mut context = crate::tool_dialog::unreachable_tool_context(DatabaseType::SqlServer);
+        context.profile.id = sqlly_core::ConnectionId::new();
+        let mut saved = context.profile.clone();
+        store.add(saved.clone());
+        let router = ServiceRouter::new(context.services.clone());
+        let (view, cx) = cx
+            .add_window_view(|window, cx| DataTransferPane::new(context, router, None, window, cx));
+        view.update(cx, |pane, _| {
+            pane.source_profile = Some(saved.clone());
+            pane.target_profile = Some(saved.clone());
+        });
+        let before = profile_label(&saved);
+        saved.server = "localhost".into();
+        store.update(saved.id.0, saved.clone());
+        let list = view.read_with(cx, |pane, _| pane.target_profile_select.clone());
+        list.update(cx, |_, cx| {
+            cx.emit(SelectEvent::Confirm(Some(before.clone())));
+        });
+        cx.run_until_parked();
+        view.read_with(cx, |pane, _| {
+            let label = profile_label(&saved);
+            assert!(pane.profiles.iter().any(|p| profile_label(p) == label));
+            assert!(pane.profiles.iter().all(|p| profile_label(p) != before));
+            for side in [&pane.source_profile, &pane.target_profile] {
+                assert_eq!(side.as_ref().map(profile_label), Some(label.clone()));
+            }
+        });
+        store.remove(saved.id.0);
     }
 }

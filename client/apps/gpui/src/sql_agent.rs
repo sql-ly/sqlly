@@ -192,6 +192,8 @@ pub struct SqlAgentPane {
     editor_inputs: [FieldInput; 8],
     editor_values: [String; 8],
     editor_enabled: bool,
+    /// Values, enabled flag and flow as the editor was filled in.
+    editor_filled: ([String; 8], bool, JobFlowFields),
     /// On success / On failure dropdowns of the job step editor, each with
     /// the box for its Go to step target.
     flow_selects: [Entity<SelectState<Vec<String>>>; 2],
@@ -918,6 +920,7 @@ impl SqlAgentPane {
             editor_inputs,
             editor_values: std::array::from_fn(|_| String::new()),
             editor_enabled: true,
+            editor_filled: Default::default(),
             flow_selects,
             flow_step_inputs,
             flow: JobFlowFields::default(),
@@ -1349,6 +1352,14 @@ impl SqlAgentPane {
         self.fill_editor(values, flow, window, cx);
     }
 
+    fn editor_fields(&self) -> ([String; 8], bool, JobFlowFields) {
+        (
+            self.editor_values.clone(),
+            self.editor_enabled,
+            self.flow.clone(),
+        )
+    }
+
     /// Put `values` and `flow` into the shared editor controls.
     fn fill_editor(
         &mut self,
@@ -1370,6 +1381,7 @@ impl SqlAgentPane {
             input.update(cx, |input, cx| input.set_value(target.clone(), window, cx));
         }
         self.flow = flow;
+        self.editor_filled = self.editor_fields();
         cx.notify();
     }
 
@@ -2323,6 +2335,8 @@ impl Render for SqlAgentPane {
         }
 
         let focus_handle = self.focus_handle.clone();
+        let dirty = self.editing() && self.editor_fields() != self.editor_filled;
+        self.frame.set_dirty(dirty);
         let mut dialog = Dialog::new("sql-agent-pane", |this: &mut Self| &mut this.frame)
             .title(crate::localization::format(
                 "explorer.sql_agent.title",

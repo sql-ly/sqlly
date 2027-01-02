@@ -34,6 +34,7 @@ app/mod.rs new | deletes or clears files, reads no value
 app/notebook_analysis_host.rs capture_plan | reads the text of a plan
 app/notebook_analysis_host.rs collect_rows | feeds a diff cell, which hides the masked columns
 app/notebook_analysis_host.rs run_rows | feeds a diff cell, which hides the masked columns
+app/production_rules.rs note | counts the rows of a run, reads no value
 app/production_rules.rs pass | counts rows and drops those past the limit, reads no value
 app/query_history.rs dispatch_completed_run_results_persist | keeps the rows with their masks for a later view
 app/redis_intellisense.rs connect_redis_intellisense | reads what the Redis server supports
@@ -221,6 +222,7 @@ result_grid_menu/redis_keys.rs redis_selected_keys_action | reads the key names 
 results/cell_copy.rs copy_focused_cell_value | cell_copy_text masks
 results/enum_values.rs maybe_start_enum_values | finds the table of the row, shows no value
 results/excel_export.rs build_workbook_with_saved_rules | masks with apply_export_masks before the rows leave
+results/excel_export.rs row_count | counts rows, shows no value
 results/excel_export.rs snapshot_excel_workbook | counts rows or reads column names, shows no value
 results/fk_labels.rs apply_fk_labels_to_config_from_slot | unmasked_fks leaves masked columns and labels out
 results/fk_labels.rs fetch_fk_labels | unmasked_fks leaves masked columns and labels out

@@ -382,7 +382,24 @@ fn packages() -> Vec<(String, PathBuf)> {
     found
 }
 
-fn sources(dir: &Path, name: &str, out: &mut Vec<(String, String)>) {
+/// The Swift files linked into the app that can contact a host, and what for.
+const SWIFT_FILES: &[(&str, Feature)] = &[(
+    "apps/gpui/native/macos/SqllyAppStore.swift",
+    Feature::AppStore,
+)];
+
+/// Ways for Swift code to contact a host, or to have macOS do it.
+const SWIFT_NETWORK: &[&str] = &[
+    "import StoreKit",
+    "import Network",
+    "import CloudKit",
+    "import WebKit",
+    "URLSession",
+    "NWConnection",
+    "contentsOf: URL",
+];
+
+fn sources(dir: &Path, name: &str, ending: &str, out: &mut Vec<(String, String)>) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
@@ -390,8 +407,8 @@ fn sources(dir: &Path, name: &str, out: &mut Vec<(String, String)>) {
         let path = entry.expect("entry").path();
         let name = format!("{name}/{}", path.file_name().unwrap().to_string_lossy());
         if path.is_dir() {
-            sources(&path, &name, out);
-        } else if name.ends_with(".rs") {
+            sources(&path, &name, ending, out);
+        } else if name.ends_with(ending) {
             out.push((name, std::fs::read_to_string(&path).expect("source")));
         }
     }
@@ -400,7 +417,7 @@ fn sources(dir: &Path, name: &str, out: &mut Vec<(String, String)>) {
 fn all_sources() -> Vec<(String, String)> {
     let mut out = Vec::new();
     for (name, path) in packages() {
-        sources(&path.join("src"), &format!("{name}/src"), &mut out);
+        sources(&path.join("src"), &format!("{name}/src"), ".rs", &mut out);
     }
     assert!(out.len() > 500, "the source tree was not found");
     out
@@ -442,6 +459,20 @@ fn every_network_client_is_listed() {
 }
 
 #[test]
+fn swift_code_that_contacts_a_host_is_listed() {
+    let mut files = Vec::new();
+    let native = "apps/gpui/native";
+    sources(&client_dir().join(native), native, ".swift", &mut files);
+    let found: BTreeSet<&str> = files
+        .iter()
+        .filter(|(_, source)| mentions(source, SWIFT_NETWORK))
+        .map(|(name, _)| name.as_str())
+        .collect();
+    let listed: BTreeSet<&str> = SWIFT_FILES.iter().map(|(file, _)| *file).collect();
+    assert_eq!(found, listed, "say on the Privacy page what it contacts");
+}
+
+#[test]
 fn every_started_program_is_listed() {
     let listed: BTreeSet<String> = PROGRAM_FILES.iter().map(|(f, _)| f.to_string()).collect();
     let found = files_with(PROGRAMS);
@@ -469,6 +500,30 @@ fn every_started_program_is_listed() {
 fn what_connects_itself_asks_first() {
     let sources = all_sources();
     for (file, function, ask, act) in [
+        (
+            "apps/gpui/src/local_cli_agent.rs",
+            "pub async fn health_check(",
+            "permit_program(",
+            "Command::new(",
+        ),
+        (
+            "apps/gpui/src/app_store.rs",
+            "pub fn load_product(",
+            "permitted(HAS_STORE_KIT)",
+            "ffi::product(",
+        ),
+        (
+            "apps/gpui/src/app_store.rs",
+            "pub fn purchase(",
+            "permitted(HAS_STORE_KIT)",
+            "ffi::purchase(",
+        ),
+        (
+            "apps/gpui/src/app_store.rs",
+            "pub fn restore(",
+            "permitted(HAS_STORE_KIT)",
+            "ffi::restore(",
+        ),
         (
             "crates/sqlly-services/src/audit_trail/forward.rs",
             "async fn send(",
@@ -578,18 +633,21 @@ fn questions_for_the_remote_engine_ask_first() {
 fn the_calls_that_open_a_relay_count_as_a_connection() {
     let source =
         std::fs::read_to_string(client_dir().join("apps/gpui/src/store.rs")).expect("source");
-    for call in [
-        "register_app_noise_key",
-        "list_relay_endpoints",
-        "get_relay_token",
-        "list_relay_pairs",
+    // The editor shows the same lists without opening anything.
+    for (call, feature) in [
+        ("list_relay_devices", "Account"),
+        ("list_relay_pairs", "Account"),
+        ("register_app_noise_key", "RelayConnection"),
+        ("list_relay_endpoints", "RelayConnection"),
+        ("get_relay_token", "RelayConnection"),
+        ("relay_pairs_to_connect", "RelayConnection"),
     ] {
         let start = source.find(&format!("async fn {call}(")).expect(call);
         let client = &source[start..];
         let at = client.find("shared_http_client(").expect(call);
         assert!(
-            client[at..].starts_with("shared_http_client(Feature::RelayConnection)"),
-            "{call} must stay part of a connection"
+            client[at..].starts_with(&format!("shared_http_client(Feature::{feature})")),
+            "{call} must count as {feature}"
         );
     }
 }

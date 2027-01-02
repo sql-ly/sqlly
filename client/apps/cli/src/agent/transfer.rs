@@ -5,6 +5,7 @@ use crate::agent::connections::{
 use crate::agent::{CliError, ExitCode};
 use serde_json::{Value, json};
 use sqlly_services::audit_trail::rules::Rules;
+use sqlly_services::audit_trail::{AuditAction, AuditEntry, AuditError};
 use sqlly_services::metadata::{BulkColumnRow, ForeignKeyRow, PrimaryKeyRow};
 use sqlly_services::transfer::plan::{
     NameCasing, TransferColumn, TransferMode, TransferPlan, TransferTable, chosen_parents,
@@ -104,8 +105,13 @@ async fn run_inner(args: TransferArgs) -> Result<TransferOutcome, CliError> {
     let casing = parse_casing(&args.casing)?;
     let parsed_tables = parse_tables(&args.tables)?;
 
-    let refused = source_refused(&store, &source_profile, &Rules::load());
-    admit_source(refused, &source_profile, &args.tables)?;
+    admit_source(
+        &Rules::load(),
+        counts_as_production(&store, &source_profile),
+        &source_profile,
+        &args.tables,
+        sqlly_services::audit_trail::record,
+    )?;
     // There the database is where the rows go, so it has to be known.
     let typed = args
         .target_schema
@@ -172,23 +178,22 @@ async fn run_inner(args: TransferArgs) -> Result<TransferOutcome, CliError> {
     Ok(outcome)
 }
 
-/// Whether the Production rules keep whole tables in `source`.
-fn source_refused(
-    store: &StoreFile,
-    source: &sqlly_core::ConnectionProfile,
-    rules: &Rules,
-) -> bool {
-    rules.blocks_table_export(is_production(store, source) || inherited_safety(store, source).0)
+/// Whether the Production rules treat `source` as production.
+fn counts_as_production(store: &StoreFile, source: &sqlly_core::ConnectionProfile) -> bool {
+    is_production(store, source) || inherited_safety(store, source).0
 }
 
 /// Put on record that whole tables leave `source`, or that they may not.
+/// Where the rules ask for a record nothing leaves without one; elsewhere a
+/// warning is enough.
 fn admit_source(
-    refused: bool,
+    rules: &Rules,
+    production: bool,
     source: &sqlly_core::ConnectionProfile,
     tables: &[String],
+    record: impl FnOnce(AuditEntry) -> Result<(), AuditError>,
 ) -> Result<(), CliError> {
-    use sqlly_services::audit_trail::{AuditAction, AuditEntry, record};
-
+    let refused = rules.blocks_table_export(production);
     let action = if refused {
         AuditAction::Refusal
     } else {
@@ -204,7 +209,16 @@ fn admit_source(
             Some("change that in the app, under Audit Trail".into()),
         ));
     }
-    recorded.map_err(|e| CliError::io(format!("not run, it cannot be recorded: {e}")))
+    match recorded {
+        Err(e) if rules.records_statements(production) => {
+            Err(CliError::io(format!("not run, it cannot be recorded: {e}")))
+        }
+        Err(e) => {
+            eprintln!("warning: this transfer is missing from the audit log: {e}");
+            Ok(())
+        }
+        Ok(()) => Ok(()),
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -422,6 +436,7 @@ fn print_json<T: serde::Serialize>(value: &T) {
 mod tests {
     use super::*;
     use sqlly_core::{ConnectionEnvironment, ConnectionProfile, SecretProvider, SecretRef};
+    use sqlly_services::audit_trail::rules::Scope;
 
     #[test]
     fn a_table_gets_the_name_the_server_uses() {
@@ -530,13 +545,49 @@ mod tests {
             projects: Vec::new(),
         };
         assert!(is_production(&store, &profile));
-        // Nor do whole tables leave it once the rule is on.
-        let mut rules = Rules::strict();
-        assert!(source_refused(&store, &profile, &rules));
-        rules.block_table_export = false;
-        assert!(!source_refused(&store, &profile, &rules));
-        assert!(!source_refused(&store, &profile, &Rules::default()));
+        assert!(counts_as_production(&store, &profile));
         profile.environment = ConnectionEnvironment::default();
-        assert!(!source_refused(&store, &profile, &Rules::strict()));
+        assert!(!counts_as_production(&store, &profile));
+    }
+
+    #[test]
+    fn a_source_needs_its_record_where_the_rules_ask_for_one() {
+        let source = ConnectionProfile::sql_login(
+            "source",
+            "localhost",
+            "sa",
+            SecretRef {
+                provider: SecretProvider::InMemory,
+                key: String::new(),
+            },
+        );
+        let tables = ["dbo.Orders".to_string()];
+        let admit = |rules: &Rules, production, written: Result<(), AuditError>| {
+            let mut action = None;
+            let admitted = admit_source(rules, production, &source, &tables, |entry| {
+                action = Some(entry.action);
+                written
+            });
+            (admitted.is_ok(), action.unwrap())
+        };
+        let lost = || Err(AuditError::Busy);
+        let usual = Rules::default();
+        assert_eq!(admit(&usual, true, Ok(())), (true, AuditAction::Export));
+        assert_eq!(admit(&usual, true, lost()), (false, AuditAction::Export));
+        // A test database is not held up by a log that cannot be written.
+        assert_eq!(admit(&usual, false, lost()), (true, AuditAction::Export));
+        let everywhere = Rules {
+            record_statements: Scope::Everywhere,
+            ..Rules::default()
+        };
+        assert_eq!(
+            admit(&everywhere, false, lost()),
+            (false, AuditAction::Export)
+        );
+        // Whole tables do not leave production once that rule is on.
+        let mut strict = Rules::strict();
+        assert_eq!(admit(&strict, true, Ok(())), (false, AuditAction::Refusal));
+        strict.block_table_export = false;
+        assert_eq!(admit(&strict, true, Ok(())), (true, AuditAction::Export));
     }
 }

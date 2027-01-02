@@ -1,5 +1,7 @@
 //! `sqlly-cli team viewer-run`, the way a team server starts it.
 
+mod own_audit_folder;
+
 use std::io::Write as _;
 use std::path::Path;
 use std::process::{Command, Stdio};

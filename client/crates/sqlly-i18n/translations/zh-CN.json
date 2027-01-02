@@ -63854,6 +63854,10 @@
           "rate_limited": {
             "value": "{provider_name} 正在限制请求频率。请稍等片刻再重试。",
             "location": "Settings → AI → Cloud → Profile details: status error shown after Fetch models when the provider answers HTTP 429 (too many requests); {provider_name} is the profile name."
+          },
+          "redirected": {
+            "location": "Settings → AI → Cloud → Profile details: status error shown after Fetch models or Test latency when the provider answers with a redirect to another host, port or scheme. {from} and {to} are web addresses such as https://api.example.com. Nothing was sent to {to}.",
+            "value": "{from} 将请求重定向到了 {to}。SQLLY 已就此停止，没有向新地址发送任何内容。如果该地址正确，请将其填写为基础 URL。"
           }
         },
         "openai_compatible_reasoning": {
@@ -67625,11 +67629,11 @@
           "location": "Settings → AI → MCP → Which tables AI may read: small hint below the deny patterns input that says what a pattern without a dot covers and what happens with views. hr and *.hr are example patterns and stay as they are."
         },
         "table_rules_scope": {
-          "value": "这些模式适用于通过 MCP 连接的代理、AI 面板中的代理模式以及笔记本中的 AI 单元格。聊天提问、SQL 生成和补全仍可能使用被拒绝的表的名称。代理模式和笔记本遵循此页面上的规则，但不遵循 .sqlly-mcp.json 文件中的规则。",
+          "value": "这些模式适用于通过 MCP 连接的代理、AI 面板中的代理模式以及笔记本中的 AI 单元格。聊天提问、SQL 生成和补全仍可能使用被拒绝的表的名称和列。代理模式和笔记本遵循此页面上的规则，但不遵循 .sqlly-mcp.json 文件中的规则。",
           "location": "Settings → AI → MCP → Which tables AI may read: text below the heading that says which AI features follow the lists. .sqlly-mcp.json is a file name and stays as it is."
         },
         "table_rules_scope_app_store": {
-          "value": "这些模式适用于 AI 面板中的代理模式以及笔记本中的 AI 单元格。聊天提问、SQL 生成和补全仍可能使用被拒绝的表的名称。",
+          "value": "这些模式适用于 AI 面板中的代理模式以及笔记本中的 AI 单元格。聊天提问、SQL 生成和补全仍可能使用被拒绝的表的名称和列。",
           "location": "Mac App Store edition → Settings → AI → MCP → Which tables AI may read: text below the heading that says which AI features follow the lists. Other apps can't connect to this edition over MCP, so it doesn't mention them."
         },
         "http_access": {
@@ -118310,8 +118314,8 @@
         "location": "Workbench → Privacy tab → Offline mode section: note when an environment variable turned offline mode on."
       },
       "settings_unreadable": {
-        "value": "无法读取已保存的隐私设置，因此已开启离线模式。请在此更改一项设置以重新保存。（{error}）",
-        "location": "Workbench → Privacy tab: warning when the saved privacy settings are damaged."
+        "location": "Workbench → Privacy tab: warning when the saved privacy settings are damaged.",
+        "value": "无法读取已保存的隐私设置，因此已开启离线模式。请在此更改一项设置以重新保存。另一项设置将恢复默认值：离线模式关闭，或显示每次会话的首个 AI 请求。（{error}）"
       },
       "save_failed": {
         "value": "未保存：{error}",
@@ -118326,8 +118330,8 @@
         "location": "Workbench → Privacy tab → Show AI requests before sending section: explanation above the preview choices."
       },
       "preview_limits": {
-        "value": "在第一个选项下，命令行会直接发送而不询问。对于通过中继或桥接的连接，AI 问题由那一端设置的 AI 提供商回答，因此此处不显示其文本。",
-        "location": "Workbench → Privacy tab → Show AI requests before sending section: which requests are not shown."
+        "location": "Workbench → Privacy tab → Show AI requests before sending section: which requests are not shown.",
+        "value": "在第一个选项下，命令行会直接发送而不询问。对于通过中继或桥接的连接，AI 问题由那一端设置的 AI 提供商回答，因此此处不显示其文本。问题中指定的 MCP 服务器会在显示请求之前先被访问。"
       },
       "preview_first_time": {
         "value": "每次会话中首个离开本机的请求",
@@ -118362,7 +118366,7 @@
         "location": "Workbench → Privacy tab: heading of the table of features that can contact a host."
       },
       "features_note": {
-        "value": "AI 功能的主机为您当前设置中的主机。",
+        "value": "AI 功能的主机为您当前设置中的主机。在 MCP 设置中禁止 AI 读取的表，其名称和列仍可能随聊天问题、SQL 生成和补全一起发送。",
         "location": "Workbench → Privacy tab: note above the feature table."
       },
       "column_feature": {
@@ -118478,8 +118482,8 @@
         "location": "Workbench → Privacy tab → AI requests this session section: heading of the list of AI requests."
       },
       "requests_note": {
-        "value": "SQLly 自身发送的每个请求的文本。此处不显示 Claude Code、Codex 和 LanceDB 重排序发送的内容。",
-        "location": "Workbench → Privacy tab → AI requests this session section: note above the list of AI requests."
+        "location": "Workbench → Privacy tab → AI requests this session section: note above the list of AI requests.",
+        "value": "SQLly 自身发送的每个请求的文本。此处不显示 Claude Code 和 Codex 发送的内容。"
       },
       "requests_empty": {
         "value": "暂无 AI 请求。",
@@ -118812,6 +118816,18 @@
       "not_sent_paused": {
         "value": "未发送：“隐私”设置为先显示 AI 请求，而此功能会自行发送。请在“隐私”中允许它在本次会话中发送。",
         "location": "Tools → Privacy → AI chat: error shown when a feature that sends on its own waits, because Privacy is set to show AI requests first (not_sent_paused)."
+      },
+      "app_store_name": {
+        "location": "Workbench → Privacy tab → What can contact a host table: feature name: App Store purchase.",
+        "value": "App Store 购买"
+      },
+      "app_store_sends": {
+        "location": "Workbench → Privacy tab → What can contact a host table: what the feature sends: row of the feature app_store.",
+        "value": "获取价格、购买和恢复许可证的请求，由 macOS 使用您的 Apple 账户发送"
+      },
+      "rule_app_store": {
+        "location": "Workbench → Privacy tab → What can contact a host table, \"In offline mode\" cell: what offline mode does to the feature App Store purchase.",
+        "value": "获取价格、购买和恢复会停止。macOS 仍可能就购买事宜联系 App Store"
       }
     },
     "boards": {
@@ -122329,6 +122345,10 @@
         "needs_version": {
           "value": "这需要 {extension} {version} 或更高版本。",
           "location": "Tools → PostgreSQL Cockpit → PostgreSQL Cockpit tab: The installed extension is too old"
+        },
+        "empty_sample": {
+          "location": "Tools → PostgreSQL Cockpit → PostgreSQL Cockpit tab: Vectors, after Random row or Measure recall, when the sample of a large table was empty",
+          "value": "SQLLY 查看了这个大表的一小部分样本，没有找到合适的行。请重试。"
         }
       },
       "extensions": {
@@ -122903,6 +122923,10 @@
         "name_needed": {
           "value": "针对其他数据库的任务需要名称。",
           "location": "Tools → PostgreSQL Cockpit → PostgreSQL Cockpit tab: A job for another database needs a name"
+        },
+        "no_execute_right": {
+          "location": "Tools → PostgreSQL Cockpit → PostgreSQL Cockpit tab: Scheduled jobs, above the buttons of a job and in the editor of a new one: the server said the role may not run the function the script calls; {function} is its name",
+          "value": "您的角色 {role} 没有 {function} 的 EXECUTE 权限，因此服务器会拒绝该脚本。管理员可以授予此权限。"
         }
       },
       "policies": {
@@ -123490,8 +123514,8 @@
         "location": "Audit Trail → Production rules: button that saves the rules"
       },
       "not_covered": {
-        "value": "以下操作不受限制也不会记录：执行计划、笔记本分析、AI 助手和 MCP 的读取、资源管理器和其他工具的读取，以及 query、notebook 和 transfer 之外的 sqlly-cli 命令。复制到剪贴板不会记录。列取消脱敏期间，复制、导出和图表中也会显示其内容。",
-        "location": "Audit Trail → Production rules: line under the summary, naming what the rules and the log leave out"
+        "location": "Audit Trail → Production rules: line under the summary, naming what the rules and the log leave out",
+        "value": "以下操作不受限制也不会记录：读取语句的执行计划、笔记本分析、AI 助手和 MCP 的读取、资源管理器和其他工具的读取，以及 query、notebook、boards 和 transfer 之外的 sqlly-cli 命令。复制到剪贴板不会记录。列取消脱敏期间，复制、导出和图表中也会显示其内容。结束或撤销某项操作的语句（例如 ROLLBACK）即使无法写入审计日志也会执行。在 PL/SQL 调试器、LanceDB 页面、Fabric Studio 和报表服务器上所做的更改不会记录。失败、被取消或 SQLLY 未看到其结束的更改会有第二条记录说明这一点。"
       },
       "rules_unsaved": {
         "value": "限制已关闭。生产环境中的语句会被记录，但不会截断结果，也不会拒绝导出。要启用某项限制，请在下方设置，填写原因，然后按“保存规则”。",
@@ -123504,6 +123528,18 @@
       "rules_unreadable": {
         "value": "无法读取已保存的规则，因此采用严格规则：生产结果在 10,000 行处停止，并拒绝从生产环境导出表和转储。请检查下方的规则并重新保存。",
         "location": "Audit Trail → Production rules: error when the saved rules file is damaged or cannot be opened"
+      },
+      "size": {
+        "location": "Workbench → Audit Trail tab: label of the card that shows how much disk space the log takes.",
+        "value": "大小"
+      },
+      "rules_changed_elsewhere": {
+        "location": "Audit Trail → Production rules: error after Save when another window or program changed the rules since this tab read them",
+        "value": "规则在此期间已在别处更改。请关闭此标签页并重新打开，然后再进行更改。"
+      },
+      "targets_unreadable": {
+        "location": "Main window → Status bar: when the list of addresses the audit log is sent to cannot be read; {error} is the technical reason.",
+        "value": "无法读取目标地址列表，因此审计日志未发送：{error}"
       }
     },
     "publish": {

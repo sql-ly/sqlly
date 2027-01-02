@@ -1,6 +1,8 @@
 //! `sqlly-cli migration-check` through the binary, over two temporary SQLite
 //! files: the documented exit codes, the files it writes and resume.
 
+mod own_audit_folder;
+
 use std::path::PathBuf;
 use std::process::Command;
 

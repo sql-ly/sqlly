@@ -79,13 +79,26 @@ pub fn sweep(index: &VectorIndex, k: usize) -> Vec<SearchSetting> {
         .collect()
 }
 
+/// Rows a sample by page reads at least: a page holds many rows or few, and a
+/// sample of less than one page is often empty.
+const MIN_SAMPLED: usize = 1_000;
+
 /// Keys of random rows. A large table is sampled by page, which is fast and
-/// takes neighbours in storage together. `more` goes behind the key in the
-/// select list.
-pub fn sample_sql(target: &VectorTarget, size: TableSize, count: usize, more: &str) -> String {
+/// takes neighbours in storage together. `more` is read next to the key: SQL
+/// over the table's columns, and the name of each.
+///
+/// Only the picked rows are turned into text. A long vector is stored outside
+/// its row, so the others are not read.
+pub fn sample_sql(
+    target: &VectorTarget,
+    size: TableSize,
+    count: usize,
+    more: &[(&str, &str)],
+) -> String {
     let by_page = match size.rows {
         Some(rows) if size.sampled_by_page() => {
-            let percent = (count as f64 * 5_000.0 / rows as f64).clamp(0.001, 100.0);
+            let sampled = count.saturating_mul(10).max(MIN_SAMPLED);
+            let percent = (sampled as f64 * 100.0 / rows as f64).clamp(0.0001, 100.0);
             format!(" TABLESAMPLE SYSTEM ({percent:.4})")
         }
         _ => String::new(),
@@ -95,9 +108,19 @@ pub fn sample_sql(target: &VectorTarget, size: TableSize, count: usize, more: &s
         .as_ref()
         .map(|p| format!(" AND ({p})"))
         .unwrap_or_default();
+    let mut parts = target.key.parts();
+    parts.extend(
+        more.iter()
+            .map(|(expr, name)| (expr.to_string(), name.to_string())),
+    );
+    let list = |part: &dyn Fn(&(String, String)) -> String| {
+        parts.iter().map(part).collect::<Vec<_>>().join(", ")
+    };
     format!(
-        "SELECT {}{more} FROM {}{by_page} WHERE {} IS NOT NULL{partial} ORDER BY random() LIMIT {count}",
-        target.key.select_list(),
+        "SELECT {} FROM (SELECT {} FROM {}{by_page} WHERE {} IS NOT NULL{partial} \
+         ORDER BY random() LIMIT {count}) AS sampled",
+        list(&|(_, name)| format!("{name}::text AS {name}")),
+        list(&|(expr, name)| format!("{expr} AS {name}")),
         target.table_sql(),
         target.expr,
     )
@@ -239,20 +262,30 @@ impl RecallReport {
 
 /// Measure `index`. With `settings` empty only the session's own setting is
 /// measured, by plain reads. Otherwise the user agreed to the settings, and
-/// each one gets a connection of its own.
+/// each one gets a connection of its own. `locked`: the connection is marked
+/// production or limited to reads, so its settings stay as they are.
+// Each argument is a different thing the measurement needs.
+#[allow(clippy::too_many_arguments)]
 pub async fn measure_recall(
     executor: Arc<dyn QueryExecutor>,
     profile: ConnectionProfile,
     index: VectorIndex,
     k: usize,
     settings: Vec<SearchSetting>,
+    locked: bool,
     mask: ErrorMask,
     cancel: CancellationToken,
 ) -> Result<RecallReport, ReadError> {
+    if locked && !settings.is_empty() {
+        return Err(ReadError::NotARead(
+            "the connection is marked production or limited to reads, and this changes settings"
+                .to_string(),
+        ));
+    }
     // The searches hold keys read from the table. This names the same columns
     // without a value, so an error cannot keep a key because a search said it.
-    let expr = format!(", {}", index.target.expr);
-    let names = sample_sql(&index.target, index.size, SAMPLE_QUERIES, &expr);
+    let more = [(index.target.expr.as_str(), "embedding")];
+    let names = sample_sql(&index.target, index.size, SAMPLE_QUERIES, &more);
     measure(executor, profile, index, k, settings, cancel)
         .await
         .map_err(|error| mask.error(&names, error))
@@ -270,7 +303,7 @@ async fn measure(
     let sample = read_table(
         executor.clone(),
         &profile,
-        &sample_sql(target, index.size, SAMPLE_QUERIES, ""),
+        &sample_sql(target, index.size, SAMPLE_QUERIES, &[]),
         SAMPLE_QUERIES,
         &cancel,
     )
@@ -295,13 +328,21 @@ async fn measure(
 
     let mut measurements = Vec::new();
     if settings.is_empty() {
+        // The plan only, so nothing runs twice.
+        let explain = format!("EXPLAIN (FORMAT JSON) {planned}");
+        let plan = match read_table(executor.clone(), &profile, &explain, 10_000, &cancel).await {
+            Ok(plan) => plan_text(&plan),
+            Err(ReadError::Cancelled) => return Err(ReadError::Cancelled),
+            Err(_) => String::new(),
+        };
+        let plan = PlanFacts::parse(&plan, &index.name, index.partitioned);
         let found = read_table(executor, &profile, &planned, cap, &cancel).await?;
         let found = read_neighbours(&found, &target.key, &queries);
         measurements.push(Measurement {
             setting: None,
             recall: recall(&truth, &found, k),
             average_ms: None,
-            used_index: None,
+            used_index: plan.used_index,
             best_trade: false,
         });
     } else {
@@ -367,6 +408,13 @@ fn measured_batch(setting: SearchSetting, select: &str, already_wrapped: bool) -
     }
 }
 
+fn plan_text(table: &ToolTable) -> String {
+    (0..table.rows.len())
+        .filter_map(|row| cell(table, row, "QUERY PLAN"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 async fn run_with_setting(
     executor: &dyn QueryExecutor,
     profile: &ConnectionProfile,
@@ -387,10 +435,7 @@ async fn run_with_setting(
     let mut plan = String::new();
     for table in tables {
         if table.column(&["QUERY PLAN"]).is_some() {
-            plan = (0..table.rows.len())
-                .filter_map(|row| cell(&table, row, "QUERY PLAN"))
-                .collect::<Vec<_>>()
-                .join("\n");
+            plan = plan_text(&table);
         } else if table.column(&["distance"]).is_some() {
             found = Some(table);
         }
@@ -529,6 +574,11 @@ pub fn suggested_lists(rows: Option<u64>) -> u32 {
 const MAX_VECTOR: u32 = 2_000;
 const MAX_HALFVEC: u32 = 4_000;
 
+const WRITES_WAIT: &str =
+    "-- Writes to the table wait until this is done. Run it at a quiet time.\n";
+const ALL_WAIT: &str = "-- Reads and writes of the table wait until this is done. It cannot start \
+                        while a transaction is using the table.\n";
+
 pub fn create_index_script(
     column: &VectorColumn,
     draft: &IndexDraft,
@@ -597,13 +647,13 @@ pub fn create_index_script(
         }
     };
     // A partitioned table takes no CONCURRENTLY.
-    let concurrently = if column.partitioned {
-        ""
+    let (note, concurrently) = if column.partitioned {
+        (WRITES_WAIT, "")
     } else {
-        "CONCURRENTLY "
+        ("", "CONCURRENTLY ")
     };
     Ok(format!(
-        "CREATE INDEX {concurrently}ON {} USING {method} ({key} {}.{}) WITH ({options});\n",
+        "{note}CREATE INDEX {concurrently}ON {} USING {method} ({key} {}.{}) WITH ({options});\n",
         target.table_sql(),
         ident(&target.ext_schema),
         ident(&draft.metric.opclass(kind)),
@@ -620,24 +670,24 @@ pub fn rebuild_script(index: &VectorIndex, server_version: u32) -> Option<String
     if index.partitioned && server_version < 140_000 {
         return None;
     }
-    let concurrently = if server_version >= 120_000 {
-        "CONCURRENTLY "
+    let (note, concurrently) = if server_version >= 120_000 {
+        ("", "CONCURRENTLY ")
     } else {
-        ""
+        (ALL_WAIT, "")
     };
     Some(format!(
-        "REINDEX INDEX {concurrently}{};\n",
+        "{note}REINDEX INDEX {concurrently}{};\n",
         index_path(index)
     ))
 }
 
 pub fn drop_script(index: &VectorIndex) -> String {
-    let concurrently = if index.partitioned {
-        ""
+    let (note, concurrently) = if index.partitioned {
+        (ALL_WAIT, "")
     } else {
-        "CONCURRENTLY "
+        ("", "CONCURRENTLY ")
     };
-    format!("DROP INDEX {concurrently}{};\n", index_path(index))
+    format!("{note}DROP INDEX {concurrently}{};\n", index_path(index))
 }
 
 #[cfg(test)]
@@ -682,6 +732,7 @@ mod tests {
                 hnsw(),
                 10,
                 settings,
+                false,
                 mask_of("id"),
                 stop,
             );
@@ -689,6 +740,40 @@ mod tests {
             assert!(matches!(error, ReadError::Failed(_)), "{error}");
             assert!(!error.to_string().contains("hunter2"), "{error}");
         }
+    }
+
+    #[tokio::test]
+    async fn a_locked_connection_keeps_its_settings_and_nothing_is_sent() {
+        use crate::tool_read::test_support::{Failing, mask_of, postgres};
+        let hnsw = || index(IndexMethod::Hnsw, &[]);
+        for (settings, refused) in [(sweep(&hnsw(), 10), true), (Vec::new(), false)] {
+            // It answers every statement with this error.
+            let server = Failing::new(Vec::new(), "sent");
+            let stop = CancellationToken::new();
+            let mask = mask_of("other");
+            let error = measure_recall(server, postgres(), hnsw(), 10, settings, true, mask, stop)
+                .await
+                .unwrap_err();
+            assert_eq!(matches!(error, ReadError::NotARead(_)), refused, "{error}");
+        }
+    }
+
+    #[test]
+    fn a_sample_of_a_large_table_takes_enough_pages_to_find_a_row() {
+        let target = column().target;
+        let percent = |count: usize, rows: u64| {
+            let size = TableSize {
+                rows: Some(rows),
+                bytes: None,
+            };
+            let sql = sample_sql(&target, size, count, &[]);
+            let (_, rest) = sql.split_once("TABLESAMPLE SYSTEM (").unwrap();
+            rest.split_once(')').unwrap().0.parse::<f64>().unwrap()
+        };
+        assert!(percent(1, 10_000_000) >= 0.01);
+        assert!(percent(1, 100_000_000) >= 0.001);
+        // A map of 2,000 points looks at 20,000 rows.
+        assert!(percent(2_000, 10_000_000) <= 0.2);
     }
 
     #[test]
@@ -712,12 +797,12 @@ mod tests {
         assert!(exact.contains("+ 0::float8"));
         assert!(!planned.contains("+ 0::float8"));
         assert!(planned.contains("LIMIT 6"));
-        assert_read(&sample_sql(&target, TableSize::default(), 20, ""));
+        assert_read(&sample_sql(&target, TableSize::default(), 20, &[]));
         let big = TableSize {
             rows: Some(10_000_000),
             bytes: None,
         };
-        assert!(sample_sql(&target, big, 20, "").contains("TABLESAMPLE SYSTEM (0.0100)"));
+        assert!(sample_sql(&target, big, 20, &[]).contains("TABLESAMPLE SYSTEM (0.0100)"));
 
         let setting = SearchSetting {
             method: IndexMethod::Hnsw,
@@ -857,9 +942,14 @@ mod tests {
         let sql = |index: &VectorIndex, version| rebuild_script(index, version);
         assert_eq!(
             sql(&index, 110_000).unwrap(),
-            "REINDEX INDEX \"app\".\"docs_idx\";\n"
+            format!("{ALL_WAIT}REINDEX INDEX \"app\".\"docs_idx\";\n")
         );
+        assert!(!drop_script(&index).contains("--"));
         index.partitioned = true;
+        assert_eq!(
+            drop_script(&index),
+            format!("{ALL_WAIT}DROP INDEX \"app\".\"docs_idx\";\n")
+        );
         assert_eq!(sql(&index, 130_000), None);
         assert_eq!(
             sql(&index, 140_000).unwrap(),

@@ -2294,6 +2294,10 @@ impl AppView {
             tokio::sync::oneshot::channel::<Option<sqlly_services::RunFailure>>();
         #[cfg(not(target_arch = "wasm32"))]
         let engine_kind = profile.database_type.connection_kind();
+        // Set when the statement could not be put on record, before its error
+        // is sent.
+        let unsent = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let set_unsent = unsent.clone();
         // Whether a run that worked still has to be committed.
         #[cfg(not(target_arch = "wasm32"))]
         let (open_tx, mut open_rx) = tokio::sync::oneshot::channel::<bool>();
@@ -2301,12 +2305,10 @@ impl AppView {
         cx.background_spawn(async move {
             crate::tokio_handle()
                 .spawn(async move {
-                    let run = services.queries.execute_for_grid(
-                        &profile,
-                        tab_lane.as_deref(),
-                        &sql,
-                        row_buffer,
-                    );
+                    // `started` puts it on record, and its end.
+                    let queries = sqlly_services::query::recorded_by_caller(&services.queries);
+                    let run =
+                        queries.execute_for_grid(&profile, tab_lane.as_deref(), &sql, row_buffer);
                     match started.run(run).await {
                         Ok(handle) => {
                             let _ = id_tx.send(handle.task_id.clone());
@@ -2341,6 +2343,9 @@ impl AppView {
                             }));
                         }
                         Err(e) => {
+                            if matches!(e, super::production_rules::NotRun::NotRecorded(_)) {
+                                set_unsent.store(true, std::sync::atomic::Ordering::SeqCst);
+                            }
                             #[cfg(not(target_arch = "wasm32"))]
                             let _ = failure_tx.send(Some(match &e {
                                 super::production_rules::NotRun::NotRecorded(_) => {
@@ -2432,6 +2437,7 @@ impl AppView {
             let mut last_error: Option<String> = None;
             let mut saw_cancel = false;
             let mut affected_rows: Option<u64> = None;
+            let mut tally = super::production_rules::RowTally::default();
             let mut located = false;
             const MAX_EVENT_BATCH: usize = 64;
             let mut raw_batch: Vec<sqlly_services::QueryEvent> =
@@ -2541,6 +2547,7 @@ impl AppView {
                             elapsed_ms: elapsed,
                         };
                     }
+                    tally.note(&event);
                     match &event {
                         sqlly_services::QueryEvent::Error { message } => {
                             log.log_error("query", message);
@@ -2782,9 +2789,28 @@ impl AppView {
                             affected_rows,
                             rollback_sql: None,
                         });
-                    let rows = affected_rows
-                        .unwrap_or_else(|| results_entity.read(cx).total_rows() as u64);
-                    this.statement_finished(statement, history_outcome, rows, cx);
+                    #[cfg(not(target_arch = "wasm32"))]
+                    let failure = failure_rx.try_recv().ok().flatten();
+                    #[cfg(not(target_arch = "wasm32"))]
+                    let surely_failed = matches!(
+                        failure,
+                        Some(
+                            sqlly_services::RunFailure::Answered
+                                | sqlly_services::RunFailure::NotSent
+                        )
+                    );
+                    #[cfg(target_arch = "wasm32")]
+                    let surely_failed = true;
+                    let logged = super::production_rules::known_outcome(
+                        history_outcome,
+                        completed_ms.is_some(),
+                        surely_failed,
+                    );
+                    let rows = affected_rows.unwrap_or_else(|| tally.total());
+                    // What never started has no end either.
+                    if !unsent.load(std::sync::atomic::Ordering::SeqCst) {
+                        this.statement_finished(statement, logged, rows, cx);
+                    }
                     // Even a failed or cancelled batch may have committed
                     // its DDL before stopping, so refresh regardless.
                     if changes_schema {
@@ -2902,7 +2928,7 @@ impl AppView {
                         if let Some(error) = &last_error {
                             this.agent_write_run_failed(
                                 &tab_id_for_pump,
-                                failure_rx.try_recv().ok().flatten(),
+                                failure,
                                 &agent_profile,
                                 &locate_sql,
                                 error,

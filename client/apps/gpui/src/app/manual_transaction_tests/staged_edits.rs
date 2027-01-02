@@ -526,6 +526,10 @@ fn staged_edits_outlive_a_run_in_the_same_place(cx: &mut TestAppContext) {
 /// The value is read again for the file, whatever the grid shows of it.
 #[gpui::test]
 fn a_value_masked_meanwhile_is_not_written_to_a_file(cx: &mut TestAppContext) {
+    // No export starts once another test has quit the app.
+    if crate::fs_safe::passed_in_a_process_of_its_own() {
+        return;
+    }
     let dir = tempfile::tempdir().unwrap();
     for masked in ["never", "while a file is chosen", "while signing in"] {
         let mut grid = Grid::open(&mut *cx);
@@ -570,7 +574,15 @@ fn a_value_masked_meanwhile_is_not_written_to_a_file(cx: &mut TestAppContext) {
                 sign_in(app, None, cx);
             }
         });
-        grid.waits();
+        // The file is written on another thread.
+        let refused = crate::localization::text("shell.cells.masked_not_saved");
+        for _ in 0..200 {
+            grid.waits();
+            let written = std::fs::read_to_string(&path).unwrap_or_default();
+            if written == "five" || grid.desk.tab.status() == refused {
+                break;
+            }
+        }
         let written = std::fs::read_to_string(&path).ok();
         #[cfg(unix)]
         {
@@ -581,13 +593,17 @@ fn a_value_masked_meanwhile_is_not_written_to_a_file(cx: &mut TestAppContext) {
             std::fs::set_permissions(folder, open).unwrap();
         }
         if masked == "never" {
-            assert_eq!(written.as_deref(), Some("five"));
+            assert_eq!(
+                written.as_deref(),
+                Some("five"),
+                "{}",
+                grid.desk.tab.status()
+            );
             #[cfg(unix)]
             assert!(std::fs::symlink_metadata(&path).unwrap().is_symlink());
         } else {
             assert_eq!(written.as_deref(), Some("earlier"), "{masked}");
-            let text = crate::localization::text("shell.cells.masked_not_saved");
-            assert_eq!(grid.desk.tab.status(), text, "{masked}");
+            assert_eq!(grid.desk.tab.status(), refused, "{masked}");
         }
     }
 }

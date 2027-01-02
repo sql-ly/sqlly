@@ -343,8 +343,41 @@ fn an_entry_keeps_no_value_or_password_and_is_bounded() {
     for name in ["c1", "\"2024\"", "t2", "$1"] {
         assert!(numbers.contains(name), "{numbers}");
     }
+    for (engine, sql) in [
+        (
+            sqlly_core::DatabaseType::SqlServer,
+            "SELECT [5\" pipe], [a]]5\" b] FROM t2 WHERE ssn = 123456789",
+        ),
+        (
+            sqlly_core::DatabaseType::Postgres,
+            "SELECT m[\"x]\"] FROM t2 WHERE ssn = 123456789",
+        ),
+    ] {
+        let kept = AuditEntry::new(AuditAction::Query)
+            .sql(sql, engine)
+            .bounded()
+            .sql_redacted
+            .unwrap();
+        assert!(!kept.contains("123456789"), "{kept}");
+        assert!(kept.contains("FROM t2 WHERE ssn = ?"), "{kept}");
+    }
     let long = entry(&"é".repeat(5_000)).bounded();
     assert!(long.subject.unwrap().len() < 2_100);
+}
+
+#[test]
+fn the_size_counts_every_file_of_the_log() {
+    let dir = tempfile::tempdir().unwrap();
+    assert_eq!(Trail::new(dir.path().join("none")).size_bytes(), Ok(0));
+    let trail = Trail::new(dir.path()).with_segment_bytes(1);
+    for n in 1..=3 {
+        trail.append(entry(&format!("file {n}"))).unwrap();
+    }
+    std::fs::write(dir.path().join("rules.json"), "{}").unwrap();
+    let files: u64 = (1..=3)
+        .map(|n| std::fs::metadata(trail.segment_path(n)).unwrap().len())
+        .sum();
+    assert_eq!(trail.size_bytes(), Ok(files));
 }
 
 #[test]

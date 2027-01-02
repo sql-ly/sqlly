@@ -57,8 +57,11 @@ pub(super) fn result_view(checked: &Checked) -> gpui::Div {
         .iter()
         .find(|(command, _)| *command == PolicyCommand::Select)
         .map(|(_, decision)| {
-            let sees = decision.authorization == Outcome::Allowed
-                && decision.row_access == DataOutcome::FullRows;
+            let reads = matches!(
+                decision.authorization,
+                Outcome::Allowed | Outcome::Conditional
+            );
+            let sees = reads && decision.row_access == DataOutcome::FullRows;
             let text = format!(
                 "{}: {}",
                 outcome_label(decision.authorization),

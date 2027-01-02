@@ -102,6 +102,9 @@ pub struct QueryBuilderView {
     db: DatabaseType,
     catalog: Arc<CompletionCatalog>,
     pub(crate) state: QueryBuilderState,
+    /// The query and schema the dialog opened with (see [`Self::has_changes`]).
+    opened: QueryBuilderState,
+    opened_schema: String,
     table_filter: Entity<InputState>,
     table_filter_text: String,
     /// The catalog's tables/views matching `table_filter_text`, sorted.
@@ -247,6 +250,7 @@ impl QueryBuilderView {
             |this: &mut Self, input, event: &InputEvent, window, cx| match event {
                 InputEvent::Change => {
                     this.custom_column_text = input.read(cx).value().to_string();
+                    cx.notify();
                 }
                 InputEvent::PressEnter { .. } => this.add_custom_column(window, cx),
                 _ => {}
@@ -258,6 +262,7 @@ impl QueryBuilderView {
             |this: &mut Self, input, event: &InputEvent, window, cx| match event {
                 InputEvent::Change => {
                     this.custom_where_text = input.read(cx).value().to_string();
+                    cx.notify();
                 }
                 InputEvent::PressEnter { .. } => this.add_custom_where(window, cx),
                 _ => {}
@@ -283,6 +288,8 @@ impl QueryBuilderView {
             db,
             catalog,
             state: QueryBuilderState::default(),
+            opened: QueryBuilderState::default(),
+            opened_schema: String::new(),
             table_filter,
             table_filter_text: String::new(),
             table_rows,
@@ -367,6 +374,7 @@ impl QueryBuilderView {
             Err(unsupported) => design.unsupported = Some(unsupported),
         }
         self.view = Some(design);
+        self.opened = Self::query_content(&self.state);
         self.save_mode = None;
         self.drop_recreate = false;
         self.refresh_preview(cx);
@@ -384,8 +392,47 @@ impl QueryBuilderView {
         self.save_mode = None;
         self.view_schema_input
             .update(cx, |s, cx| s.set_value(schema.clone(), window, cx));
+        self.opened_schema.clone_from(&schema);
         self.view_schema = schema;
         cx.notify();
+    }
+
+    /// The query without the card positions: placing or dragging a card
+    /// changes nothing that could be lost.
+    fn query_content(state: &QueryBuilderState) -> QueryBuilderState {
+        let mut content = state.clone();
+        for table in &mut content.tables {
+            table.position = (0.0, 0.0);
+        }
+        content
+    }
+
+    /// Whether closing now would lose something the user picked or typed.
+    fn has_changes(&self) -> bool {
+        Self::query_content(&self.state) != self.opened
+            || self.view_schema != self.opened_schema
+            || [
+                &self.view_name,
+                &self.custom_column_text,
+                &self.custom_where_text,
+            ]
+            .iter()
+            .any(|text| !text.trim().is_empty())
+    }
+
+    /// Open with a table on the canvas (Explorer → Design Query). The user
+    /// has not built anything yet, so it does not count as a change.
+    pub fn design_table(&mut self, schema: &str, name: &str, cx: &mut gpui::Context<Self>) {
+        let untouched = !self.has_changes();
+        self.add_table_named(schema, name, cx);
+        if untouched {
+            self.opened = Self::query_content(&self.state);
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn custom_column_input(&self) -> &Entity<InputState> {
+        &self.custom_column_input
     }
 
     /// Replace the whole query with `state` (a view read from its
@@ -630,6 +677,7 @@ impl QueryBuilderView {
         }
         self.catalog_loading = loading;
         if changed {
+            let untouched = !self.has_changes();
             self.catalog = catalog;
             self.rebuild_table_rows();
             for (schema, name) in std::mem::take(&mut self.pending_tables) {
@@ -639,6 +687,9 @@ impl QueryBuilderView {
                 }
             }
             self.reread_view_with_catalog();
+            if untouched {
+                self.opened = Self::query_content(&self.state);
+            }
         }
         if !self.catalog_loading {
             // Nothing more is coming: a still-missing table does not exist.
@@ -2264,6 +2315,8 @@ impl Render for QueryBuilderView {
         let unsupported = self.view.as_ref().and_then(|v| v.unsupported.clone());
         let designing = self.view.is_some();
         let can_alter = self.view.as_ref().is_some_and(|v| v.target.is_some());
+        let dirty = self.has_changes();
+        self.frame.set_dirty(dirty);
         let dialog = Dialog::new("query-builder", |this: &mut Self| &mut this.frame)
             .title(title)
             .easy_close(true)

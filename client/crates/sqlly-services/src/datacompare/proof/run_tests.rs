@@ -451,6 +451,13 @@ async fn many_tables_keep_few_connections_open() {
         let most = side.most_open.load(Ordering::SeqCst);
         assert!((2..=10).contains(&most), "{most} connections");
         let (_, open) = side.pool.as_ref().unwrap();
+        // The last connection comes back just after its reader is done.
+        for _ in 0..500 {
+            if open.load(Ordering::SeqCst) == 0 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
         assert_eq!(open.load(Ordering::SeqCst), 0);
     }
 }

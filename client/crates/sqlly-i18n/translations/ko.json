@@ -63854,6 +63854,10 @@
           "rate_limited": {
             "value": "{provider_name}이(가) 요청 속도를 제한하고 있습니다. 잠시 기다렸다가 다시 시도하세요.",
             "location": "Settings → AI → Cloud → Profile details: status error shown after Fetch models when the provider answers HTTP 429 (too many requests); {provider_name} is the profile name."
+          },
+          "redirected": {
+            "location": "Settings → AI → Cloud → Profile details: status error shown after Fetch models or Test latency when the provider answers with a redirect to another host, port or scheme. {from} and {to} are web addresses such as https://api.example.com. Nothing was sent to {to}.",
+            "value": "{from}에서 요청을 {to}(으)로 리디렉션했습니다. SQLLY는 여기서 중단했으며 새 주소로 아무것도 보내지 않았습니다. 올바른 주소라면 기본 URL로 입력하세요."
           }
         },
         "openai_compatible_reasoning": {
@@ -67625,11 +67629,11 @@
           "location": "Settings → AI → MCP → Which tables AI may read: small hint below the deny patterns input that says what a pattern without a dot covers and what happens with views. hr and *.hr are example patterns and stay as they are."
         },
         "table_rules_scope": {
-          "value": "패턴은 MCP로 연결된 에이전트, AI 패널의 에이전트 모드, 노트북의 AI 셀에 적용됩니다. 채팅 질문, SQL 생성, 자동 완성에서는 거부된 테이블의 이름이 계속 사용될 수 있습니다. 에이전트 모드와 노트북은 이 페이지의 규칙을 따르지만 .sqlly-mcp.json 파일의 규칙은 따르지 않습니다.",
+          "value": "패턴은 MCP로 연결된 에이전트, AI 패널의 에이전트 모드, 노트북의 AI 셀에 적용됩니다. 채팅 질문, SQL 생성, 자동 완성에서는 거부된 테이블의 이름과 열이 계속 사용될 수 있습니다. 에이전트 모드와 노트북은 이 페이지의 규칙을 따르지만 .sqlly-mcp.json 파일의 규칙은 따르지 않습니다.",
           "location": "Settings → AI → MCP → Which tables AI may read: text below the heading that says which AI features follow the lists. .sqlly-mcp.json is a file name and stays as it is."
         },
         "table_rules_scope_app_store": {
-          "value": "패턴은 AI 패널의 에이전트 모드와 노트북의 AI 셀에 적용됩니다. 채팅 질문, SQL 생성, 자동 완성에서는 거부된 테이블의 이름이 계속 사용될 수 있습니다.",
+          "value": "패턴은 AI 패널의 에이전트 모드와 노트북의 AI 셀에 적용됩니다. 채팅 질문, SQL 생성, 자동 완성에서는 거부된 테이블의 이름과 열이 계속 사용될 수 있습니다.",
           "location": "Mac App Store edition → Settings → AI → MCP → Which tables AI may read: text below the heading that says which AI features follow the lists. Other apps can't connect to this edition over MCP, so it doesn't mention them."
         },
         "http_access": {
@@ -118310,8 +118314,8 @@
         "location": "Workbench → Privacy tab → Offline mode section: note when an environment variable turned offline mode on."
       },
       "settings_unreadable": {
-        "value": "저장된 개인정보 설정을 읽을 수 없어 오프라인 모드가 켜져 있습니다. 여기서 설정을 변경하면 다시 저장됩니다. ({error})",
-        "location": "Workbench → Privacy tab: warning when the saved privacy settings are damaged."
+        "location": "Workbench → Privacy tab: warning when the saved privacy settings are damaged.",
+        "value": "저장된 개인정보 설정을 읽을 수 없어 오프라인 모드가 켜져 있습니다. 여기서 설정을 변경하면 다시 저장됩니다. 다른 설정은 기본값이 됩니다: 오프라인 모드 꺼짐 또는 세션마다 첫 번째 AI 요청 표시. ({error})"
       },
       "save_failed": {
         "value": "저장되지 않음: {error}",
@@ -118326,8 +118330,8 @@
         "location": "Workbench → Privacy tab → Show AI requests before sending section: explanation above the preview choices."
       },
       "preview_limits": {
-        "value": "첫 번째 옵션에서는 명령줄이 묻지 않고 전송합니다. 릴레이나 브리지를 통한 연결에 대한 AI 질문은 그쪽에 설정된 AI 제공업체가 답하므로 텍스트가 여기에 표시되지 않습니다.",
-        "location": "Workbench → Privacy tab → Show AI requests before sending section: which requests are not shown."
+        "location": "Workbench → Privacy tab → Show AI requests before sending section: which requests are not shown.",
+        "value": "첫 번째 옵션에서는 명령줄이 묻지 않고 전송합니다. 릴레이나 브리지를 통한 연결에 대한 AI 질문은 그쪽에 설정된 AI 제공업체가 답하므로 텍스트가 여기에 표시되지 않습니다. 질문에 지정된 MCP 서버에는 요청을 표시하기 전에 먼저 요청을 보냅니다."
       },
       "preview_first_time": {
         "value": "세션마다 이 컴퓨터를 벗어나는 첫 번째 요청",
@@ -118362,7 +118366,7 @@
         "location": "Workbench → Privacy tab: heading of the table of features that can contact a host."
       },
       "features_note": {
-        "value": "AI 기능의 호스트는 현재 설정에 있는 호스트입니다.",
+        "value": "AI 기능의 호스트는 현재 설정에 있는 호스트입니다. MCP 설정에서 AI가 읽지 못하게 한 테이블도 이름과 열은 채팅 질문, SQL 생성, 자동 완성과 함께 전송될 수 있습니다.",
         "location": "Workbench → Privacy tab: note above the feature table."
       },
       "column_feature": {
@@ -118478,8 +118482,8 @@
         "location": "Workbench → Privacy tab → AI requests this session section: heading of the list of AI requests."
       },
       "requests_note": {
-        "value": "SQLly가 직접 보낸 각 요청의 텍스트입니다. Claude Code, Codex, LanceDB 재순위가 보내는 내용은 표시되지 않습니다.",
-        "location": "Workbench → Privacy tab → AI requests this session section: note above the list of AI requests."
+        "location": "Workbench → Privacy tab → AI requests this session section: note above the list of AI requests.",
+        "value": "SQLly가 직접 보낸 각 요청의 텍스트입니다. Claude Code와 Codex가 보내는 내용은 표시되지 않습니다."
       },
       "requests_empty": {
         "value": "아직 AI 요청이 없습니다.",
@@ -118812,6 +118816,18 @@
       "not_sent_paused": {
         "value": "보내지 않음: 개인정보에서 AI 요청을 먼저 표시하도록 설정되어 있는데 이 기능은 스스로 보냅니다. 개인정보에서 이번 세션 동안 허용하세요.",
         "location": "Tools → Privacy → AI chat: error shown when a feature that sends on its own waits, because Privacy is set to show AI requests first (not_sent_paused)."
+      },
+      "app_store_name": {
+        "location": "Workbench → Privacy tab → What can contact a host table: feature name: App Store purchase.",
+        "value": "App Store 구매"
+      },
+      "app_store_sends": {
+        "location": "Workbench → Privacy tab → What can contact a host table: what the feature sends: row of the feature app_store.",
+        "value": "가격 조회, 라이선스 구매 및 복원 요청(macOS가 Apple 계정으로 전송)"
+      },
+      "rule_app_store": {
+        "location": "Workbench → Privacy tab → What can contact a host table, \"In offline mode\" cell: what offline mode does to the feature App Store purchase.",
+        "value": "가격 조회, 구매, 복원은 중지됩니다. macOS는 구매와 관련해 App Store에 계속 연결할 수 있습니다"
       }
     },
     "boards": {
@@ -122329,6 +122345,10 @@
         "needs_version": {
           "value": "{extension} {version} 이상이 필요합니다.",
           "location": "Tools → PostgreSQL Cockpit → PostgreSQL Cockpit tab: The installed extension is too old"
+        },
+        "empty_sample": {
+          "location": "Tools → PostgreSQL Cockpit → PostgreSQL Cockpit tab: Vectors, after Random row or Measure recall, when the sample of a large table was empty",
+          "value": "SQLLY가 이 큰 테이블의 작은 표본을 확인했지만 사용할 수 있는 행을 찾지 못했습니다. 다시 시도하세요."
         }
       },
       "extensions": {
@@ -122903,6 +122923,10 @@
         "name_needed": {
           "value": "다른 데이터베이스의 작업에는 이름이 필요합니다.",
           "location": "Tools → PostgreSQL Cockpit → PostgreSQL Cockpit tab: A job for another database needs a name"
+        },
+        "no_execute_right": {
+          "location": "Tools → PostgreSQL Cockpit → PostgreSQL Cockpit tab: Scheduled jobs, above the buttons of a job and in the editor of a new one: the server said the role may not run the function the script calls; {function} is its name",
+          "value": "역할 {role}에 {function}에 대한 EXECUTE 권한이 없어 서버가 스크립트를 거부합니다. 관리자가 권한을 부여할 수 있습니다."
         }
       },
       "policies": {
@@ -123490,8 +123514,8 @@
         "location": "Audit Trail → Production rules: button that saves the rules"
       },
       "not_covered": {
-        "value": "다음은 제한되지도 기록되지도 않습니다: 실행 계획, 노트북 분석, AI 어시스턴트와 MCP의 읽기, 탐색기와 다른 도구의 읽기, query, notebook, transfer 이외의 sqlly-cli 명령. 클립보드 복사는 기록되지 않습니다. 열의 마스킹이 해제된 동안에는 복사, 내보내기, 차트에도 값이 표시됩니다.",
-        "location": "Audit Trail → Production rules: line under the summary, naming what the rules and the log leave out"
+        "location": "Audit Trail → Production rules: line under the summary, naming what the rules and the log leave out",
+        "value": "다음은 제한되지도 기록되지도 않습니다: 읽기의 실행 계획, 노트북 분석, AI 어시스턴트와 MCP의 읽기, 탐색기와 다른 도구의 읽기, query, notebook, boards, transfer 이외의 sqlly-cli 명령. 클립보드 복사는 기록되지 않습니다. 열의 마스킹이 해제된 동안에는 복사, 내보내기, 차트에도 값이 표시됩니다. ROLLBACK처럼 무언가를 끝내거나 되돌리는 문은 감사 로그에 쓸 수 없어도 실행됩니다. PL/SQL 디버거, LanceDB 페이지, Fabric Studio, 보고서 서버에서 한 변경은 기록되지 않습니다. 실패했거나 취소되었거나 SQLLY가 끝을 확인하지 못한 변경에는 이를 알리는 두 번째 항목이 있습니다."
       },
       "rules_unsaved": {
         "value": "제한이 꺼져 있습니다. 프로덕션에서 실행한 문은 기록되지만 결과가 잘리거나 내보내기가 거부되지는 않습니다. 제한을 켜려면 아래에서 설정하고 사유를 입력한 다음 규칙 저장을 누르세요.",
@@ -123504,6 +123528,18 @@
       "rules_unreadable": {
         "value": "저장된 규칙을 읽을 수 없어 엄격한 규칙이 적용됩니다. 프로덕션 결과는 10,000행에서 멈추고, 프로덕션의 테이블 내보내기와 덤프는 거부됩니다. 아래 규칙을 확인하고 다시 저장하세요.",
         "location": "Audit Trail → Production rules: error when the saved rules file is damaged or cannot be opened"
+      },
+      "size": {
+        "location": "Workbench → Audit Trail tab: label of the card that shows how much disk space the log takes.",
+        "value": "크기"
+      },
+      "rules_changed_elsewhere": {
+        "location": "Audit Trail → Production rules: error after Save when another window or program changed the rules since this tab read them",
+        "value": "그사이 다른 곳에서 규칙이 변경되었습니다. 이 탭을 닫았다가 다시 연 다음 변경하세요."
+      },
+      "targets_unreadable": {
+        "location": "Main window → Status bar: when the list of addresses the audit log is sent to cannot be read; {error} is the technical reason.",
+        "value": "보낼 주소 목록을 읽을 수 없어 감사 로그가 전송되지 않고 있습니다: {error}"
       }
     },
     "publish": {

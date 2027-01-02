@@ -211,26 +211,14 @@ impl AppView {
             .detach();
         }
 
-        let queries = self.services_for_profile(&profile).queries;
-        let statement = super::production_rules::Statement::new(&profile, &plan.script);
+        // Each step goes on record as it is sent: the definition and the call.
+        let queries = self.services_for_profile(&profile).queries.clone();
         let mut hold = super::production_rules::Hold::of(&profile);
         let (tx, mut rx) = tokio::sync::mpsc::channel::<crate::procedure_mode::ProcRunUpdate>(64);
         cx.background_spawn(async move {
             crate::tokio_handle()
                 .spawn(async move {
-                    if let Err(message) = statement.clone().admit().await {
-                        let _ = tx
-                            .send(crate::procedure_mode::ProcRunUpdate::Event(
-                                sqlly_services::QueryEvent::Error { message },
-                            ))
-                            .await;
-                        return;
-                    }
                     crate::procedure_mode::run_proc_sequence(queries, profile, plan, tx).await;
-                    let ended = crate::query_history::HistoryOutcome::Unknown;
-                    if let Err(error) = statement.ended(ended, None).await {
-                        tracing::error!(%error, "the end of a call is missing from the audit log");
-                    }
                 })
                 .await
                 .ok();

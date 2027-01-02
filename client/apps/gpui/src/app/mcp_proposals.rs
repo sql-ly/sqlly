@@ -141,13 +141,13 @@ pub(super) fn write_proposal_audit(
         connection_name: profile.as_ref().map(|profile| profile.name.clone()),
         database: proposal.database.clone(),
         sql_hash: proposal.sql.as_ref().map(|sql| sql_hash(sql)),
-        sql_redacted: proposal.sql.as_ref().map(|sql| {
-            let engine = profile.as_ref().map(|profile| profile.database_type);
-            sqlly_core::redact_query(sql, engine)
-                .chars()
-                .take(2_000)
-                .collect()
-        }),
+        // Without the connection nobody knows what in the text is a value.
+        sql_redacted: proposal
+            .sql
+            .as_ref()
+            .zip(profile.as_ref())
+            .and_then(|(sql, on)| sqlly_core::strip_statement_values(sql, on.database_type))
+            .map(|sql| sql.chars().take(2_000).collect()),
         duration_ms: None,
         rows: None,
         outcome: AuditOutcome::Ok,
@@ -162,7 +162,7 @@ pub(super) fn write_proposal_audit(
             }),
     };
     mcp_files::append_audit(&record);
-    super::production_rules::note_proposal(profile.as_ref(), &record);
+    super::production_rules::note_proposal(profile.as_ref(), &record, proposal.sql.as_deref());
 }
 
 /// What to add after an error that the database answered with.

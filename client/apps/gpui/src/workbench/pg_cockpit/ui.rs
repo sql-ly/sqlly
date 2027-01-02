@@ -14,6 +14,7 @@ use sqlly_services::tool_read::ToolTable;
 
 use super::super::kit;
 use crate::localization;
+use crate::preferences::masking_rules_revision;
 use crate::theme::Theme;
 
 /// A searchable choice between names the server gave.
@@ -306,19 +307,30 @@ pub(super) fn question<V: 'static>(
 #[derive(Clone)]
 pub(super) struct Hidden {
     rules: MaskingRules,
+    /// Of the rules when they were loaded.
+    revision: usize,
     profile: ConnectionProfile,
 }
 
 impl Hidden {
     pub fn load(profile: &ConnectionProfile) -> Self {
         Self {
+            revision: masking_rules_revision(),
             rules: <MaskingRules as crate::preferences::MaskingRulesFile>::load(),
             profile: profile.clone(),
         }
     }
 
-    pub fn rules(&self) -> &MaskingRules {
-        &self.rules
+    /// Go by the masks of `profile` and the rules as they are now. Cheap when
+    /// nothing was saved. Says whether anything changed.
+    pub fn refresh(&mut self, profile: &ConnectionProfile) -> bool {
+        if self.revision == masking_rules_revision() && self.profile.masking == profile.masking {
+            return false;
+        }
+        let now = Self::load(profile);
+        let changed = now.rules != self.rules || now.profile.masking != self.profile.masking;
+        *self = now;
+        changed
     }
 
     pub fn hides(&self, target: &VectorTarget, column: &str) -> bool {
@@ -358,8 +370,29 @@ impl Hidden {
 }
 
 pub(super) fn key_names(key: &RowKey) -> Vec<String> {
-    match key {
-        RowKey::Primary(columns) => columns.clone(),
-        RowKey::Location => vec!["tableoid".to_string(), "ctid".to_string()],
+    key.names()
+}
+
+/// Said when a sample by page is empty, which proves nothing about the table.
+pub(super) fn empty_sample() -> String {
+    localization::text("workbench.pg_cockpit.shared.empty_sample")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::test_support;
+    use super::*;
+
+    #[test]
+    fn a_mask_added_to_the_connection_counts_at_once() {
+        let mut profile = test_support::postgres();
+        let column = test_support::column();
+        let mut hidden = Hidden::load(&profile);
+        assert!(!hidden.refresh(&profile), "nothing changed");
+        assert!(!hidden.hides_key(&column.target));
+        profile.masking.include = vec![test_support::mask("shelf")];
+        assert!(hidden.refresh(&profile));
+        assert!(hidden.hides_key(&column.target));
+        assert!(!hidden.refresh(&profile));
     }
 }

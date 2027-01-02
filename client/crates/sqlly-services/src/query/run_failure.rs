@@ -22,6 +22,9 @@ const NOT_SENT: [&str; 4] = [
     "services.query.errors.begin_not_carried_out",
 ];
 
+/// The audit trail could not take the statement, so it stayed here.
+const NOT_RECORDED: &str = "workbench.audit_trail.not_run";
+
 pub(super) const STATEMENT_RUNNING: &str =
     "A statement is already running in this tab's transaction";
 
@@ -36,6 +39,7 @@ impl RunFailure {
                 Self::NotSent
             }
             StudioError::InvalidInput(text) if text == STATEMENT_RUNNING => Self::NotSent,
+            StudioError::Message(message) if message.key() == Some(NOT_RECORDED) => Self::NotSent,
             StudioError::QueryExecution(text) if is_answer(text, engine) => Self::Answered,
             _ => Self::Unknown,
         }

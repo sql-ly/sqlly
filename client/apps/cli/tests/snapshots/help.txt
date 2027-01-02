@@ -6,6 +6,8 @@ Commands:
   query            Run SQL against a saved connection and print the results
   fabric           Inspect Microsoft Fabric workspaces, capacities, folders, Git status, shortcuts, OneLake files, table health, runs, schedules, lineage, and Query Insights
   ssrs             Report servers (SSRS and Power BI Report Server): inventory, impact, export, copy, import and deploy
+  privacy          Show what SQLly may send off this computer, and to whom
+  audit            Verify and export the audit trail
   drift            Compare a database with its committed baseline
   check            Check migrations before they run, for use in CI
   boards           Refresh and export result boards

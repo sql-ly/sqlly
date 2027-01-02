@@ -34,14 +34,14 @@ fn points_for(dimensions: Option<u32>) -> usize {
 }
 
 fn map_sql(column: &VectorColumn, label: Option<&str>) -> String {
-    let label = label
-        .map(|name| format!(", {}::text AS label", super::ident(name)))
-        .unwrap_or_default();
+    let label = label.map(super::ident);
+    let mut more: Vec<(&str, &str)> = label.iter().map(|sql| (sql.as_str(), "label")).collect();
+    more.push((column.target.expr.as_str(), "embedding"));
     super::tuning::sample_sql(
         &column.target,
         column.size,
         points_for(column.dimensions),
-        &format!("{label}, {}::text AS embedding", column.target.expr),
+        &more,
     )
 }
 
@@ -135,9 +135,27 @@ mod tests {
         assert_eq!(points_for(Some(16_000)), 200);
         let sql = map_sql(&column(), Some("body"));
         assert_read(&sql);
-        assert!(sql.starts_with(
-            "SELECT \"id\"::text AS k0, \"body\"::text AS label, \"embedding\"::text AS embedding FROM \"app\".\"docs\""
-        ));
+        assert!(
+            sql.starts_with(
+                "SELECT k0::text AS k0, label::text AS label, embedding::text AS embedding FROM (\
+                 SELECT \"id\" AS k0, \"body\" AS label, \"embedding\" AS embedding FROM \"app\".\"docs\""
+            ),
+            "{sql}"
+        );
+    }
+
+    #[test]
+    fn only_the_vectors_that_are_drawn_become_text() {
+        let mut large = column();
+        large.size.rows = Some(10_000_000);
+        for column in [column(), large] {
+            let sql = map_sql(&column, None);
+            assert_read(&sql);
+            let (outer, picked) = sql.split_once("FROM (").unwrap();
+            assert!(outer.contains("embedding::text AS embedding"), "{sql}");
+            assert!(picked.contains("LIMIT 2000)"), "{sql}");
+            assert!(!picked.contains("::text"), "{sql}");
+        }
     }
 
     #[test]

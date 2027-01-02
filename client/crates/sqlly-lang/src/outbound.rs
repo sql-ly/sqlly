@@ -24,10 +24,7 @@ const REREAD_AFTER: Duration = Duration::from_secs(2);
 const LOG_CAP: usize = 1_000;
 /// Follows `Feature::Privacy` in `sqlly_core::release`, which this crate cannot
 /// ask. A test in `sqlly-services` fails when the two differ.
-pub const PRIVACY_IS_RELEASED: bool = match option_env!("SQLLY_ALL_FEATURES") {
-    Some(value) => matches!(value.as_bytes(), [b'1']),
-    None => false,
-};
+pub const PRIVACY_IS_RELEASED: bool = true;
 
 const NO_DATA_FOLDER: &str = "this user account has no application data folder";
 
@@ -49,6 +46,7 @@ pub enum Feature {
     MapTiles,
     Updates,
     Account,
+    AppStore,
     Feedback,
     ComponentDownload,
     DuckDbExtensions,
@@ -93,7 +91,7 @@ pub enum Verdict {
 }
 
 impl Feature {
-    pub const ALL: [Self; 31] = [
+    pub const ALL: [Self; 32] = [
         Self::AiChat,
         Self::AiAutocomplete,
         Self::AiSummary,
@@ -108,6 +106,7 @@ impl Feature {
         Self::MapTiles,
         Self::Updates,
         Self::Account,
+        Self::AppStore,
         Self::Feedback,
         Self::ComponentDownload,
         Self::DuckDbExtensions,
@@ -144,6 +143,7 @@ impl Feature {
             Self::MapTiles => "map_tiles",
             Self::Updates => "updates",
             Self::Account => "account",
+            Self::AppStore => "app_store",
             Self::Feedback => "feedback",
             Self::ComponentDownload => "component_download",
             Self::DuckDbExtensions => "duckdb_extensions",
@@ -186,6 +186,7 @@ impl Feature {
             | Self::AuditCopies
             | Self::TeamLibrary => OfflineRule::LocalOnly,
             Self::ModelDownload
+            | Self::AppStore
             | Self::AgentCli
             | Self::DuckDbExtensions
             | Self::CloudStorage
@@ -266,6 +267,9 @@ pub struct Policy {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Status {
     pub policy: Policy,
+    /// What the file says, without what the environment forces. The default
+    /// while the file cannot be read.
+    pub saved: Policy,
     /// [`OFFLINE_ENV`] is set, so the switch in the app cannot turn it off.
     pub forced_by_environment: bool,
     /// The policy file could not be read, so offline mode is on.
@@ -294,6 +298,10 @@ struct State {
 static STATE: Mutex<State> = Mutex::new(State {
     status: Status {
         policy: Policy {
+            offline: false,
+            ai_preview: AiPreview::FirstTime,
+        },
+        saved: Policy {
             offline: false,
             ai_preview: AiPreview::FirstTime,
         },
@@ -369,6 +377,36 @@ fn write_policy(path: &Path, policy: Policy) -> Result<(), String> {
     })
 }
 
+/// Read, change and write under a lock, so that two programs changing
+/// different settings both keep their change.
+fn change_policy_at(path: &Path, change: impl FnOnce(&mut Policy)) -> Result<(), String> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|error| error.to_string())?;
+    }
+    // A file of its own: the settings file is replaced, not written over.
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(false)
+        .open(path.with_extension("lock"))
+        .map_err(|error| error.to_string())?;
+    match lock.lock() {
+        // Some network folders have no locks.
+        Err(error) if error.kind() != std::io::ErrorKind::Unsupported => {
+            return Err(error.to_string());
+        }
+        _ => {}
+    }
+    let mut policy = match std::fs::read(path) {
+        // A damaged file says nothing, so the other settings start again.
+        Ok(text) => serde_json::from_slice(&text).unwrap_or_default(),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Policy::default(),
+        Err(error) => return Err(error.to_string()),
+    };
+    change(&mut policy);
+    write_policy(path, policy)
+}
+
 /// Any value but a plain "no" turns offline mode on, so a misspelled one does
 /// not quietly leave a managed computer online.
 fn env_says_offline(value: Option<&str>) -> bool {
@@ -384,19 +422,21 @@ fn env_says_offline(value: Option<&str>) -> bool {
 
 /// An unreadable file means offline, with every model request shown first.
 fn status_from(read: Result<Policy, String>, forced: bool) -> Status {
-    let (mut policy, problem) = match read {
-        Ok(policy) => (policy, None),
+    let (mut policy, saved, problem) = match read {
+        Ok(policy) => (policy, policy, None),
         Err(error) => (
             Policy {
                 offline: true,
                 ai_preview: AiPreview::All,
             },
+            Policy::default(),
             Some(error),
         ),
     };
     policy.offline |= forced;
     Status {
         policy,
+        saved,
         forced_by_environment: forced,
         problem,
     }
@@ -479,10 +519,12 @@ impl Drop for OfflineHere {
     }
 }
 
-/// Save `policy` and use it from the next request on.
-pub fn set_policy(policy: Policy) -> Result<Status, String> {
+/// Change the saved settings and use them from the next request on. `change`
+/// gets what the file says now, so it touches only what the user chose, and
+/// never saves what the environment forces.
+pub fn change_policy(change: impl FnOnce(&mut Policy)) -> Result<Status, String> {
     let path = policy_path().ok_or(NO_DATA_FOLDER)?;
-    write_policy(&path, policy)?;
+    change_policy_at(&path, change)?;
     let mut state = state();
     state.read_at = None;
     Ok(refreshed(&mut state).clone())
@@ -658,6 +700,65 @@ mod tests {
         let nowhere = status_from(read_from(None), false);
         assert_eq!(nowhere.policy.offline, PRIVACY_IS_RELEASED);
         assert_eq!(nowhere.problem.is_some(), PRIVACY_IS_RELEASED);
+    }
+
+    /// A settings file of its own for one test.
+    fn settings_file(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("sqlly-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        dir.join("privacy.json")
+    }
+
+    #[test]
+    fn a_change_saves_only_what_the_user_chose() {
+        let path = settings_file("privacy-change");
+        // Offline is forced by the environment, not chosen.
+        let forced = status_from(read_policy(&path), true);
+        assert!(forced.policy.offline && !forced.saved.offline);
+        change_policy_at(&path, |policy| policy.ai_preview = AiPreview::Never).unwrap();
+        let online = Policy {
+            offline: false,
+            ai_preview: AiPreview::Never,
+        };
+        assert_eq!(read_policy(&path), Ok(online));
+
+        // Another program turns offline mode on, then this one changes the rest.
+        change_policy_at(&path, |policy| policy.offline = true).unwrap();
+        change_policy_at(&path, |policy| policy.ai_preview = AiPreview::All).unwrap();
+        let both = Policy {
+            offline: true,
+            ai_preview: AiPreview::All,
+        };
+        assert_eq!(read_policy(&path), Ok(both));
+
+        // What is assumed while the file is damaged is not saved either.
+        std::fs::write(&path, "{").unwrap();
+        let damaged = status_from(read_policy(&path), false);
+        assert!(damaged.policy.offline);
+        assert_eq!(damaged.saved, Policy::default());
+        change_policy_at(&path, |policy| policy.offline = false).unwrap();
+        assert_eq!(read_policy(&path), Ok(Policy::default()));
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn changes_made_at_the_same_time_are_all_kept() {
+        let path = settings_file("privacy-together");
+        for _ in 0..20 {
+            change_policy_at(&path, |policy| *policy = Policy::default()).unwrap();
+            std::thread::scope(|scope| {
+                scope.spawn(|| change_policy_at(&path, |own| own.offline = true).unwrap());
+                scope.spawn(|| {
+                    change_policy_at(&path, |own| own.ai_preview = AiPreview::Never).unwrap();
+                });
+            });
+            let both = Policy {
+                offline: true,
+                ai_preview: AiPreview::Never,
+            };
+            assert_eq!(read_policy(&path), Ok(both));
+        }
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 
     /// The Privacy page is held back, so nobody could turn offline mode off.

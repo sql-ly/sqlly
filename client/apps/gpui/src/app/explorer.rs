@@ -270,7 +270,7 @@ impl AppView {
         let schema = schema.to_string();
         let name = name.to_string();
         if let Some(view) = self.overlays.query_builder.clone() {
-            view.update(cx, |v, cx| v.add_table_named(&schema, &name, cx));
+            view.update(cx, |v, cx| v.design_table(&schema, &name, cx));
         }
     }
 
@@ -325,7 +325,9 @@ impl AppView {
                 cx.notify();
             }
             crate::query_builder::QueryBuilderEvent::Close => {
-                self.overlays.query_builder = None;
+                if !self.keeps_dialog {
+                    self.overlays.query_builder = None;
+                }
                 cx.notify();
             }
         }

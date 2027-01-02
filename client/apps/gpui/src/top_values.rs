@@ -202,29 +202,33 @@ pub fn open_top_values_window(source: TopValuesSource, cells: TopValuesCells, cx
     )
     .into();
     let bounds = Bounds::centered(None, size(px(420.), px(480.)), cx);
-    let _ = cx.open_window(
-        WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
-            titlebar: Some(TitlebarOptions {
-                title: Some(title),
+    // A result grid runs its menu actions while it paints, and a new window
+    // paints at once, so it waits until that is over.
+    cx.defer(move |cx| {
+        let _ = cx.open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                titlebar: Some(TitlebarOptions {
+                    title: Some(title),
+                    ..Default::default()
+                }),
+                app_id: Some(crate::about::APP_ID.into()),
+                is_resizable: true,
                 ..Default::default()
-            }),
-            app_id: Some(crate::about::APP_ID.into()),
-            is_resizable: true,
-            ..Default::default()
-        },
-        move |window, cx| {
-            let column_name = source.column_name.clone();
-            crate::localization::register_window_title(window.window_handle(), move || {
-                crate::localization::format(
-                    "results.top_values.window_title",
-                    &[("column_name", &column_name)],
-                )
-            });
-            let view = cx.new(|cx| TopValuesView::new(source, cells, cx));
-            cx.new(|cx| gpui_component::Root::new(view, window, cx))
-        },
-    );
+            },
+            move |window, cx| {
+                let column_name = source.column_name.clone();
+                crate::localization::register_window_title(window.window_handle(), move || {
+                    crate::localization::format(
+                        "results.top_values.window_title",
+                        &[("column_name", &column_name)],
+                    )
+                });
+                let view = cx.new(|cx| TopValuesView::new(source, cells, cx));
+                cx.new(|cx| gpui_component::Root::new(view, window, cx))
+            },
+        );
+    });
 }
 
 struct TopValuesView {

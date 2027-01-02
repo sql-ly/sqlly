@@ -8,7 +8,7 @@
 use std::collections::BTreeMap;
 
 #[cfg(not(target_arch = "wasm32"))]
-use sqlly_ai::outbound::{Client, Feature, is_blocked};
+use sqlly_ai::outbound::{Client, Feature, Redirected, is_blocked};
 
 /// Which cloud AI provider to use for model listing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
@@ -450,6 +450,12 @@ pub enum CloudAIModelsError {
     /// Offline mode stopped the request.
     #[cfg(not(target_arch = "wasm32"))]
     Offline,
+    /// The provider sent the request on to another address.
+    #[cfg(not(target_arch = "wasm32"))]
+    Redirected {
+        from: String,
+        to: String,
+    },
     HttpStatus {
         provider_name: String,
         status_code: u16,
@@ -476,6 +482,11 @@ impl CloudAIModelsError {
             Self::Network => crate::localization::text("settings.ai.cloud.error.network"),
             #[cfg(not(target_arch = "wasm32"))]
             Self::Offline => crate::localization::text("workbench.privacy.stopped_offline"),
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::Redirected { from, to } => crate::localization::format(
+                "settings.ai.cloud.error.redirected",
+                &[("from", from), ("to", to)],
+            ),
             Self::HttpStatus {
                 provider_name,
                 status_code,
@@ -759,6 +770,8 @@ async fn test_latency_native(
 fn send_failed(error: reqwest::Error) -> CloudAIModelsError {
     if is_blocked(&error) {
         CloudAIModelsError::Offline
+    } else if let Some(Redirected { from, to }) = Redirected::of(&error) {
+        CloudAIModelsError::Redirected { from, to }
     } else {
         CloudAIModelsError::Network
     }
@@ -1718,6 +1731,17 @@ mod tests {
             let profile = profile_at("https://model.test/v1".to_string());
             let err = fetch_models_for(&profile, "k").await.unwrap_err();
             assert_eq!(err, CloudAIModelsError::Offline);
+        }
+
+        #[test]
+        fn a_redirect_names_both_addresses() {
+            let (from, to) = ("https://model.test", "https://other.test");
+            let text = CloudAIModelsError::Redirected {
+                from: from.into(),
+                to: to.into(),
+            }
+            .error_description();
+            assert!(text.contains(from) && text.contains(to), "{text}");
         }
 
         #[tokio::test]

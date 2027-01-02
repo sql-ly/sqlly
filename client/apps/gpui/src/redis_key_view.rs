@@ -566,6 +566,10 @@ impl EditForm {
     }
 }
 
+/// What the open form holds: its texts, switches, added pairs and trim kind.
+/// A typed confirmation is left out, there is nothing in it to lose.
+type FormFields = ([String; 7], [bool; 4], usize, TrimStrategy);
+
 /// The text inputs, created on the first render (they need the window).
 struct Inputs {
     key: Entity<InputState>,
@@ -622,6 +626,8 @@ pub struct RedisKeyViewPane {
     format: ValueFormat,
     format_note: Option<String>,
     form: Option<EditForm>,
+    /// The form as it was filled in, before anybody typed.
+    form_opened: Option<FormFields>,
     hex_mode: bool,
     keep_ttl: bool,
     /// The open form edits a compressed value's decompressed text: the
@@ -717,6 +723,7 @@ impl RedisKeyViewPane {
             format: ValueFormat::Auto,
             format_note: None,
             form: None,
+            form_opened: None,
             hex_mode: false,
             keep_ttl: true,
             recompress: None,
@@ -1269,7 +1276,32 @@ impl RedisKeyViewPane {
             .as_ref()
             .is_some_and(|h| h.ttl_seconds.is_some());
         self.form = Some(form);
+        self.form_opened = self.form_fields(cx);
         cx.notify();
+    }
+
+    fn form_fields(&self, cx: &gpui::App) -> Option<FormFields> {
+        let inputs = self.inputs.as_ref()?;
+        let text = |input: &Entity<InputState>| input.read(cx).value().to_string();
+        Some((
+            [
+                text(&inputs.field),
+                text(&inputs.score),
+                inputs.value.read(cx).value().to_string(),
+                text(&inputs.stream_id),
+                text(&inputs.group),
+                text(&inputs.consumer),
+                text(&inputs.number),
+            ],
+            [
+                self.hex_mode,
+                self.keep_ttl,
+                self.recompress_on,
+                self.stream.trim_approximate,
+            ],
+            self.stream.pairs.len(),
+            self.stream.trim_strategy,
+        ))
     }
 
     /// Reset the stream inputs for `form` and fill in what it suggests.
@@ -2425,6 +2457,8 @@ impl Render for RedisKeyViewPane {
                     .child(error.clone()),
             );
         }
+        let dirty = self.form.is_some() && self.form_fields(cx) != self.form_opened;
+        self.frame.set_dirty(dirty);
         let mut dialog = Dialog::new("redis-key-view", |this: &mut Self| &mut this.frame)
             .title(self.title())
             .easy_close(true)

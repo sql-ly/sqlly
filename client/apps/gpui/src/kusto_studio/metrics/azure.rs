@@ -54,6 +54,10 @@ pub fn transport() -> Result<ReqwestHttpTransport, Problem> {
     ReqwestHttpTransport::build_default().map_err(|e| Problem::Failed(e.to_string()))
 }
 
+fn stopped_offline() -> Result<(), Problem> {
+    crate::azure_http::stopped_offline().map_or(Ok(()), |why| Err(Problem::Failed(why)))
+}
+
 /// A management token for the account this connection is bound to. Never
 /// another account's: that would show one tenant's data under another's
 /// connection.
@@ -61,6 +65,7 @@ pub async fn token(
     profile: &ConnectionProfile,
     transport: ReqwestHttpTransport,
 ) -> Result<String, Problem> {
+    stopped_offline()?;
     let binding = match (&profile.authentication, &profile.entra_account) {
         (AuthenticationType::EntraBrowser | AuthenticationType::EntraDeviceCode, Some(binding)) => {
             binding
@@ -91,6 +96,7 @@ pub async fn management_token(
     cloud: Cloud,
     transport: ReqwestHttpTransport,
 ) -> Result<String, Problem> {
+    stopped_offline()?;
     // The Azure CLI, a managed identity or a service principal.
     #[cfg(not(target_arch = "wasm32"))]
     if matches!(profile.authentication, AuthenticationType::Warehouse(_)) {
@@ -388,6 +394,24 @@ mod tests {
                 unread: 1
             })
         );
+    }
+
+    #[tokio::test]
+    async fn offline_mode_stops_a_listing_before_the_sign_in() {
+        let _offline = sqlly_ai::outbound::OfflineHere::start();
+        let profile = ConnectionProfile::azure_sql_entra_browser("adx", "adx.test", "logs");
+        let transport = ReqwestHttpTransport::without_redirects().unwrap();
+        let stopped = Problem::Failed(sqlly_ai::outbound::NotSent::Offline.to_string());
+        let tokens = [
+            token(&profile, transport.clone()).await,
+            management_token(&profile, Cloud::Public, transport).await,
+        ];
+        for token in tokens {
+            assert_eq!(
+                format!("{token:?}"),
+                format!("{:?}", Err::<String, _>(&stopped))
+            );
+        }
     }
 
     #[tokio::test]

@@ -251,6 +251,8 @@ pub struct RedisKeyDialog {
     recent_select: Option<Entity<SelectState<Vec<String>>>>,
     typed: String,
     typed_second: String,
+    /// Both texts and Remove expiry as the dialog opened.
+    opened: (String, String, bool),
     running: bool,
     error: Option<String>,
     bulk: BulkState,
@@ -443,6 +445,7 @@ impl RedisKeyDialog {
             input,
             second_input,
             recent_select,
+            opened: (initial.clone(), String::new(), false),
             typed: initial,
             typed_second: String::new(),
             running: false,
@@ -476,6 +479,7 @@ impl RedisKeyDialog {
         }
         self.bulk.scan_complete = true;
         self.bulk.ttl_persist = persist;
+        self.opened.2 = persist;
         self.bulk.scan_status = crate::localization::format(
             "explorer.redis_key_dialog.selected_keys_status",
             &[("count", &self.bulk.keys.len().to_string())],
@@ -503,6 +507,7 @@ impl RedisKeyDialog {
         let text = seconds.to_string();
         self.second_input
             .update(cx, |state, cx| state.set_value(text.clone(), window, cx));
+        self.opened.1.clone_from(&text);
         self.typed_second = text;
         cx.notify();
     }
@@ -1065,6 +1070,27 @@ impl RedisKeyDialog {
             self.context.profile.database.as_deref().unwrap_or("0"),
             &self.context.profile,
         )
+    }
+
+    /// Whether closing would lose a pattern, path or TTL somebody entered. A
+    /// name or count typed to confirm a write is no such thing.
+    fn has_changes(&self) -> bool {
+        if self.bulk.phase == BulkPhase::Done {
+            return false;
+        }
+        let typed = self.typed != self.opened.0;
+        match self.mode {
+            RedisKeyDialogMode::Persist { .. } | RedisKeyDialogMode::Delete { .. } => false,
+            RedisKeyDialogMode::BatchTtl { .. } => {
+                typed
+                    || self.typed_second != self.opened.1
+                    || self.bulk.ttl_persist != self.opened.2
+            }
+            RedisKeyDialogMode::Filter { .. }
+            | RedisKeyDialogMode::SetTtl { .. }
+            | RedisKeyDialogMode::BulkDelete { .. }
+            | RedisKeyDialogMode::ImportCommands { .. } => typed,
+        }
     }
 
     /// A paged dry run is walking (Delete / Set TTL by pattern in Checking).
@@ -1804,10 +1830,11 @@ impl Render for RedisKeyDialog {
         // The dry run's pages can be stopped too; the import's file check is
         // one local read and keeps a plain Cancel.
         let stoppable = applying || self.scanning();
+        let dirty = self.has_changes();
+        self.frame.set_dirty(dirty);
         Dialog::new("redis-key-dialog", |this: &mut Self| &mut this.frame)
             .title(title)
             .easy_close(!applying)
-            .easy_close_when_dirty(!applying)
             .key_context("RedisKeyDialog")
             .track_focus(&focus_handle)
             .on_close(|this, _window, cx| this.close(cx))

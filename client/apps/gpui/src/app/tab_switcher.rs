@@ -260,7 +260,9 @@ impl AppView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.cancel_tab_switcher(cx) && escape_belongs_to_open_popup(cx) {
+        // With nothing to cancel here the key is for whatever has the
+        // keyboard: a menu, the command palette, the editor.
+        if !self.cancel_tab_switcher(cx) {
             cx.propagate();
         }
     }
@@ -796,12 +798,9 @@ impl AppView {
     }
 }
 
-/// Whether an Escape the tab switcher had nothing to cancel for should go on
-/// to an open dropdown, popover or menu. The app binds Escape with no key
-/// context, and gpui ranks a context-less binding as deep as the focused
-/// element, so it beats the `Select` / `List` Escape bindings; handling it
-/// here swallowed the key and an open select list (the connection editor's
-/// engine picker) would not close. Popups register themselves while open.
+/// Whether an Escape that a window or dialog would close on is for an open
+/// dropdown, popover or menu in it instead. Popups register themselves while
+/// open.
 pub(crate) fn escape_belongs_to_open_popup(cx: &gpui::App) -> bool {
     gpui_component::GlobalState::is_in_deferred_context(cx)
 }
@@ -860,12 +859,12 @@ pub(crate) fn escape_key_bindings() -> Vec<gpui::KeyBinding> {
 
 /// The app-wide (window-independent) handler for the context-less Escape:
 /// cancels the tab switcher or run picker when one is up, and otherwise
-/// steps aside for an open popup.
+/// leaves the key to whatever has the keyboard.
 pub(crate) fn handle_global_cancel_tab_switcher(_: &CancelTabSwitcher, cx: &mut gpui::App) {
     let cancelled =
         AppView::update_active_app_view(cx, |view, _window, cx| view.cancel_tab_switcher(cx))
             .unwrap_or(false);
-    if !cancelled && escape_belongs_to_open_popup(cx) {
+    if !cancelled {
         cx.propagate();
     }
 }

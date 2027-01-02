@@ -189,6 +189,11 @@ impl Sidebar {
         self.schema_tree.read(cx).quick_open_candidates()
     }
 
+    #[cfg(test)]
+    pub(crate) fn tree_for_test(&self) -> Entity<SchemaTree> {
+        self.schema_tree.clone()
+    }
+
     /// True while the explorer paints a continuous animation (a connecting
     /// server's pulsing dot). The workbench then renders the sidebar live
     /// rather than from its frame cache.

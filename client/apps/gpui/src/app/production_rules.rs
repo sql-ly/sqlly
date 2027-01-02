@@ -4,6 +4,7 @@
 //! nor a trail, so there every question here answers "no rule".
 
 use std::cell::RefCell;
+use std::sync::atomic::Ordering;
 
 use super::*;
 use crate::localization;
@@ -22,6 +23,61 @@ pub(crate) fn is_production(profile: &ConnectionProfile) -> bool {
         ConnectionStore::global(),
     )
     .is_production
+}
+
+/// `services` with every change on production put on the audit trail before it
+/// is sent, whichever dialog sends it. A run that is recorded with its end, as
+/// a [`Statement`], takes [`sqlly_services::query::recorded_by_caller`].
+pub(crate) fn recorded(services: Services) -> Services {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        audit_trail::changes::recorded(services, Arc::new(is_production))
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        services
+    }
+}
+
+/// Put a change on record that goes to the database without [`Services`].
+/// `what` names it and its place, never a value. `Err` holds the words for a
+/// change that must not be made.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) async fn admit_change(
+    profile: &ConnectionProfile,
+    sql: Option<&str>,
+    what: &str,
+) -> Result<(), sqlly_core::DisplayMessage> {
+    audit_trail::changes::admit(profile, is_production(profile), sql, what).await
+}
+
+/// Put on record that a change [`admit_change`] let through failed.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) async fn change_failed(profile: &ConnectionProfile, sql: Option<&str>, what: &str) {
+    let subject = format!("failed: {what}");
+    audit_trail::changes::ended(profile, is_production(profile), sql, &subject).await;
+}
+
+/// Put on record that a change [`admit_change`] let through was stopped.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) async fn change_cancelled(profile: &ConnectionProfile, sql: Option<&str>, what: &str) {
+    let subject = format!("cancelled: {what}");
+    audit_trail::changes::ended(profile, is_production(profile), sql, &subject).await;
+}
+
+/// Put on record that a change [`admit_change`] let through was taken back.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) async fn change_undone(profile: &ConnectionProfile, sql: Option<&str>, what: &str) {
+    let subject = format!("undone: {what}");
+    audit_trail::changes::ended(profile, is_production(profile), sql, &subject).await;
+}
+
+/// Put on record that nobody saw how a change [`admit_change`] let through
+/// ended.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) async fn change_unseen(profile: &ConnectionProfile, sql: Option<&str>, what: &str) {
+    let subject = format!("ended, outcome not known: {what}");
+    audit_trail::changes::ended(profile, is_production(profile), sql, &subject).await;
 }
 
 /// The row limit of one run, and whether the run reached it.
@@ -203,13 +259,18 @@ pub(super) fn run_targets(
         .iter()
         .map(|s| RowLimit::of(&s.profile, &sql, false))
         .collect();
-    run_within(&limits, specs, sql, row_buffer, max_concurrency)
+    let statements = specs
+        .iter()
+        .map(|s| Statement::new(&s.profile, &sql))
+        .collect();
+    run_within(&limits, statements, specs, sql, row_buffer, max_concurrency)
 }
 
-/// [`run_targets`] with the row limit of each target.
+/// [`run_targets`] with the row limit and the record of each target.
 fn run_within(
     limits: &[RowLimit],
-    specs: Vec<sqlly_services::MultiTargetSpec>,
+    statements: Vec<Statement>,
+    mut specs: Vec<sqlly_services::MultiTargetSpec>,
     sql: String,
     row_buffer: usize,
     max_concurrency: usize,
@@ -221,39 +282,59 @@ fn run_within(
     use sqlly_services::{MultiTargetEvent, MultiTargetHandle, QueryEvent, TargetOutcome};
 
     let stops: Vec<bool> = limits.iter().map(|limit| limit.stops).collect();
+    let only_reads: Vec<bool> = specs
+        .iter()
+        .map(|s| {
+            sqlly_intel::query::safety::classify_select_only_for(s.profile.database_type, &sql)
+                .select_only
+        })
+        .collect();
     let mut holds: Vec<Hold> = limits.iter().map(Hold::with).collect();
     let was_cut = Arc::new(std::sync::OnceLock::new());
     let cut_note = Arc::clone(&was_cut);
-    let statements: Vec<Statement> = specs
-        .iter()
-        .map(|s| Statement::new(&s.profile, &sql))
-        .collect();
+    for spec in &mut specs {
+        spec.executor = sqlly_services::query::recorded_by_caller(&spec.executor);
+    }
     let executors: Vec<_> = specs.iter().map(|s| Arc::clone(&s.executor)).collect();
     let (handle, targets) =
         sqlly_services::run_multi_target(specs, sql, row_buffer, max_concurrency);
     let task_ids = Arc::clone(&handle.task_ids);
     let stop = Arc::clone(&handle.stop);
+    let stopped = Arc::clone(&stop);
     let mut events = handle.events;
     let (tx, rx) = sqlly_services::multi_target_channel(row_buffer);
 
     let driver = async move {
+        let mut started = 0;
+        let mut unsent = None;
         for statement in &statements {
-            let Err(message) = statement.clone().admit().await else {
-                continue;
-            };
+            if let Err(message) = statement.clone().admit().await {
+                unsent = Some((HistoryOutcome::Failed, TargetOutcome::Failed { message }));
+                break;
+            }
+            started += 1;
+            if stopped.load(Ordering::SeqCst) {
+                unsent = Some((HistoryOutcome::Cancelled, TargetOutcome::NotRun));
+                break;
+            }
+        }
+        if let Some((end, outcome)) = unsent {
+            // Nothing runs, and the log must not say that these still do.
+            for statement in &statements[..started] {
+                if let Err(error) = statement.clone().ended(end, None).await {
+                    tracing::error!(%error, "the end of a statement is missing from the audit log");
+                }
+            }
             for target_index in 0..statements.len() {
-                let outcome = TargetOutcome::Failed {
-                    message: message.clone(),
-                };
                 let failed = MultiTargetEvent::TargetFinished {
                     target_index,
-                    outcome,
+                    outcome: outcome.clone(),
                 };
                 let _ = tx.send(failed).await;
             }
             let end = MultiTargetEvent::AllFinished {
-                any_failed: true,
-                any_cancelled: false,
+                any_failed: matches!(outcome, TargetOutcome::Failed { .. }),
+                any_cancelled: matches!(outcome, TargetOutcome::NotRun),
                 max_elapsed_ms: 0,
             };
             let _ = tx.send(end).await;
@@ -278,7 +359,28 @@ fn run_within(
                         if let Some(statement) = statements.get(*target_index) {
                             let outcome = match outcome {
                                 TargetOutcome::Completed { .. } => HistoryOutcome::Succeeded,
-                                TargetOutcome::Failed { .. } => HistoryOutcome::Failed,
+                                TargetOutcome::Failed { .. } => {
+                                    let task = task_ids
+                                        .lock()
+                                        .unwrap_or_else(|e| e.into_inner())
+                                        .get(*target_index)
+                                        .cloned()
+                                        .flatten();
+                                    let sure = task.is_some_and(|task| {
+                                        executors
+                                            .get(*target_index)
+                                            .is_some_and(|queries| surely_failed(queries, &task))
+                                    });
+                                    known_outcome(HistoryOutcome::Failed, false, sure)
+                                }
+                                TargetOutcome::Cancelled
+                                    if !only_reads
+                                        .get(*target_index)
+                                        .copied()
+                                        .unwrap_or_default() =>
+                                {
+                                    HistoryOutcome::Unknown
+                                }
                                 TargetOutcome::Cancelled | TargetOutcome::NotRun => {
                                     HistoryOutcome::Cancelled
                                 }
@@ -336,7 +438,52 @@ const ERROR_HOLE: &str = "\u{1}";
 /// have; empty when they do not. Make it on the UI thread: another thread has
 /// no language.
 #[derive(Clone)]
-pub(super) struct Statement(Option<Box<(ConnectionProfile, String, String)>>);
+pub(super) struct Statement(Option<Box<Wanted>>);
+
+/// What goes on record, and the words for when it cannot.
+#[derive(Clone)]
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+struct Wanted {
+    profile: ConnectionProfile,
+    /// The SQL of a statement, or what an export takes where.
+    text: String,
+    not_run: String,
+    /// The log of a test.
+    #[cfg(all(test, not(target_arch = "wasm32")))]
+    trail: Option<sqlly_services::audit_trail::Trail>,
+}
+
+impl Wanted {
+    fn new(profile: &ConnectionProfile, text: &str) -> Box<Self> {
+        Box::new(Self {
+            profile: profile.clone(),
+            text: text.to_string(),
+            not_run: localization::format(
+                "workbench.audit_trail.not_run",
+                &[("error", ERROR_HOLE)],
+            ),
+            #[cfg(all(test, not(target_arch = "wasm32")))]
+            trail: None,
+        })
+    }
+
+    /// Write the entry `of` makes, off this thread.
+    #[cfg(not(target_arch = "wasm32"))]
+    async fn write(
+        self: Box<Self>,
+        of: impl FnOnce(&Self) -> AuditEntry + Send + 'static,
+    ) -> Result<(), String> {
+        let write = crate::tokio_handle().spawn_blocking(move || {
+            let entry = of(&self);
+            #[cfg(test)]
+            if let Some(trail) = &self.trail {
+                return trail.append(entry).map(|_| ()).map_err(|e| e.to_string());
+            }
+            audit_trail::record(entry).map_err(|e| e.to_string())
+        });
+        write.await.unwrap_or_else(|e| Err(e.to_string()))
+    }
+}
 
 /// Why a statement has no result.
 #[derive(Debug)]
@@ -361,11 +508,7 @@ impl Statement {
         let wanted = Rules::load().records_statements(is_production(profile));
         #[cfg(target_arch = "wasm32")]
         let wanted = false;
-        Self(wanted.then(|| {
-            let not_run =
-                localization::format("workbench.audit_trail.not_run", &[("error", ERROR_HOLE)]);
-            Box::new((profile.clone(), sql.to_string(), not_run))
-        }))
+        Self(wanted.then(|| Wanted::new(profile, sql)))
     }
 
     /// Put the statement on record, then run it. One that cannot be recorded
@@ -380,7 +523,11 @@ impl Statement {
 
     /// Put on record that the statement starts now.
     pub(super) async fn admit(self) -> Result<(), String> {
-        let not_run = self.0.as_ref().map(|s| s.2.clone()).unwrap_or_default();
+        let not_run = self
+            .0
+            .as_ref()
+            .map(|s| s.not_run.clone())
+            .unwrap_or_default();
         self.record("started", None)
             .await
             .map_err(|error| not_run.replace(ERROR_HOLE, &error))
@@ -396,7 +543,7 @@ impl Statement {
             HistoryOutcome::Succeeded => "finished",
             HistoryOutcome::Failed => "failed",
             HistoryOutcome::Cancelled => "cancelled",
-            HistoryOutcome::Unknown => "ended",
+            HistoryOutcome::Unknown => "ended, outcome not known",
         };
         self.record(how, rows).await
     }
@@ -406,16 +553,15 @@ impl Statement {
         let Some(statement) = self.0 else {
             return Ok(());
         };
-        let write = crate::tokio_handle().spawn_blocking(move || {
-            let (profile, sql, _) = *statement;
+        let entry = move |statement: &Wanted| {
             let mut entry = AuditEntry::new(AuditAction::Query)
-                .on(&profile)
-                .sql(&sql, profile.database_type)
+                .on(&statement.profile)
+                .sql(&statement.text, statement.profile.database_type)
                 .subject(how);
             entry.rows = rows;
-            audit_trail::record(entry).map_err(|e| e.to_string())
-        });
-        write.await.unwrap_or_else(|e| Err(e.to_string()))
+            entry
+        };
+        statement.write(entry).await
     }
 
     #[cfg(target_arch = "wasm32")]
@@ -442,24 +588,75 @@ pub(crate) fn table_export_refusal(profile: &ConnectionProfile) -> Option<String
     None
 }
 
-/// Record that data of whole tables (`what`) leaves `profile`, or refuse it
-/// where the rules do.
+/// Data of whole tables that may leave a connection once its entry is written;
+/// empty when nothing has to wait for one.
+#[must_use = "nothing may be read before `admit` has answered"]
+pub(crate) struct TableExport(Option<Box<Wanted>>);
+
+impl TableExport {
+    /// Put the export on record. One that cannot be recorded does not start;
+    /// `Err` holds the words for it.
+    pub(crate) async fn admit(self) -> Result<(), String> {
+        let Some(wanted) = self.0 else {
+            return Ok(());
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let not_run = wanted.not_run.clone();
+            let written = wanted
+                .write(|export| export_entry(&export.profile, &export.text))
+                .await;
+            written.map_err(|error| not_run.replace(ERROR_HOLE, &error))
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            drop(wanted);
+            Ok(())
+        }
+    }
+}
+
+/// Written before the first row is read, so it only says that it started.
+#[cfg(not(target_arch = "wasm32"))]
+fn export_entry(profile: &ConnectionProfile, what: &str) -> AuditEntry {
+    AuditEntry::new(AuditAction::Export)
+        .on(profile)
+        .subject(format!("started: {what}"))
+}
+
+/// Let data of whole tables (`what`) leave `profile`, or refuse it where the
+/// rules do. Where statements are recorded, [`TableExport::admit`] then waits
+/// for the entry; elsewhere `failed` gets the words when there is none.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn admit_export<V: 'static>(
     profile: &ConnectionProfile,
     what: &str,
     cx: &mut Context<V>,
     failed: impl FnOnce(&mut V, String, &mut Context<V>) + 'static,
-) -> Result<(), String> {
-    let refusal = table_export_refusal(profile);
-    let action = if refusal.is_some() {
-        AuditAction::Refusal
-    } else {
-        AuditAction::Export
-    };
-    let entry = AuditEntry::new(action).on(profile).subject(what);
-    note(entry, cx, failed);
-    refusal.map_or(Ok(()), Err)
+) -> Result<TableExport, String> {
+    if let Some(refusal) = refuse_export(profile, what, cx) {
+        return Err(refusal);
+    }
+    if audit_trail::is_on() && Rules::load().records_statements(is_production(profile)) {
+        return Ok(TableExport(Some(Wanted::new(profile, what))));
+    }
+    note(export_entry(profile, what), cx, failed);
+    Ok(TableExport(None))
+}
+
+/// Why `what` may not be exported, if so; that goes on record.
+#[cfg(not(target_arch = "wasm32"))]
+fn refuse_export<V: 'static>(
+    profile: &ConnectionProfile,
+    what: &str,
+    cx: &mut Context<V>,
+) -> Option<String> {
+    let refusal = table_export_refusal(profile)?;
+    let entry = AuditEntry::new(AuditAction::Refusal)
+        .on(profile)
+        .subject(what);
+    note(entry, cx, |_, _, _| {});
+    Some(refusal)
 }
 
 /// Record `entry` without waiting. `failed` gets the words for the user when
@@ -483,16 +680,21 @@ pub(crate) fn note<V: 'static>(
     .detach();
 }
 
-/// A result written to the file at `path`.
+/// `export` (see [`crate::results::ResultsView::export_entry`]), written to the
+/// file at `path`.
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn saved_entry(path: &std::path::Path) -> AuditEntry {
-    AuditEntry::new(AuditAction::Export).subject(format!("result to {}", path.display()))
+pub(crate) fn saved_entry(mut export: AuditEntry, path: &std::path::Path) -> AuditEntry {
+    let what = export.subject.take().unwrap_or_default();
+    export.subject(format!("{what} to {}", path.display()))
 }
 
 /// Record a result written to `path`, off the UI thread.
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn record_saved(path: &std::path::Path) -> Result<(), sqlly_core::DisplayMessage> {
-    audit_trail::record(saved_entry(path)).map_err(|error| {
+pub(crate) fn record_saved(
+    export: AuditEntry,
+    path: &std::path::Path,
+) -> Result<(), sqlly_core::DisplayMessage> {
+    audit_trail::record(saved_entry(export, path)).map_err(|error| {
         localization::deferred(
             "workbench.audit_trail.not_recorded",
             &[("error", error.to_string())],
@@ -500,30 +702,16 @@ pub(crate) fn record_saved(path: &std::path::Path) -> Result<(), sqlly_core::Dis
     })
 }
 
-/// What the user decided about an agent's proposal. The record's own hash is
-/// not a SHA-256, so it stays out.
+/// Put on record what the user decided about an agent's proposal.
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) fn note_proposal(
     profile: Option<&ConnectionProfile>,
     record: &sqlly_services::mcp::audit::AuditRecord,
+    sql: Option<&str>,
 ) {
-    use sqlly_services::mcp::audit::AuditApproval;
-    let action = match record.approval {
-        Some(AuditApproval::Approved) => AuditAction::Approval,
-        Some(AuditApproval::Rejected) => AuditAction::Refusal,
-        Some(AuditApproval::Pending | AuditApproval::Expired | AuditApproval::Executed) | None => {
-            return;
-        }
+    let Some(entry) = proposal_entry(profile, record, sql) else {
+        return;
     };
-    let mut entry = AuditEntry::new(action);
-    if let Some(profile) = profile {
-        entry = entry.on(profile);
-    }
-    entry.connection_id = record.connection_id;
-    entry.database = record.database.clone().or(entry.database);
-    entry.sql_redacted = record.sql_redacted.clone();
-    entry.reason = record.note.clone();
-    entry.subject = record.proposal_id.map(|id| format!("agent proposal {id}"));
     crate::tokio_handle().spawn_blocking(move || {
         if let Err(error) = audit_trail::record(entry) {
             tracing::error!(%error, "a proposal decision is missing from the audit log");
@@ -531,20 +719,71 @@ pub(super) fn note_proposal(
     });
 }
 
-/// Keep the copies of the log up to date while the app is open, once for all
-/// windows.
+/// `None` when `record` is no decision. The SQL text stays out when the
+/// connection is gone: nobody then knows what in it is a value.
 #[cfg(not(target_arch = "wasm32"))]
-pub(super) fn start_forwarding() {
+fn proposal_entry(
+    profile: Option<&ConnectionProfile>,
+    record: &sqlly_services::mcp::audit::AuditRecord,
+    sql: Option<&str>,
+) -> Option<AuditEntry> {
+    use sqlly_services::mcp::audit::AuditApproval;
+    let action = match record.approval {
+        Some(AuditApproval::Approved) => AuditAction::Approval,
+        Some(AuditApproval::Rejected) => AuditAction::Refusal,
+        Some(AuditApproval::Pending | AuditApproval::Expired | AuditApproval::Executed) | None => {
+            return None;
+        }
+    };
+    let mut entry = AuditEntry::new(action);
+    if let Some(profile) = profile {
+        entry = entry.on(profile);
+        if let Some(sql) = sql {
+            entry = entry.sql(sql, profile.database_type);
+        }
+    }
+    entry.connection_id = record.connection_id;
+    entry.database = record.database.clone().or(entry.database);
+    entry.reason = record.note.clone();
+    entry.subject = record.proposal_id.map(|id| format!("agent proposal {id}"));
+    Some(entry)
+}
+
+/// Keep the copies of the log up to date while the app is open, once for all
+/// windows. The first window says when they stop because their list of targets
+/// cannot be read.
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn start_forwarding(cx: &mut Context<AppView>) {
     use sqlly_services::audit_trail::{Trail, forward};
     static STARTED: std::sync::Once = std::sync::Once::new();
     if cfg!(test) || !audit_trail::is_on() {
         return;
     }
     STARTED.call_once(|| {
+        let (tx, mut unreadable) = tokio::sync::mpsc::unbounded_channel::<String>();
         crate::tokio_handle().spawn(forward::run(
             Trail::default_location(),
             Arc::new(forward::KeyringSecrets),
+            move |error| {
+                let _ = tx.send(error.to_string());
+            },
         ));
+        cx.spawn(async move |this, cx| {
+            while let Some(error) = unreadable.recv().await {
+                let shown = this.update(cx, |this, cx| {
+                    let text = localization::format(
+                        "workbench.audit_trail.targets_unreadable",
+                        &[("error", error)],
+                    );
+                    this.set_status(StatusLevel::Error, text);
+                    cx.notify();
+                });
+                if shown.is_err() {
+                    return;
+                }
+            }
+        })
+        .detach();
     });
 }
 
@@ -634,53 +873,118 @@ impl AppView {
         );
     }
 
-    /// Record a result saved to a file.
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(super) fn note_result_export(
-        &mut self,
-        label: &str,
-        path: Option<&std::path::Path>,
-        rows: u64,
-        cx: &mut Context<Self>,
-    ) {
-        let subject = match path {
-            Some(path) => format!("result to {}", path.display()),
-            None => label.to_string(),
-        };
-        self.note_audit(
-            AuditEntry::new(AuditAction::Export)
-                .subject(subject)
-                .rows(rows),
-            cx,
-        );
-    }
-
-    /// Whether data of whole tables (`what`) may leave `profile`. Both
-    /// answers go on record; a refusal is shown.
+    /// Let data of whole tables (`what`) leave `profile`; the caller awaits
+    /// [`TableExport::admit`] before it reads any. A refusal goes on record and
+    /// is shown.
     pub(super) fn admit_table_export(
         &mut self,
         profile: &ConnectionProfile,
         what: &str,
         cx: &mut Context<Self>,
-    ) -> bool {
-        let refusal = table_export_refusal(profile);
+    ) -> Option<TableExport> {
         #[cfg(not(target_arch = "wasm32"))]
-        {
-            let action = if refusal.is_some() {
-                AuditAction::Refusal
-            } else {
-                AuditAction::Export
-            };
-            self.note_audit(AuditEntry::new(action).on(profile).subject(what), cx);
-        }
+        let admitted = admit_export(profile, what, cx, |this: &mut Self, text, cx| {
+            this.set_status(StatusLevel::Error, text);
+            cx.notify();
+        });
         #[cfg(target_arch = "wasm32")]
-        let _ = what;
-        let Some(refusal) = refusal else {
-            return true;
+        let admitted: Result<TableExport, String> = {
+            let _ = (profile, what);
+            Ok(TableExport(None))
+        };
+        admitted
+            .inspect_err(|refusal| {
+                self.set_status(StatusLevel::Error, refusal.clone());
+                cx.notify();
+            })
+            .ok()
+    }
+
+    /// Whether the rules refuse an export before the user is asked where to
+    /// put it. Only a refusal goes on record here.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn refuses_table_export(
+        &mut self,
+        profile: &ConnectionProfile,
+        what: &str,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(refusal) = refuse_export(profile, what, cx) else {
+            return false;
         };
         self.set_status(StatusLevel::Error, refusal);
         cx.notify();
-        false
+        true
+    }
+}
+
+/// How many rows a run delivered, whatever the results pane shows by now.
+#[derive(Default)]
+pub(super) struct RowTally(HashMap<usize, u64>);
+
+impl RowTally {
+    pub(super) fn note(&mut self, event: &sqlly_services::QueryEvent) {
+        use sqlly_services::QueryEvent;
+        // Rows arrive one batch after the other; the rest name a total.
+        match event {
+            QueryEvent::Rows { index, rows } => {
+                *self.0.entry(*index).or_default() += rows.len() as u64;
+            }
+            QueryEvent::SpillWindow {
+                index,
+                rows_available: rows,
+                ..
+            }
+            | QueryEvent::RowsProgress {
+                index,
+                rows_seen: rows,
+            } => self.at_least(*index, *rows),
+            QueryEvent::SpillManifest { manifest } => {
+                for set in &manifest.result_sets {
+                    self.at_least(set.result_set_index, set.row_count);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn at_least(&mut self, index: usize, rows: usize) {
+        let seen = self.0.entry(index).or_default();
+        *seen = (*seen).max(rows as u64);
+    }
+
+    pub(super) fn total(&self) -> u64 {
+        self.0.values().sum()
+    }
+}
+
+/// Whether the server refused the statement of `task`, or never got it.
+#[cfg(not(target_arch = "wasm32"))]
+fn surely_failed(queries: &Arc<dyn sqlly_services::QueryExecutor>, task: &str) -> bool {
+    use sqlly_services::RunFailure;
+    matches!(
+        queries.run_failure(task),
+        Some(RunFailure::Answered | RunFailure::NotSent)
+    )
+}
+
+#[cfg(target_arch = "wasm32")]
+fn surely_failed(_: &Arc<dyn sqlly_services::QueryExecutor>, _: &str) -> bool {
+    true
+}
+
+/// How a run ended, for the log. Without an end its answer was lost, and
+/// nobody knows whether the statement was carried out. `surely_failed`: the
+/// server said so, or never got it.
+pub(super) fn known_outcome(
+    shown: HistoryOutcome,
+    completed: bool,
+    surely_failed: bool,
+) -> HistoryOutcome {
+    match shown {
+        HistoryOutcome::Succeeded if !completed => HistoryOutcome::Unknown,
+        HistoryOutcome::Failed if !surely_failed => HistoryOutcome::Unknown,
+        shown => shown,
     }
 }
 
@@ -843,8 +1147,14 @@ mod tests {
         runtime.block_on(async {
             let limits = [RowLimit::default(), limit(5)];
             let specs = vec![spec(0), spec(1)];
-            let (mut handle, driver, was_cut) =
-                run_within(&limits, specs, "SELECT * FROM big".into(), 16, 2);
+            let (mut handle, driver, was_cut) = run_within(
+                &limits,
+                vec![Statement(None), Statement(None)],
+                specs,
+                "SELECT * FROM big".into(),
+                16,
+                2,
+            );
             let mut kept = [0, 0];
             let read = async {
                 while let Some(event) = handle.events.recv().await {
@@ -868,5 +1178,259 @@ mod tests {
         let mut hold = Hold::with(&limit(5));
         assert_eq!(hold.pass(&mut rows(5)), None);
         assert!(hold.pass(&mut rows(1)).is_some());
+    }
+
+    fn production() -> ConnectionProfile {
+        let mut profile = ConnectionProfile::sql_login(
+            "prod",
+            "localhost",
+            "sa",
+            sqlly_core::SecretRef {
+                provider: sqlly_core::SecretProvider::InMemory,
+                key: String::new(),
+            },
+        );
+        profile.environment = sqlly_core::ConnectionEnvironment::Production;
+        profile
+    }
+
+    /// A folder for a log, and a file in the place of one.
+    fn logs() -> (tempfile::TempDir, audit_trail::Trail, audit_trail::Trail) {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("file");
+        std::fs::write(&file, "x").unwrap();
+        let good = audit_trail::Trail::new(dir.path().join("log"));
+        (dir, good, audit_trail::Trail::new(file))
+    }
+
+    fn wanted(text: &str, trail: &audit_trail::Trail) -> Box<Wanted> {
+        let mut wanted = Wanted::new(&production(), text);
+        wanted.trail = Some(trail.clone());
+        wanted
+    }
+
+    fn subjects(trail: &audit_trail::Trail) -> Vec<String> {
+        let filter = audit_trail::export::Filter::default();
+        let page = audit_trail::export::newest(trail, &filter, 20).unwrap();
+        let entries = page.entries.into_iter().rev();
+        entries.filter_map(|sealed| sealed.entry.subject).collect()
+    }
+
+    #[test]
+    fn targets_that_never_ran_do_not_stay_started() {
+        let (_dir, good, bad) = logs();
+        let sql = "DELETE FROM big";
+        let statements = [&good, &good, &bad].map(|log| Statement(Some(wanted(sql, log))));
+        let specs = (0..3)
+            .map(|target_index| sqlly_services::MultiTargetSpec {
+                target_index,
+                display_name: format!("target {target_index}"),
+                profile: production(),
+                executor: Arc::new(EightRows),
+                session: None,
+            })
+            .collect();
+        let limits = [
+            RowLimit::default(),
+            RowLimit::default(),
+            RowLimit::default(),
+        ];
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let (mut handle, driver, _) =
+                run_within(&limits, statements.into(), specs, sql.into(), 16, 2);
+            let read = async {
+                while let Some(event) = handle.events.recv().await {
+                    assert!(
+                        !matches!(event, sqlly_services::MultiTargetEvent::Target { .. }),
+                        "nothing may run"
+                    );
+                }
+            };
+            futures::join!(driver, read);
+        });
+        assert_eq!(subjects(&good), ["started", "started", "failed", "failed"]);
+    }
+
+    /// The run is stopped while this takes a statement, and it gives no answer.
+    #[derive(Default)]
+    struct Silent {
+        stop: std::sync::OnceLock<Arc<std::sync::atomic::AtomicBool>>,
+        sent: std::sync::atomic::AtomicUsize,
+        running: std::sync::Mutex<Option<tokio::sync::mpsc::Sender<QueryEvent>>>,
+    }
+
+    #[async_trait::async_trait]
+    impl sqlly_services::QueryExecutor for Silent {
+        async fn execute(
+            &self,
+            _: &ConnectionProfile,
+            _: &str,
+            _: usize,
+        ) -> sqlly_core::StudioResult<sqlly_services::QueryHandle> {
+            self.sent.fetch_add(1, Ordering::SeqCst);
+            self.stop.get().unwrap().store(true, Ordering::SeqCst);
+            let (tx, events) = tokio::sync::mpsc::channel(8);
+            *self.running.lock().unwrap() = Some(tx);
+            Ok(sqlly_services::QueryHandle {
+                task_id: "silent".into(),
+                events,
+            })
+        }
+
+        async fn cancel(&self, _: &str) -> sqlly_core::StudioResult<()> {
+            let running = self.running.lock().unwrap().take();
+            if let Some(tx) = running {
+                let _ = tx.send(QueryEvent::Cancelled).await;
+            }
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_stopped_run_on_several_connections_is_recorded_as_it_ended() {
+        use sqlly_services::{MultiTargetEvent, TargetOutcome};
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let unknown = "ended, outcome not known";
+        for (sql, before, wants) in [
+            ("DELETE FROM big", true, vec!["started", "cancelled"]),
+            (
+                "DELETE FROM big",
+                false,
+                vec!["started", "started", unknown, "cancelled"],
+            ),
+            (
+                "SELECT * FROM big",
+                false,
+                vec!["started", "started", "cancelled", "cancelled"],
+            ),
+        ] {
+            let (_dir, good, _) = logs();
+            let server = Arc::new(Silent::default());
+            let statements = (0..2)
+                .map(|_| Statement(Some(wanted(sql, &good))))
+                .collect();
+            let specs = (0..2)
+                .map(|target_index| sqlly_services::MultiTargetSpec {
+                    target_index,
+                    display_name: format!("target {target_index}"),
+                    profile: production(),
+                    executor: server.clone(),
+                    session: None,
+                })
+                .collect();
+            let limits = [RowLimit::default(), RowLimit::default()];
+            let (mut handle, driver, _) = run_within(&limits, statements, specs, sql.into(), 16, 1);
+            server.stop.set(handle.stop.clone()).unwrap();
+            handle.stop.store(before, Ordering::SeqCst);
+            let mut ends = Vec::new();
+            runtime.block_on(async {
+                let read = async {
+                    while let Some(event) = handle.events.recv().await {
+                        if let MultiTargetEvent::TargetFinished { outcome, .. } = event {
+                            ends.push(outcome);
+                        }
+                    }
+                };
+                tokio::time::timeout(std::time::Duration::from_secs(20), async {
+                    futures::join!(driver, read)
+                })
+                .await
+                .expect("stopped");
+            });
+            let first = if before {
+                TargetOutcome::NotRun
+            } else {
+                TargetOutcome::Cancelled
+            };
+            assert_eq!(ends, [first, TargetOutcome::NotRun]);
+            assert_eq!(server.sent.load(Ordering::SeqCst), usize::from(!before));
+            assert_eq!(subjects(&good), wants, "{sql}");
+        }
+    }
+
+    #[test]
+    fn an_export_waits_for_its_entry_and_does_not_start_without_it() {
+        let (_dir, good, bad) = logs();
+        let admit = |export: TableExport| crate::tokio_handle().block_on(export.admit());
+        let what = "database dump to /tmp/shop.sql";
+        assert_eq!(admit(TableExport(Some(wanted(what, &good)))), Ok(()));
+        assert_eq!(subjects(&good), [format!("started: {what}")]);
+        let refused = admit(TableExport(Some(wanted(what, &bad)))).unwrap_err();
+        assert!(!refused.contains(ERROR_HOLE), "{refused}");
+        assert_eq!(admit(TableExport(None)), Ok(()));
+    }
+
+    #[test]
+    fn a_proposals_keys_and_values_stay_out_of_the_log() {
+        use sqlly_services::mcp::audit::{AuditApproval, AuditOutcome, AuditRecord};
+        for (engine, sql) in [
+            (sqlly_core::DatabaseType::Redis, "SET session:ann secret"),
+            (sqlly_core::DatabaseType::Postgres, "SELECT $$secret$$"),
+        ] {
+            let mut profile = production();
+            profile.database_type = engine;
+            for approval in [AuditApproval::Approved, AuditApproval::Rejected] {
+                let record = AuditRecord {
+                    ts: chrono::Utc::now(),
+                    tool: "proposal".into(),
+                    connection_id: Some(profile.id.0),
+                    connection_name: None,
+                    database: None,
+                    sql_hash: None,
+                    sql_redacted: Some(sql.into()),
+                    duration_ms: None,
+                    rows: None,
+                    outcome: AuditOutcome::Ok,
+                    proposal_id: None,
+                    approval: Some(approval),
+                    note: None,
+                    agent: None,
+                };
+                for on in [Some(&profile), None] {
+                    let entry = proposal_entry(on, &record, Some(sql)).unwrap();
+                    let line = serde_json::to_string(&entry).unwrap();
+                    assert!(!line.contains("secret"), "{line}");
+                    assert!(!line.contains("session:ann"), "{line}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_run_without_an_end_is_not_logged_as_finished() {
+        use HistoryOutcome::{Cancelled, Failed, Succeeded, Unknown};
+        assert_eq!(known_outcome(Succeeded, true, false), Succeeded);
+        assert_eq!(known_outcome(Succeeded, false, false), Unknown);
+        assert_eq!(known_outcome(Failed, false, true), Failed);
+        assert_eq!(known_outcome(Failed, false, false), Unknown);
+        assert_eq!(known_outcome(Cancelled, false, false), Cancelled);
+    }
+
+    #[test]
+    fn the_rows_of_a_run_are_counted_from_its_own_events() {
+        let mut tally = RowTally::default();
+        for event in [
+            rows(8),
+            rows(4),
+            QueryEvent::RowsProgress {
+                index: 0,
+                rows_seen: 20,
+            },
+            QueryEvent::RowsProgress {
+                index: 1,
+                rows_seen: 3,
+            },
+            QueryEvent::Completed { elapsed_ms: 1 },
+        ] {
+            tally.note(&event);
+        }
+        assert_eq!(tally.total(), 23);
     }
 }

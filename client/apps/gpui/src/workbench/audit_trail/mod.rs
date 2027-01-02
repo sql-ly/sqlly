@@ -4,6 +4,8 @@
 mod settings;
 mod verdict;
 
+use std::time::Duration;
+
 use gpui::prelude::*;
 use gpui::{AnyElement, AnyView, App, Context, Entity, Render, Subscription, Window, div, px};
 use gpui_component::button::{Button, ButtonVariants as _};
@@ -34,15 +36,23 @@ pub fn build(_: WorkbenchContext, window: &mut Window, cx: &mut App) -> AnyView 
 
 struct Log {
     head: Option<Head>,
+    size_bytes: u64,
     page: Page,
+    delivery: Delivery,
+}
+
+/// How far each copy of the log is.
+#[derive(Debug, PartialEq, Eq)]
+struct Delivery {
+    /// The newest entry there is to send.
+    newest: u64,
     targets: Vec<(Target, Status)>,
 }
 
-impl Log {
-    fn read(trail: &Trail, filter: &Filter) -> Result<Self, AuditError> {
+impl Delivery {
+    fn read(trail: &Trail) -> Result<Self, AuditError> {
         Ok(Self {
-            head: trail.read_head()?.filter(|head| head.seq > 0),
-            page: export::newest(trail, filter, SHOWN)?,
+            newest: trail.read_head()?.map_or(0, |head| head.seq),
             targets: forward::load_targets(trail)?
                 .into_iter()
                 .map(|target| {
@@ -53,6 +63,20 @@ impl Log {
         })
     }
 }
+
+impl Log {
+    fn read(trail: &Trail, filter: &Filter) -> Result<Self, AuditError> {
+        Ok(Self {
+            head: trail.read_head()?.filter(|head| head.seq > 0),
+            size_bytes: trail.size_bytes()?,
+            page: export::newest(trail, filter, SHOWN)?,
+            delivery: Delivery::read(trail)?,
+        })
+    }
+}
+
+/// How often the page looks how far the copies are.
+const DELIVERY_EVERY: Duration = Duration::from_secs(3);
 
 struct AuditTrail {
     trail: Trail,
@@ -153,7 +177,34 @@ impl AuditTrail {
             _subscriptions: subscriptions,
         };
         this.read(cx);
+        this.follow_delivery(cx);
         this
+    }
+
+    /// Entries go out in the background, so the page looks again while it is
+    /// open.
+    fn follow_delivery(&self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(DELIVERY_EVERY).await;
+                let Ok(trail) = this.read_with(cx, |this, _| this.trail.clone()) else {
+                    return;
+                };
+                let found = cx
+                    .background_executor()
+                    .spawn(async move { Delivery::read(&trail) })
+                    .await;
+                let _ = this.update(cx, |this, cx| {
+                    if let (Load::Ready(log), Ok(found)) = (&mut this.log, found)
+                        && log.delivery != found
+                    {
+                        log.delivery = found;
+                        cx.notify();
+                    }
+                });
+            }
+        })
+        .detach();
     }
 
     fn wanted_action(&self, cx: &App) -> Option<AuditAction> {
@@ -292,12 +343,21 @@ impl AuditTrail {
             .flex()
             .flex_col()
             .gap(px(s(10.0)))
-            .child(kit::card_row().child(kit::card(
-                text("workbench.audit_trail.entries"),
-                entries.to_string(),
-                None,
-                None,
-            )))
+            .child(
+                kit::card_row()
+                    .child(kit::card(
+                        text("workbench.audit_trail.entries"),
+                        entries.to_string(),
+                        None,
+                        None,
+                    ))
+                    .child(kit::card(
+                        text("workbench.audit_trail.size"),
+                        crate::background_tasks::human_bytes(log.size_bytes),
+                        None,
+                        None,
+                    )),
+            )
             .children(head.map(|head| {
                 let copied = head.clone();
                 div()
@@ -514,6 +574,37 @@ impl Render for AuditTrail {
 mod tests {
     use super::*;
 
+    #[gpui::test]
+    fn the_page_follows_what_was_sent(cx: &mut gpui::TestAppContext) {
+        // The page reads the log on a thread of its own.
+        cx.dispatcher.allow_parking();
+        cx.update(gpui_component::init);
+        let dir = tempfile::tempdir().unwrap();
+        let trail = Trail::new(dir.path().join("log"));
+        let add = || {
+            trail
+                .append(AuditEntry::new(AuditAction::Export).subject("a"))
+                .unwrap()
+        };
+        add();
+        let (page, cx) = cx.add_window_view(AuditTrail::new);
+        page.update(cx, |page, _| {
+            page.trail = trail.clone();
+            page.reading = None;
+            page.log = Load::Ready(Log::read(&trail, &Filter::default()).unwrap());
+        });
+        add();
+        cx.executor()
+            .advance_clock(DELIVERY_EVERY + Duration::from_millis(1));
+        cx.run_until_parked();
+        page.read_with(cx, |page, _| {
+            let Load::Ready(log) = &page.log else {
+                panic!("the log is there");
+            };
+            assert_eq!(log.delivery.newest, 2);
+        });
+    }
+
     #[test]
     fn a_copy_holds_every_entry_and_is_recorded_after() {
         let dir = tempfile::tempdir().unwrap();
@@ -528,6 +619,9 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&out).unwrap().lines().count(), 2);
         let page = export::newest(&trail, &Filter::default(), 10).unwrap();
         assert_eq!(page.entries[0].entry.rows, Some(2));
+        let log = Log::read(&trail, &Filter::default()).unwrap();
+        let file = trail.dir().join("trail-000001.jsonl");
+        assert_eq!(log.size_bytes, std::fs::metadata(file).unwrap().len());
         let shown = table(&page);
         assert_eq!(shown.rows.len(), 3);
         assert!(

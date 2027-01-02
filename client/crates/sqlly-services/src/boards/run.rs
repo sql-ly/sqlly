@@ -9,6 +9,7 @@ use sqlly_core::{
     CellValue, ConnectionProfile, DatabaseType, DisplayMessage, MaskRule, MaskingOverrides,
     RuleScope,
 };
+use sqlly_intel::query::safety::classify_select_only_for;
 use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
@@ -422,8 +423,11 @@ impl Reading {
         };
         let mut row_cap = self.row_cap;
         if let Some(production) = &self.production {
-            // A statement that is not a read is refused below, unsent.
-            production.admit(&target, &sql).await?;
+            // A statement that is not a read is refused below, unsent, so the
+            // log must not say that it was read.
+            if classify_select_only_for(target.database_type, &sql).select_only {
+                production.admit(&target, &sql).await?;
+            }
             row_cap = row_cap.min(production.row_limit.unwrap_or(usize::MAX));
         }
         let read_at = Utc::now();
@@ -1007,6 +1011,29 @@ pub(super) mod tests {
         assert_eq!(data.table.rows.len(), 2);
         let page = crate::audit_trail::export::newest(&trail, &filter, 5).unwrap();
         assert_eq!(page.entries[0].entry.action, AuditAction::Query);
+
+        // What is refused is not sent, and was not read.
+        let mut board = self::board(&["select 1"]);
+        board.tiles[0].sql = "delete from t".into();
+        let sent = fake.sent.lock().unwrap().len();
+        let reading = Reading {
+            executor: Arc::clone(&fake) as Arc<dyn QueryExecutor>,
+            profile: profile(),
+            board: Arc::new(board.clone()),
+            values: ResolvedParams::default(),
+            masking: masking(Reader::Here),
+            row_cap: ROW_CAP,
+            production: Some(Production::from_trail(trail.clone(), true)),
+            cancel: CancellationToken::new(),
+        };
+        let refused = reading.tile(&board.tiles[0]).await;
+        assert!(matches!(
+            refused,
+            Err(TileError::Read(ReadError::NotARead(_)))
+        ));
+        assert_eq!(fake.sent.lock().unwrap().len(), sent);
+        let after = crate::audit_trail::export::newest(&trail, &filter, 5).unwrap();
+        assert_eq!(after.entries.len(), page.entries.len());
 
         // No log, no read.
         let file = dir.path().join("file");

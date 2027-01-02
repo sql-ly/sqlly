@@ -55,3 +55,8 @@ impl HttpTransport for ReqwestHttpTransport {
         Err(TokenFlowError::Transport(notice()))
     }
 }
+
+/// The browser version has no offline mode.
+pub(crate) fn stopped_offline() -> Option<String> {
+    None
+}
